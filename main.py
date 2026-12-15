@@ -1,0 +1,510 @@
+"""Starlette + WebSocket server for Sanguosha (三国杀) Auction Edition."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import urllib.request
+from pathlib import Path
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from server import db
+from server.engine import Room, gen_room_code
+from server.roster import ROSTER_BY_ID
+
+BASE_DIR = Path(__file__).parent
+STATIC_DIR = BASE_DIR / "static"
+
+ROOMS: dict[str, Room] = {}
+CONNECTIONS: dict[str, dict[str, WebSocket]] = {}
+PHOTO_CACHE: dict[str, str | None] = {}
+ONLINE_USERS: dict[int, set[WebSocket]] = {}
+
+BOT_NAMES = ["Wei Bot", "Shu Bot", "Wu Bot", "Qun Bot"]
+
+
+def get_lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def _fetch_wiki_thumb_sync(wiki_slug: str) -> str | None:
+    try:
+        url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{wiki_slug}"
+        req = urllib.request.Request(url, headers={"User-Agent": "SanguoshaAuctionGame/1.0 (https://localhost)"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            thumb = data.get("thumbnail", {}).get("source")
+            if thumb:
+                return thumb
+            return data.get("originalimage", {}).get("source")
+    except Exception:
+        return None
+
+
+async def player_photo(request):
+    rid = request.path_params.get("roster_id", "")
+    star = ROSTER_BY_ID.get(rid)
+    if not star:
+        return Response(status_code=404)
+    local_file = STATIC_DIR / "portraits" / f"{rid}.jpg"
+    if local_file.exists():
+        return FileResponse(local_file, media_type="image/jpeg")
+    if rid not in PHOTO_CACHE:
+        PHOTO_CACHE[rid] = await asyncio.to_thread(_fetch_wiki_thumb_sync, star["wiki"])
+    url = PHOTO_CACHE.get(rid)
+    if url:
+        return RedirectResponse(url=url, status_code=302)
+    return Response(status_code=404)
+
+
+def _auth_token_from_request(request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.query_params.get("token")
+
+
+async def notify_user(user_id: int, payload: dict):
+    sockets = list(ONLINE_USERS.get(user_id, set()))
+    dead = []
+    txt = json.dumps(payload)
+    for ws in sockets:
+        try:
+            await ws.send_text(txt)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        ONLINE_USERS.get(user_id, set()).discard(ws)
+
+
+async def notify_friends_presence(user_id: int):
+    info = db.get_friends_and_requests(user_id, set(ONLINE_USERS.keys()))
+    for f in info["friends"]:
+        if f["id"] in ONLINE_USERS:
+            await notify_user(f["id"], {"type": "friend_update"})
+
+
+# ================= AUTH & FRIENDS REST API =================
+
+async def api_register(request):
+    body = await request.json()
+    user, token, err = db.register_user(
+        str(body.get("username", "")),
+        str(body.get("password", "")),
+        str(body.get("gender", "male")),
+        str(body.get("shirt_color", "#2563eb")),
+    )
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    return JSONResponse({"user": user, "token": token})
+
+
+async def api_login(request):
+    body = await request.json()
+    user, token, err = db.login_user(str(body.get("username", "")), str(body.get("password", "")))
+    if err:
+        return JSONResponse({"error": err}, status_code=401)
+    return JSONResponse({"user": user, "token": token})
+
+
+async def api_me(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    return JSONResponse({"user": user})
+
+
+async def api_update_avatar(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    body = await request.json()
+    updated = db.update_user_avatar(user["id"], body.get("gender"), body.get("shirt_color"))
+    return JSONResponse({"user": updated})
+
+
+async def api_friends_list(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    data = db.get_friends_and_requests(user["id"], set(ONLINE_USERS.keys()))
+    return JSONResponse(data)
+
+
+async def api_friend_request(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    body = await request.json()
+    tid, err = db.send_friend_request(user["id"], str(body.get("username", "")))
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    if tid:
+        await notify_user(tid, {"type": "friend_update"})
+    return JSONResponse({"ok": True})
+
+
+async def api_friend_respond(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    body = await request.json()
+    req_id = int(body.get("request_id", 0))
+    accept = bool(body.get("accept", False))
+    requester_id, err = db.respond_friend_request(user["id"], req_id, accept)
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    if requester_id:
+        await notify_user(requester_id, {"type": "friend_update"})
+    return JSONResponse({"ok": True})
+
+
+async def api_friend_remove(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    body = await request.json()
+    fid = int(body.get("friend_id", 0))
+    db.remove_friend(user["id"], fid)
+    await notify_user(fid, {"type": "friend_update"})
+    return JSONResponse({"ok": True})
+
+
+async def api_invite_friend(request):
+    user = db.get_user_by_token(_auth_token_from_request(request))
+    if not user:
+        return JSONResponse({"error": "Not authenticated."}, status_code=401)
+    body = await request.json()
+    friend_id = int(body.get("friend_id", 0))
+    room_code = str(body.get("room_code", "")).strip().upper()
+
+    room = ROOMS.get(room_code)
+    if not room or room.phase != "lobby":
+        return JSONResponse({"error": "Party is not open in lobby."}, status_code=400)
+    if friend_id not in ONLINE_USERS:
+        return JSONResponse({"error": "Friend is currently offline."}, status_code=400)
+
+    await notify_user(
+        friend_id,
+        {
+            "type": "party_invite",
+            "room_code": room_code,
+            "from_user": {
+                "id": user["id"],
+                "username": user["username"],
+                "gender": user["gender"],
+                "shirt_color": user["shirt_color"],
+                "wins": user["wins"],
+            },
+        },
+    )
+    return JSONResponse({"ok": True})
+
+
+async def api_leaderboard(request):
+    return JSONResponse({"leaderboard": db.get_leaderboard(15)})
+
+
+# ================= PRESENCE & INVITES WEBSOCKET =================
+
+async def ws_user_endpoint(ws: WebSocket):
+    await ws.accept()
+    token = ws.query_params.get("token")
+    user = db.get_user_by_token(token)
+    if not user:
+        await ws.close(code=4001)
+        return
+    uid = user["id"]
+    ONLINE_USERS.setdefault(uid, set()).add(ws)
+    await notify_friends_presence(uid)
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if uid in ONLINE_USERS:
+            ONLINE_USERS[uid].discard(ws)
+            if not ONLINE_USERS[uid]:
+                ONLINE_USERS.pop(uid, None)
+        await notify_friends_presence(uid)
+
+
+# ================= GAME ROOMS & WEBSOCKET =================
+
+async def broadcast_room(room: Room):
+    conns = CONNECTIONS.get(room.code, {})
+    dead = []
+    for pid, ws in list(conns.items()):
+        try:
+            payload = {"type": "state", "state": room.serialize(pid)}
+            await ws.send_text(json.dumps(payload))
+        except Exception:
+            dead.append(pid)
+    for pid in dead:
+        conns.pop(pid, None)
+        p = room.get_player(pid)
+        if p and not p.is_bot:
+            p.connected = False
+
+
+async def index(request):
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+async def server_info(request):
+    port = int(os.environ.get("PORT", "8000"))
+    return JSONResponse({"lan_ip": get_lan_ip(), "port": port})
+
+
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    room: Room | None = None
+    player_id: str | None = None
+
+    async def send_error(msg: str):
+        await ws.send_text(json.dumps({"type": "error", "message": msg}))
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            data = json.loads(raw)
+            action = data.get("action")
+
+            if action == "create_room":
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                name = auth_user["username"] if auth_user else str(data.get("name", "Player"))[:18]
+                gender = auth_user["gender"] if auth_user else data.get("gender", "male")
+                shirt_color = auth_user["shirt_color"] if auth_user else data.get("shirt_color", "#2563eb")
+                user_id = auth_user["id"] if auth_user else None
+                wins = auth_user["wins"] if auth_user else 0
+
+                code = gen_room_code(set(ROOMS.keys()))
+                room = Room(code, broadcast_room)
+                ROOMS[code] = room
+                CONNECTIONS[code] = {}
+                p = room.add_player(name, is_bot=False, gender=gender, shirt_color=shirt_color, user_id=user_id, wins=wins)
+                p.connected = True
+                player_id = p.id
+                CONNECTIONS[code][player_id] = ws
+                await ws.send_text(json.dumps({
+                    "type": "joined",
+                    "room_code": code,
+                    "player_id": p.id,
+                    "token": p.token,
+                }))
+                await broadcast_room(room)
+                continue
+
+            if action == "join_room":
+                code = str(data.get("code", "")).strip().upper()
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                name = auth_user["username"] if auth_user else str(data.get("name", "Player"))[:18]
+                gender = auth_user["gender"] if auth_user else data.get("gender", "male")
+                shirt_color = auth_user["shirt_color"] if auth_user else data.get("shirt_color")
+                user_id = auth_user["id"] if auth_user else None
+                wins = auth_user["wins"] if auth_user else 0
+                token = data.get("token")
+
+                target_room = ROOMS.get(code)
+                if not target_room:
+                    await send_error("Room not found. Check the 4-letter code.")
+                    continue
+                async with target_room._lock:
+                    existing = target_room.get_player_by_token(token) if token else None
+                    if existing:
+                        p = existing
+                        p.connected = True
+                    else:
+                        if target_room.phase != "lobby":
+                            await send_error("Match already in progress.")
+                            continue
+                        p = target_room.add_player(name, is_bot=False, gender=gender, shirt_color=shirt_color, user_id=user_id, wins=wins)
+                        if not p:
+                            await send_error("Room is full (max 4 players).")
+                            continue
+                        p.connected = True
+                    room = target_room
+                    player_id = p.id
+                    CONNECTIONS.setdefault(code, {})[player_id] = ws
+                await ws.send_text(json.dumps({
+                    "type": "joined",
+                    "room_code": code,
+                    "player_id": p.id,
+                    "token": p.token,
+                }))
+                await broadcast_room(room)
+                continue
+
+            if not room or not player_id:
+                await send_error("Not connected to a room.")
+                continue
+
+            err: str | None = None
+            async with room._lock:
+                if action == "update_avatar":
+                    err = room.update_avatar(player_id, data.get("gender"), data.get("shirt_color"))
+                    p_obj = room.get_player(player_id)
+                    if not err and p_obj and p_obj.user_id is not None:
+                        db.update_user_avatar(p_obj.user_id, data.get("gender"), data.get("shirt_color"))
+
+                elif action == "add_bot":
+                    if player_id != room.host_id:
+                        err = "Only the host can add bots."
+                    else:
+                        used = {p.name for p in room.players}
+                        bname = next((n for n in BOT_NAMES if n not in used), f"Bot {len(room.players)+1}")
+                        if not room.add_player(bname, is_bot=True):
+                            err = "Room is full."
+
+                elif action == "remove_bot":
+                    if player_id != room.host_id:
+                        err = "Only the host can remove bots."
+                    else:
+                        if not room.remove_bot(str(data.get("bot_id", ""))):
+                            err = "Could not remove bot."
+
+                elif action == "start_game":
+                    err = room.start_game(player_id)
+
+                elif action == "bid":
+                    try:
+                        amt = int(data.get("amount", 0))
+                    except (ValueError, TypeError):
+                        amt = 0
+                    err = room.place_bid(player_id, amt)
+
+                elif action == "pass_auction":
+                    err = room.pass_auction(player_id)
+
+                elif action == "quick_draft":
+                    err = room.quick_draft_finish(player_id)
+
+                elif action == "sell_player":
+                    err = room.sell_player(
+                        player_id,
+                        str(data.get("roster_id", "")),
+                        bool(data.get("from_bench", False)),
+                    )
+
+                elif action == "transfer_ready":
+                    err = room.set_transfer_ready(player_id)
+
+                elif action == "play_card":
+                    err = room.play_card(
+                        player_id,
+                        str(data.get("card_uid", "")),
+                        data.get("target_id"),
+                    )
+
+                elif action == "use_skill":
+                    err = room.use_skill(
+                        player_id,
+                        str(data.get("roster_id", "")),
+                        data.get("card_uids") or [],
+                        data.get("target_id"),
+                    )
+
+                elif action == "sub_player":
+                    err = room.sub_player(
+                        player_id,
+                        str(data.get("bench_id", "")),
+                        str(data.get("active_id", "")),
+                    )
+
+                elif action == "respond":
+                    err = room.respond(player_id, data.get("card_uid"))
+
+                elif action == "discard_cards":
+                    err = room.discard_cards(player_id, data.get("card_uids") or [])
+
+                elif action == "end_turn":
+                    err = room.end_play_phase(player_id)
+
+                elif action == "rematch":
+                    if player_id != room.host_id:
+                        err = "Only host can start a rematch."
+                    else:
+                        room.stop_loop()
+                        room.phase = "lobby"
+                        room.winner_id = None
+                        room.pending = None
+                        room.auction = {}
+                        room.log("Back to lobby for a rematch!", "返回大厅准备下一局！", "system")
+
+                else:
+                    err = f"Unknown action: {action}"
+
+            if err:
+                await send_error(err)
+            else:
+                await broadcast_room(room)
+
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if room and player_id:
+            conns = CONNECTIONS.get(room.code, {})
+            if conns.get(player_id) is ws:
+                conns.pop(player_id, None)
+            p = room.get_player(player_id)
+            if p and not p.is_bot:
+                p.connected = False
+            await broadcast_room(room)
+
+
+class NoCacheMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+            response.headers["Cache-Control"] = "no-store, must-revalidate"
+        return response
+
+
+app = Starlette(
+    routes=[
+        Route("/", index),
+        Route("/api/server-info", server_info),
+        Route("/api/player-photo/{roster_id}", player_photo),
+        Route("/api/auth/register", api_register, methods=["POST"]),
+        Route("/api/auth/login", api_login, methods=["POST"]),
+        Route("/api/auth/me", api_me, methods=["GET"]),
+        Route("/api/auth/avatar", api_update_avatar, methods=["POST"]),
+        Route("/api/friends", api_friends_list, methods=["GET"]),
+        Route("/api/friends/request", api_friend_request, methods=["POST"]),
+        Route("/api/friends/respond", api_friend_respond, methods=["POST"]),
+        Route("/api/friends/remove", api_friend_remove, methods=["POST"]),
+        Route("/api/invite", api_invite_friend, methods=["POST"]),
+        Route("/api/leaderboard", api_leaderboard, methods=["GET"]),
+        WebSocketRoute("/ws/user", ws_user_endpoint),
+        WebSocketRoute("/ws", ws_endpoint),
+        Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
+    ]
+)
+app.add_middleware(NoCacheMiddleware)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8000"))
+    lan = get_lan_ip()
+    print("=" * 56)
+    print("  SANGUOSHA (三国杀) Auction Server Running!")
+    print(f"  This PC:       http://localhost:{port}")
+    print(f"  Phones (WiFi): http://{lan}:{port}")
+    print("=" * 56)
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
