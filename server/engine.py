@@ -1,0 +1,1765 @@
+"""Core multiplayer Sanguosha (三国杀) Auction & Battle engine."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import math
+import random
+import string
+import time
+from typing import Any, Callable, Awaitable
+
+from server.cards import build_deck, CARD_DEFS
+from server.roster import ROSTER, ROSTER_BY_ID
+from server import db
+
+MAX_PLAYERS = 4
+STARTING_BUDGET = 30
+SQUAD_SIZE = 5
+MAX_BENCH = 2
+TRANSFER_INTERVAL_ROUNDS = 3
+AUCTION_TURN_SECONDS = 25
+RESPONSE_TIMEOUT_SECONDS = 25
+
+DEFAULT_SHIRT_COLORS = ["#dc2626", "#2563eb", "#16a34a", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#ea580c"]
+
+
+def gen_room_code(existing: set[str]) -> str:
+    chars = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    for _ in range(100):
+        code = "".join(random.choices(chars, k=4))
+        if code not in existing:
+            return code
+    return "".join(random.choices(string.ascii_uppercase, k=5))
+
+
+def gen_id(prefix: str = "p") -> str:
+    return f"{prefix}_{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
+
+
+class Player:
+    def __init__(
+        self,
+        pid: str,
+        name: str,
+        is_bot: bool = False,
+        gender: str = "male",
+        shirt_color: str = "#2563eb",
+        user_id: int | None = None,
+        wins: int = 0,
+    ):
+        self.id = pid
+        self.token = gen_id("tok")
+        self.name = name
+        self.is_bot = is_bot
+        self.connected = is_bot
+        self.gender = gender if gender in ("male", "female", "neutral") else "male"
+        self.shirt_color = shirt_color or "#2563eb"
+        self.user_id = user_id
+        self.wins = wins
+
+        self.budget = STARTING_BUDGET
+        self.squad: list[dict] = []  # up to 5 active generals
+        self.bench: list[dict] = []  # up to 2 reserve generals
+
+        self.hp = 0
+        self.max_hp = 0
+        self.alive = True
+
+        self.hand: list[dict] = []
+        self.equipment: dict[str, dict | None] = {
+            "weapon": None,
+            "armor": None,
+            "plus_horse": None,
+            "minus_horse": None,
+        }
+        self.judgments: list[dict] = []
+
+        # Per-turn flags
+        self.strikes_used = 0
+        self.wine_active = False
+        self.luoyi_active = False
+        self.skills_used: set[str] = set()  # roster ids used this turn
+        self.sub_used = False
+        self.ready_transfer = False
+
+    def has_skill(self, skill_id: str) -> bool:
+        return any(p["skill_id"] == skill_id for p in self.squad)
+
+    def recalc_max_hp(self, heal_delta: bool = False):
+        new_max = max(1, sum(p["hp"] for p in self.squad))
+        diff = new_max - self.max_hp
+        self.max_hp = new_max
+        if self.hp == 0 and self.alive:
+            self.hp = new_max
+        else:
+            if heal_delta and diff > 0:
+                self.hp = min(self.max_hp, self.hp + diff)
+            else:
+                self.hp = min(self.max_hp, self.hp)
+
+    def hand_limit(self) -> int:
+        return max(2, math.ceil(self.hp / 2) + 1)
+
+    def attack_range(self) -> int:
+        if self.equipment["weapon"]:
+            return self.equipment["weapon"].get("range", 1)
+        return 1
+
+    def strike_limit(self) -> int:
+        if self.has_skill("paoxiao"):
+            return 99
+        if self.equipment["weapon"] and self.equipment["weapon"]["id"] == "crossbow":
+            return 99
+        return 1
+
+    def reset_turn_flags(self):
+        self.strikes_used = 0
+        self.wine_active = False
+        self.luoyi_active = False
+        self.skills_used = set()
+        self.sub_used = False
+
+    def max_allowed_bid(self) -> int:
+        total_club = len(self.squad) + len(self.bench)
+        if total_club >= SQUAD_SIZE + MAX_BENCH:
+            return 0
+        needed = max(0, SQUAD_SIZE - len(self.squad))
+        if needed > 0:
+            reserve = (needed - 1) * 1
+            return max(0, self.budget - reserve)
+        return self.budget
+
+    def serialize(self, viewer_id: str | None = None) -> dict:
+        is_self = viewer_id == self.id
+        return {
+            "id": self.id,
+            "name": self.name,
+            "is_bot": self.is_bot,
+            "connected": self.connected,
+            "gender": self.gender,
+            "shirt_color": self.shirt_color,
+            "user_id": self.user_id,
+            "wins": self.wins,
+            "budget": self.budget,
+            "squad": self.squad,
+            "bench": self.bench,
+            "hp": self.hp,
+            "max_hp": self.max_hp,
+            "alive": self.alive,
+            "hand_count": len(self.hand),
+            "hand": self.hand if is_self else [],
+            "hand_limit": self.hand_limit(),
+            "attack_range": self.attack_range(),
+            "equipment": self.equipment,
+            "judgments": self.judgments,
+            "strikes_used": self.strikes_used,
+            "strike_limit": self.strike_limit(),
+            "wine_active": self.wine_active,
+            "luoyi_active": self.luoyi_active,
+            "skills_used": list(self.skills_used),
+            "sub_used": self.sub_used,
+            "max_bid": self.max_allowed_bid(),
+            "ready_transfer": self.ready_transfer,
+            "has_longdan": self.has_skill("longdan"),
+            "has_luoshen": self.has_skill("luoshen"),
+            "has_qingnang": self.has_skill("qingnang"),
+        }
+
+
+class Room:
+    def __init__(self, code: str, on_state_change: Callable[[Room], Awaitable[None]]):
+        self.code = code
+        self.on_state_change = on_state_change
+        self.host_id: str | None = None
+        self.phase = "lobby"  # lobby | auction | battle | transfer | gameover
+        self.players: list[Player] = []
+        self.deck: list[dict] = []
+        self.discard_pile: list[dict] = []
+        self.free_agents: list[dict] = []
+        self.logs: list[dict] = []
+        self.winner_id: str | None = None
+
+        self.auction: dict[str, Any] = {}
+        self.last_sale: dict[str, Any] | None = None
+        self.first_bidder_counter: int = 0
+        self.transfer_stage: str = "sell"  # sell | auction
+        self.transfer_ends_at: float = 0.0
+
+        self.round_num = 1
+        self.turn_idx = 0
+        self.turn_phase = "play"  # play | discard | waiting_response
+        self.pending: dict[str, Any] | None = None
+        self.last_played: dict[str, Any] | None = None
+
+        self._lock = asyncio.Lock()
+        self._task: asyncio.Task | None = None
+        self._bot_next_action_at: float = 0.0
+
+    def start_loop(self):
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._tick_loop())
+
+    def stop_loop(self):
+        if self._task and not self._task.done():
+            self._task.cancel()
+
+    def log(self, en: str, zh: str, kind: str = "info"):
+        self.logs.append({
+            "en": en,
+            "zh": zh,
+            "kind": kind,
+            "ts": round(time.time(), 2),
+        })
+        if len(self.logs) > 45:
+            self.logs = self.logs[-45:]
+
+    def get_player(self, pid: str | None) -> Player | None:
+        if not pid:
+            return None
+        for p in self.players:
+            if p.id == pid:
+                return p
+        return None
+
+    def get_player_by_token(self, token: str) -> Player | None:
+        for p in self.players:
+            if p.token == token:
+                return p
+        return None
+
+    def alive_players(self) -> list[Player]:
+        return [p for p in self.players if p.alive]
+
+    def current_player(self) -> Player | None:
+        if not self.players or self.turn_idx >= len(self.players):
+            return None
+        return self.players[self.turn_idx]
+
+    def distance(self, src: Player, dst: Player) -> int:
+        if src.id == dst.id:
+            return 0
+        alive = self.alive_players()
+        if src not in alive or dst not in alive:
+            return 99
+        i = alive.index(src)
+        j = alive.index(dst)
+        n = len(alive)
+        raw = min((i - j) % n, (j - i) % n)
+        d = raw
+        if src.equipment["minus_horse"]:
+            d -= 1
+        if src.has_skill("tieqi"):  # Ma Chao Horsemanship (-1)
+            d -= 1
+        if dst.equipment["plus_horse"]:
+            d += 1
+        return max(1, d)
+
+    def draw_cards(self, player: Player, count: int) -> list[dict]:
+        drawn = []
+        for _ in range(count):
+            if not self.deck:
+                if not self.discard_pile:
+                    self.deck = build_deck()
+                else:
+                    self.deck = self.discard_pile[:]
+                    self.discard_pile.clear()
+                    random.shuffle(self.deck)
+            card = self.deck.pop()
+            player.hand.append(card)
+            drawn.append(card)
+        return drawn
+
+    def flip_judgment(self) -> dict:
+        if not self.deck:
+            if not self.discard_pile:
+                self.deck = build_deck()
+            else:
+                self.deck = self.discard_pile[:]
+                self.discard_pile.clear()
+                random.shuffle(self.deck)
+        card = self.deck.pop()
+        self.discard_pile.append(card)
+        return card
+
+    def _check_lianying(self, player: Player):
+        """Lu Xun (陆逊) Linked Camps: draw 1 whenever hand becomes empty."""
+        if player.alive and len(player.hand) == 0 and player.has_skill("lianying"):
+            self.draw_cards(player, 1)
+            self.log(
+                f"{player.name}'s Lu Xun [Linked Camps] draws 1 card!",
+                f"{player.name} 的陆逊发动【连营】，摸1张牌！",
+                "skill",
+            )
+
+    def _on_lose_equipment(self, player: Player, eq: dict):
+        if eq["id"] == "silver_lion" and player.hp < player.max_hp:
+            player.hp = min(player.max_hp, player.hp + 1)
+            self.log(
+                f"{player.name}'s Silver Lion healed +1 HP!",
+                f"{player.name} 失去【白银狮子】，回复1点体力！",
+                "heal",
+            )
+        if player.alive and player.has_skill("xiaoji"):
+            self.draw_cards(player, 2)
+            self.log(
+                f"{player.name}'s Sun Shangxiang [Warrior Maiden] draws 2 cards!",
+                f"{player.name} 的孙尚香发动【枭姬】，摸2张牌！",
+                "skill",
+            )
+
+    def remove_card_from_hand(self, player: Player, uid: str) -> dict | None:
+        for idx, c in enumerate(player.hand):
+            if c["uid"] == uid:
+                card = player.hand.pop(idx)
+                self._check_lianying(player)
+                return card
+        return None
+
+    def pop_random_hand_card(self, player: Player) -> dict | None:
+        if not player.hand:
+            return None
+        card = player.hand.pop(random.randrange(len(player.hand)))
+        self._check_lianying(player)
+        return card
+
+    # ================= LOBBY =================
+
+    def add_player(
+        self,
+        name: str,
+        is_bot: bool = False,
+        gender: str | None = None,
+        shirt_color: str | None = None,
+        user_id: int | None = None,
+        wins: int = 0,
+    ) -> Player | None:
+        if self.phase != "lobby" or len(self.players) >= MAX_PLAYERS:
+            return None
+        used_colors = {p.shirt_color for p in self.players}
+        default_color = next((c for c in DEFAULT_SHIRT_COLORS if c not in used_colors), DEFAULT_SHIRT_COLORS[len(self.players) % len(DEFAULT_SHIRT_COLORS)])
+        chosen_gender = gender or (random.choice(["male", "female"]) if is_bot else "male")
+        chosen_color = shirt_color or default_color
+        p = Player(
+            gen_id("bot" if is_bot else "p"),
+            name.strip() or "Player",
+            is_bot=is_bot,
+            gender=chosen_gender,
+            shirt_color=chosen_color,
+            user_id=user_id,
+            wins=wins,
+        )
+        self.players.append(p)
+        if not self.host_id and not is_bot:
+            self.host_id = p.id
+        self.log(f"{p.name} joined the party.", f"{p.name} 加入了房间。", "system")
+        return p
+
+    def update_avatar(self, pid: str, gender: str | None = None, shirt_color: str | None = None) -> str | None:
+        p = self.get_player(pid)
+        if not p:
+            return "Invalid player."
+        if gender in ("male", "female", "neutral"):
+            p.gender = gender
+        if shirt_color and isinstance(shirt_color, str) and shirt_color.startswith("#") and len(shirt_color) == 7:
+            p.shirt_color = shirt_color
+        return None
+
+    def remove_bot(self, bot_id: str) -> bool:
+        if self.phase != "lobby":
+            return False
+        for i, p in enumerate(self.players):
+            if p.id == bot_id and p.is_bot:
+                self.players.pop(i)
+                self.log(f"Removed bot {p.name}.", f"移除了电脑玩家 {p.name}。", "system")
+                return True
+        return False
+
+    # ================= AUCTION =================
+
+    def start_game(self, requester_id: str) -> str | None:
+        if requester_id != self.host_id:
+            return "Only the host can start."
+        if len(self.players) < 2:
+            return "Need at least 2 players."
+        self.deck = build_deck()
+        self.discard_pile = []
+        self.free_agents = [copy.deepcopy(p) for p in ROSTER]
+        random.shuffle(self.free_agents)
+
+        for p in self.players:
+            p.budget = STARTING_BUDGET
+            p.squad = []
+            p.bench = []
+            p.hp = 0
+            p.max_hp = 0
+            p.alive = True
+            p.hand = []
+            p.equipment = {"weapon": None, "armor": None, "plus_horse": None, "minus_horse": None}
+            p.judgments = []
+
+        self.phase = "auction"
+        self.last_sale = None
+        self.first_bidder_counter = 0
+        self.log(
+            "Auction begins! 30 each — bid in turn order to recruit 5 generals.",
+            "武将拍卖开始！每人 30 — 按顺序轮流竞拍 5 名三国武将。",
+            "highlight",
+        )
+        self._start_next_auction_lot(mode="initial", lot_index=0, total_lots=min(20, len(self.players) * 5 + 3))
+        self.start_loop()
+        return None
+
+    def _next_bidder_id(self, after_pid: str | None = None) -> str | None:
+        if not self.auction:
+            return None
+        alive = [p for p in self.players if p.alive]
+        if not alive:
+            return None
+        min_next = 1 if self.auction["current_bid"] == 0 else self.auction["current_bid"] + 1
+        start_idx = 0
+        if after_pid:
+            ids = [p.id for p in alive]
+            if after_pid in ids:
+                start_idx = (ids.index(after_pid) + 1) % len(alive)
+        else:
+            start_idx = self.first_bidder_counter % len(alive)
+            self.first_bidder_counter += 1
+
+        for offset in range(len(alive)):
+            cand = alive[(start_idx + offset) % len(alive)]
+            if cand.id in self.auction["passed"]:
+                continue
+            if cand.id == self.auction["highest_bidder"]:
+                continue
+            if cand.max_allowed_bid() < min_next:
+                # Auto-pass players who cannot afford to outbid
+                if cand.id not in self.auction["passed"]:
+                    self.auction["passed"].append(cand.id)
+                continue
+            return cand.id
+        return None
+
+    def _start_next_auction_lot(self, mode: str, lot_index: int, total_lots: int):
+        if mode == "initial" and all(len(p.squad) >= SQUAD_SIZE for p in self.players):
+            self._finish_initial_auction()
+            return
+        if lot_index >= total_lots or not self.free_agents:
+            if mode == "initial":
+                self._finish_initial_auction()
+            else:
+                self._finish_transfer_window()
+            return
+
+        candidate = self.free_agents.pop(0)
+        self.auction = {
+            "mode": mode,
+            "player": candidate,
+            "current_bid": 0,
+            "highest_bidder": None,
+            "player_bids": {},
+            "passed": [],
+            "bid_turn_id": None,
+            "ends_at": time.time() + AUCTION_TURN_SECONDS,
+            "lot_index": lot_index,
+            "total_lots": total_lots,
+        }
+        first_bidder = self._next_bidder_id(after_pid=None)
+        if not first_bidder:
+            self._resolve_current_lot()
+            return
+        self.auction["bid_turn_id"] = first_bidder
+        self.auction["ends_at"] = time.time() + AUCTION_TURN_SECONDS
+        self._bot_next_action_at = time.time() + 1.4
+
+    def place_bid(self, pid: str, amount: int) -> str | None:
+        if self.phase not in ("auction", "transfer") or not self.auction:
+            return "No active auction."
+        if self.phase == "transfer" and self.transfer_stage != "auction":
+            return "Bidding hasn't started yet."
+        if self.auction.get("bid_turn_id") != pid:
+            return "Wait for your turn to bid."
+        p = self.get_player(pid)
+        if not p or not p.alive:
+            return "Invalid player."
+        if pid in self.auction["passed"]:
+            return "You already passed on this general."
+
+        min_bid = 1 if self.auction["current_bid"] == 0 else self.auction["current_bid"] + 1
+        if amount < min_bid:
+            return f"Bid must be at least {min_bid}."
+        max_bid = p.max_allowed_bid()
+        if amount > max_bid:
+            return f"Max allowed bid is {max_bid} (keep 1 per empty slot)."
+
+        self.auction["current_bid"] = amount
+        self.auction["highest_bidder"] = pid
+        self.auction["player_bids"][pid] = amount
+
+        star = self.auction["player"]
+        self.log(
+            f"{p.name} bids {amount} for {star['name_en']}.",
+            f"{p.name} 出价 {amount} 竞拍 {star['name_zh']}。",
+            "auction",
+        )
+        self._advance_bid_turn(after_pid=pid)
+        return None
+
+    def pass_auction(self, pid: str) -> str | None:
+        if self.phase not in ("auction", "transfer") or not self.auction:
+            return "No active auction."
+        if self.auction.get("bid_turn_id") != pid:
+            return "Wait for your turn."
+        if pid not in self.auction["passed"]:
+            self.auction["passed"].append(pid)
+        self._advance_bid_turn(after_pid=pid)
+        return None
+
+    def _advance_bid_turn(self, after_pid: str):
+        if not self.auction:
+            return
+        nxt = self._next_bidder_id(after_pid=after_pid)
+        if not nxt:
+            self._resolve_current_lot()
+        else:
+            self.auction["bid_turn_id"] = nxt
+            self.auction["ends_at"] = time.time() + AUCTION_TURN_SECONDS
+            self._bot_next_action_at = time.time() + 1.3
+
+    def _resolve_current_lot(self):
+        if not self.auction:
+            return
+        star = self.auction["player"]
+        winner_id = self.auction["highest_bidder"]
+        bid = self.auction["current_bid"]
+        mode = self.auction["mode"]
+        lot_index = self.auction["lot_index"]
+        total_lots = self.auction["total_lots"]
+
+        if winner_id:
+            winner = self.get_player(winner_id)
+            if winner:
+                # Hidden Reserve Price anti-hoarding check:
+                # No starting price is shown, but if someone tries to buy below the hidden reserve,
+                # they must pay at least the hidden reserve (capped at their max allowed budget).
+                hidden_reserve = star.get("hidden_reserve", 4)
+                reserve_triggered = False
+                final_price = bid
+                if bid < hidden_reserve:
+                    final_price = max(bid, min(hidden_reserve, winner.max_allowed_bid()))
+                    if final_price > bid:
+                        reserve_triggered = True
+
+                winner.budget -= final_price
+                signed = copy.deepcopy(star)
+                signed["bought_price"] = final_price
+                if len(winner.squad) < SQUAD_SIZE:
+                    winner.squad.append(signed)
+                    if mode == "transfer":
+                        winner.recalc_max_hp(heal_delta=True)
+                else:
+                    winner.bench.append(signed)
+
+                if reserve_triggered:
+                    self.log(
+                        f"Hidden Reserve: {winner.name} wins {star['name_en']} for {final_price}.",
+                        f"触发隐藏底价：{winner.name} 以 {final_price} 获得 {star['name_zh']}。",
+                        "highlight",
+                    )
+                else:
+                    self.log(
+                        f"Sold: {winner.name} recruits {star['name_en']} for {final_price}.",
+                        f"成交：{winner.name} 以 {final_price} 招募了 {star['name_zh']}。",
+                        "highlight",
+                    )
+
+                self.last_sale = {
+                    "unsold": False,
+                    "player_name_en": star["name_en"],
+                    "player_name_zh": star["name_zh"],
+                    "player_badge": star["badge"],
+                    "winner_name": winner.name,
+                    "winner_color": winner.shirt_color,
+                    "winner_gender": winner.gender,
+                    "price": final_price,
+                    "reserve_triggered": reserve_triggered,
+                }
+        else:
+            self.free_agents.append(star)
+            self.log(f"{star['name_en']} went unsold.", f"{star['name_zh']} 流拍。", "info")
+            self.last_sale = {
+                "unsold": True,
+                "player_name_en": star["name_en"],
+                "player_name_zh": star["name_zh"],
+                "player_badge": star["badge"],
+            }
+
+        self.auction = {}
+        self._start_next_auction_lot(mode=mode, lot_index=lot_index + 1, total_lots=total_lots)
+
+    def quick_draft_finish(self, requester_id: str) -> str | None:
+        if requester_id != self.host_id:
+            return "Only the host can quick-fill."
+        if self.phase != "auction":
+            return "Not in initial auction."
+        if self.auction and self.auction.get("player"):
+            self.free_agents.insert(0, self.auction["player"])
+            self.auction = {}
+        self._finish_initial_auction()
+        return None
+
+    def _finish_initial_auction(self):
+        for p in self.players:
+            while len(p.squad) < SQUAD_SIZE and self.free_agents:
+                star = self.free_agents.pop(0)
+                cost = min(p.budget, star.get("hidden_reserve", 4))
+                p.budget -= cost
+                signed = copy.deepcopy(star)
+                signed["bought_price"] = cost
+                p.squad.append(signed)
+            p.max_hp = sum(s["hp"] for s in p.squad)
+            p.hp = p.max_hp
+            p.alive = True
+            self.draw_cards(p, 4)
+
+        self.auction = {}
+        self.phase = "battle"
+        self.round_num = 1
+        self.turn_idx = 0
+        self.log(
+            "All generals recruited! Round 1 begins!",
+            "所有武将集结完毕！第 1 轮战斗开始！",
+            "highlight",
+        )
+        self._start_turn()
+
+    # ================= REINFORCEMENT / TRANSFER WINDOW =================
+
+    def _start_transfer_window(self):
+        self.phase = "transfer"
+        self.transfer_stage = "sell"
+        self.transfer_ends_at = time.time() + 25
+        for p in self.players:
+            p.ready_transfer = p.is_bot or not p.alive
+        self.log(
+            "REINFORCEMENT AUCTION! Dismiss generals (70% refund) before bidding on 3 new generals!",
+            "增援拍卖开启！可遣散武将（返还70%资金），随后拍卖 3 名新武将！",
+            "highlight",
+        )
+
+    def sell_player(self, pid: str, roster_id: str, from_bench: bool = False) -> str | None:
+        if self.phase != "transfer" or self.transfer_stage != "sell":
+            return "You can only dismiss generals during the Reinforcement prep phase."
+        p = self.get_player(pid)
+        if not p or not p.alive:
+            return "Invalid player."
+        if len(p.squad) + len(p.bench) <= 3:
+            return "You must keep at least 3 generals."
+
+        source = p.bench if from_bench else p.squad
+        idx = next((i for i, s in enumerate(source) if s["id"] == roster_id), None)
+        if idx is None:
+            return "General not found."
+        sold = source.pop(idx)
+        refund = max(1, round(sold.get("bought_price", sold.get("hidden_reserve", 4)) * 0.7))
+        p.budget += refund
+        if not from_bench and p.bench and len(p.squad) < SQUAD_SIZE:
+            p.squad.append(p.bench.pop(0))
+        p.recalc_max_hp(heal_delta=False)
+        self.free_agents.append(copy.deepcopy(ROSTER_BY_ID[sold["id"]]))
+        self.log(
+            f"{p.name} dismissed {sold['name_en']} (+{refund}).",
+            f"{p.name} 遣散了 {sold['name_zh']}（+{refund}）。",
+            "auction",
+        )
+        return None
+
+    def set_transfer_ready(self, pid: str) -> str | None:
+        if self.phase != "transfer" or self.transfer_stage != "sell":
+            return "Not in prep phase."
+        p = self.get_player(pid)
+        if p:
+            p.ready_transfer = True
+        if all(pl.ready_transfer or not pl.alive for pl in self.players):
+            self._begin_transfer_auction()
+        return None
+
+    def _begin_transfer_auction(self):
+        self.transfer_stage = "auction"
+        random.shuffle(self.free_agents)
+        self._start_next_auction_lot(mode="transfer", lot_index=0, total_lots=min(3, len(self.free_agents)))
+
+    def _finish_transfer_window(self):
+        self.auction = {}
+        self.phase = "battle"
+        self.log(
+            f"Reinforcement Auction closed! Round {self.round_num} begins!",
+            f"增援拍卖结束！第 {self.round_num} 轮开始！",
+            "highlight",
+        )
+        self._start_turn()
+
+    # ================= BATTLE TURN FLOW =================
+
+    def _start_turn(self):
+        alive = self.alive_players()
+        if len(alive) <= 1:
+            self._end_game(alive[0] if alive else None)
+            return
+
+        while not self.players[self.turn_idx].alive:
+            self.turn_idx = (self.turn_idx + 1) % len(self.players)
+
+        p = self.players[self.turn_idx]
+        p.reset_turn_flags()
+        self.pending = None
+        self.turn_phase = "play"
+
+        self.log(
+            f"— {p.name}'s Turn (Round {self.round_num}) —",
+            f"— {p.name} 的回合（第 {self.round_num} 轮）—",
+            "turn",
+        )
+
+        # 1. Judgment phase
+        skip_play = False
+        while p.judgments:
+            jcard = p.judgments.pop(0)
+            self.discard_pile.append(jcard)
+            if jcard["id"] == "indulgence":
+                flipped = self.flip_judgment()
+                if flipped["suit"] == "♥":
+                    self.log(
+                        f"{p.name} flipped {flipped['suit']}{flipped['rank']} — Indulgence avoided!",
+                        f"{p.name} 判定 {flipped['suit']}{flipped['rank']}（红桃），【乐不思蜀】失效！",
+                        "info",
+                    )
+                else:
+                    skip_play = True
+                    self.log(
+                        f"{p.name} flipped {flipped['suit']}{flipped['rank']} — Indulgence triggers! Play phase skipped.",
+                        f"{p.name} 判定 {flipped['suit']}{flipped['rank']}，【乐不思蜀】生效，跳过出牌阶段！",
+                        "damage",
+                    )
+
+        # 2. Draw phase (+1 if Zhou Yu 英姿)
+        draw_n = 2 + (1 if p.has_skill("yingzi") else 0)
+        self.draw_cards(p, draw_n)
+        if p.has_skill("yingzi"):
+            self.log(
+                f"{p.name}'s Zhou Yu [Heroic Bearing] draws +1 extra card!",
+                f"{p.name} 的周瑜发动【英姿】，额外摸1张牌！",
+                "skill",
+            )
+
+        if skip_play:
+            self._enter_discard_phase(p)
+        else:
+            self._bot_next_action_at = time.time() + 1.1
+
+    def _enter_discard_phase(self, p: Player):
+        # Diaochan Eclipse (闭月): draw 1 at end of turn
+        if p.has_skill("biyue"):
+            self.draw_cards(p, 1)
+            self.log(
+                f"{p.name}'s Diaochan [Eclipse] draws 1 card.",
+                f"{p.name} 的貂蝉发动【闭月】，摸1张牌。",
+                "skill",
+            )
+
+        # Lü Meng Self-Control (克己): skip discard if no Strike played
+        if p.has_skill("keji") and p.strikes_used == 0:
+            self.log(
+                f"{p.name}'s Lü Meng [Self-Control] skips Discard Phase!",
+                f"{p.name} 的吕蒙发动【克己】，跳过弃牌阶段！",
+                "skill",
+            )
+            self._advance_to_next_turn()
+            return
+
+        if len(p.hand) > p.hand_limit():
+            self.turn_phase = "discard"
+            self._bot_next_action_at = time.time() + 0.9
+        else:
+            self._advance_to_next_turn()
+
+    def _advance_to_next_turn(self):
+        alive = self.alive_players()
+        if len(alive) <= 1:
+            self._end_game(alive[0] if alive else None)
+            return
+
+        prev_idx = self.turn_idx
+        self.turn_idx = (self.turn_idx + 1) % len(self.players)
+        wrapped = self.turn_idx <= prev_idx
+        while not self.players[self.turn_idx].alive:
+            next_i = (self.turn_idx + 1) % len(self.players)
+            if next_i <= self.turn_idx:
+                wrapped = True
+            self.turn_idx = next_i
+
+        if wrapped:
+            for pl in self.alive_players():
+                pl.budget += 3
+            self.log(
+                f"End of Round {self.round_num} — all survivors earn +3.",
+                f"第 {self.round_num} 轮结束 — 所有存活玩家 +3。",
+                "auction",
+            )
+            finished_round = self.round_num
+            self.round_num += 1
+            if finished_round % TRANSFER_INTERVAL_ROUNDS == 0 and len(self.free_agents) >= 3:
+                self._start_transfer_window()
+                return
+
+        self._start_turn()
+
+    def _end_game(self, winner: Player | None):
+        if self.phase == "gameover":
+            return
+        self.phase = "gameover"
+        self.winner_id = winner.id if winner else None
+        self.pending = None
+        # Persist wins/games for logged-in accounts
+        participant_uids = [p.user_id for p in self.players if p.user_id is not None]
+        winner_uid = winner.user_id if (winner and winner.user_id is not None) else None
+        if participant_uids:
+            db.record_match_result(participant_uids, winner_uid)
+            if winner and winner.user_id is not None:
+                winner.wins += 1
+        if winner:
+            self.log(
+                f"{winner.name} wins Sanguosha!",
+                f"{winner.name} 赢得了《三国杀》胜利！",
+                "highlight",
+            )
+
+    # ================= PLAY ACTIONS =================
+
+    def end_play_phase(self, pid: str) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "play":
+            return "Cannot end turn right now."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        self._enter_discard_phase(p)
+        return None
+
+    def discard_cards(self, pid: str, card_uids: list[str]) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "discard":
+            return "Not in discard phase."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        need = len(p.hand) - p.hand_limit()
+        if len(card_uids) != need:
+            return f"Select exactly {need} card(s) to discard."
+        for uid in card_uids:
+            c = self.remove_card_from_hand(p, uid)
+            if c:
+                self.discard_pile.append(c)
+        self.log(f"{p.name} discarded {need} card(s).", f"{p.name} 弃置了 {need} 张手牌。", "info")
+        self._advance_to_next_turn()
+        return None
+
+    def sub_player(self, pid: str, bench_id: str, active_id: str) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "play":
+            return "You can only swap during your Play phase."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        if p.sub_used:
+            return "Already swapped a general this turn."
+        b_idx = next((i for i, s in enumerate(p.bench) if s["id"] == bench_id), None)
+        a_idx = next((i for i, s in enumerate(p.squad) if s["id"] == active_id), None)
+        if b_idx is None or a_idx is None:
+            return "Invalid swap selection."
+
+        sub_in = p.bench[b_idx]
+        sub_out = p.squad[a_idx]
+        p.squad[a_idx] = sub_in
+        p.bench[b_idx] = sub_out
+        p.sub_used = True
+        p.recalc_max_hp(heal_delta=True)
+        self.log(
+            f"{p.name} swapped in {sub_in['name_en']} for {sub_out['name_en']}.",
+            f"{p.name} 换上 {sub_in['name_zh']}，换下 {sub_out['name_zh']}。",
+            "skill",
+        )
+        return None
+
+    def _execute_strike(self, p: Player, target: Player, card: dict, via_skill_en: str = "", via_skill_zh: str = "") -> str | None:
+        if p.strikes_used >= p.strike_limit():
+            return "Strike limit reached this turn."
+        if target.has_skill("guanxing") and len(target.hand) == 0:
+            return "Cannot target Zhuge Liang when his hand is empty (Empty Fort)!"
+        dist = self.distance(p, target)
+        if dist > p.attack_range():
+            return f"Out of range (Distance {dist}, your Range {p.attack_range()})."
+
+        self.remove_card_from_hand(p, card["uid"])
+        self.discard_pile.append(card)
+        p.strikes_used += 1
+        self.last_played = {"player": p.name, "card": card, "target": target.name}
+
+        dmg = 1
+        if p.wine_active:
+            dmg += 1
+            p.wine_active = False
+        if p.luoyi_active:
+            dmg += 1
+            p.luoyi_active = False
+        if p.has_skill("wushuang"):  # Lü Bu Matchless (+1 dmg)
+            dmg += 1
+
+        suffix_en = f" via {via_skill_en}" if via_skill_en else ""
+        suffix_zh = f"（发动{via_skill_zh}）" if via_skill_zh else ""
+        self.log(
+            f"{p.name} plays Strike ({card['suit']}{card['rank']}){suffix_en} on {target.name}!",
+            f"{p.name} 对 {target.name} 使用【杀】({card['suit']}{card['rank']}){suffix_zh}！",
+            "action",
+        )
+
+        # Ma Chao Iron Cavalry (铁骑): Red judgment = undodgeable!
+        if p.has_skill("tieqi"):
+            flipped = self.flip_judgment()
+            if flipped["is_red"]:
+                self.log(
+                    f"{p.name}'s Ma Chao [Iron Cavalry] flipped {flipped['suit']}{flipped['rank']} (Red) — Undodgeable!",
+                    f"{p.name} 的马超【铁骑】判定 {flipped['suit']}{flipped['rank']}（红），不可【闪】避！",
+                    "skill",
+                )
+                self._apply_damage(target, p, dmg)
+                return None
+
+        # Eight Trigrams (八卦阵)
+        if target.equipment["armor"] and target.equipment["armor"]["id"] == "bagua":
+            flipped = self.flip_judgment()
+            if flipped["is_red"]:
+                self.log(
+                    f"{target.name}'s Eight Trigrams flipped {flipped['suit']}{flipped['rank']} (Red) — Auto-Dodged!",
+                    f"{target.name} 的【八卦阵】判定 {flipped['suit']}{flipped['rank']}（红），自动【闪】避！",
+                    "skill",
+                )
+                self._trigger_leiji(target, p)
+                return None
+
+        self._set_pending({
+            "type": "dodge",
+            "responder_id": target.id,
+            "source_id": p.id,
+            "card": card,
+            "damage": dmg,
+        })
+        return None
+
+    def _trigger_leiji(self, dodger: Player, attacker: Player | None):
+        """Zhang Jiao (张角) Lightning Strike: when playing Dodge, Black judgment = 2 dmg to attacker."""
+        if not attacker or not attacker.alive or not dodger.has_skill("leiji"):
+            return
+        flipped = self.flip_judgment()
+        if not flipped["is_red"]:
+            self.log(
+                f"{dodger.name}'s Zhang Jiao [Lightning Strike] flipped {flipped['suit']}{flipped['rank']} (Black) — 2 Lightning dmg to {attacker.name}!",
+                f"{dodger.name} 的张角【雷击】判定 {flipped['suit']}{flipped['rank']}（黑），对 {attacker.name} 造成2点雷电伤害！",
+                "skill",
+            )
+            self._apply_damage(attacker, dodger, 2)
+        else:
+            self.log(
+                f"{dodger.name}'s Zhang Jiao [Lightning Strike] flipped {flipped['suit']}{flipped['rank']} (Red) — missed.",
+                f"{dodger.name} 的张角【雷击】判定 {flipped['suit']}{flipped['rank']}（红），未命中。",
+                "info",
+            )
+
+    def play_card(self, pid: str, card_uid: str, target_id: str | None = None) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "play":
+            return "Cannot play cards right now."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        card = next((c for c in p.hand if c["uid"] == card_uid), None)
+        if not card:
+            return "Card not in hand."
+
+        cid = card["id"]
+        target = self.get_player(target_id) if target_id else None
+
+        if card.get("needs_target"):
+            if not target or not target.alive or target.id == p.id:
+                return "Select a valid opponent target."
+
+        if cid in ("strike", "fire_strike"):
+            return self._execute_strike(p, target, card)
+
+        if cid == "dodge":
+            return "Dodge is played in response (or use Zhao Yun's Dragon Courage)."
+
+        if cid == "peach":
+            if p.hp >= p.max_hp:
+                return "HP is already full."
+            self.remove_card_from_hand(p, card_uid)
+            self.discard_pile.append(card)
+            p.hp = min(p.max_hp, p.hp + 1)
+            self.log(f"{p.name} plays Peach (+1 HP → {p.hp}/{p.max_hp}).", f"{p.name} 使用【桃】，回1血（{p.hp}/{p.max_hp}）。", "heal")
+            return None
+
+        if cid == "wine":
+            if p.wine_active:
+                return "Wine is already active this turn."
+            self.remove_card_from_hand(p, card_uid)
+            self.discard_pile.append(card)
+            p.wine_active = True
+            self.log(f"{p.name} drinks Wine (+1 dmg on next Strike).", f"{p.name} 使用【酒】（下张【杀】伤害+1）。", "action")
+            return None
+
+        # Equipment
+        if card["category"] == "equip":
+            slot = card["slot"]
+            self.remove_card_from_hand(p, card_uid)
+            old = p.equipment[slot]
+            if old:
+                self.discard_pile.append(old)
+                self._on_lose_equipment(p, old)
+            p.equipment[slot] = card
+            self.log(f"{p.name} equipped {card['name_en']}.", f"{p.name} 装备了【{card['name_zh']}】。", "action")
+            return None
+
+        # Trick cards
+        if card["category"] == "trick":
+            if cid == "nullification":
+                return "Nullification can only be played in response to a Trick."
+
+            if cid == "steal":
+                if target.has_skill("lianying"):
+                    return "Lu Xun (Humility) is immune to Steal!"
+                if not p.has_skill("jizhi") and self.distance(p, target) > 1:
+                    return "Steal requires distance 1."
+                if not target.hand and not any(target.equipment.values()):
+                    return "Target has no cards to steal."
+
+            if cid == "dismantle":
+                if not target.hand and not any(target.equipment.values()):
+                    return "Target has no cards to dismantle."
+
+            if cid == "indulgence":
+                if target.has_skill("lianying"):
+                    return "Lu Xun (Humility) is immune to Indulgence!"
+                if any(j["id"] == "indulgence" for j in target.judgments):
+                    return "Target already has Indulgence."
+
+            if cid == "duel":
+                if target.has_skill("guanxing") and len(target.hand) == 0:
+                    return "Cannot Duel Zhuge Liang when his hand is empty (Empty Fort)!"
+
+            self.remove_card_from_hand(p, card_uid)
+            if cid != "indulgence":
+                self.discard_pile.append(card)
+            self.last_played = {"player": p.name, "card": card, "target": target.name if target else "ALL"}
+
+            # Huang Yueying Wisdom (集智): draw 1 on EVERY Trick!
+            if p.has_skill("jizhi"):
+                self.draw_cards(p, 1)
+                self.log(f"{p.name}'s Huang Yueying [Wisdom] draws 1 card!", f"{p.name} 的黄月英发动【集智】，摸1张牌！", "skill")
+
+            if cid == "draw_two":
+                self.draw_cards(p, 2)
+                self.log(f"{p.name} plays Ex Nihilo and draws 2 cards.", f"{p.name} 使用【无中生有】，摸2张牌。", "action")
+                return None
+
+            if cid == "peach_garden":
+                for pl in self.alive_players():
+                    if pl.hp < pl.max_hp:
+                        pl.hp += 1
+                self.log(f"{p.name} plays Peach Garden! All injured heal +1 HP.", f"{p.name} 使用【桃园结义】！所有受伤玩家回1血。", "heal")
+                return None
+
+            if cid == "indulgence":
+                target.judgments.append(card)
+                self.log(f"{p.name} places Indulgence on {target.name}.", f"{p.name} 对 {target.name} 使用【乐不思蜀】。", "action")
+                return None
+
+            if cid in ("steal", "dismantle"):
+                if any(c["id"] == "nullification" for c in target.hand):
+                    self._set_pending({
+                        "type": "trick_nullify",
+                        "responder_id": target.id,
+                        "source_id": p.id,
+                        "card": card,
+                        "trick_action": cid,
+                    })
+                else:
+                    self._resolve_steal_or_dismantle(p, target, cid)
+                return None
+
+            if cid == "duel":
+                self._start_duel(p, target, card)
+                return None
+
+            if cid in ("barbarian", "archery"):
+                others = self._others_in_turn_order(p)
+                self.log(f"{p.name} unleashes {card['name_en']}!", f"{p.name} 发动了【{card['name_zh']}】！", "action")
+                if others:
+                    self._start_aoe_next(p.id, card, others)
+                return None
+
+        return "Card cannot be played."
+
+    def _start_duel(self, p: Player, target: Player, card: dict):
+        dmg = 1
+        if p.luoyi_active:
+            dmg += 1
+            p.luoyi_active = False
+        if p.has_skill("wushuang"):
+            dmg += 1
+        self.log(f"{p.name} challenges {target.name} to a Duel!", f"{p.name} 对 {target.name} 发动【决斗】！", "action")
+        self._set_pending({
+            "type": "duel",
+            "responder_id": target.id,
+            "source_id": p.id,
+            "other_id": p.id,
+            "card": card,
+            "damage": dmg,
+        })
+
+    def _others_in_turn_order(self, source: Player) -> list[str]:
+        res = []
+        n = len(self.players)
+        start = self.players.index(source)
+        for offset in range(1, n):
+            pl = self.players[(start + offset) % n]
+            if pl.alive:
+                res.append(pl.id)
+        return res
+
+    def _start_aoe_next(self, source_id: str, card: dict, queue: list[str]):
+        while queue:
+            nxt_id = queue.pop(0)
+            nxt = self.get_player(nxt_id)
+            if not nxt or not nxt.alive:
+                continue
+            self._set_pending({
+                "type": card["id"],
+                "responder_id": nxt.id,
+                "source_id": source_id,
+                "card": card,
+                "damage": 1,
+                "queue": queue,
+            })
+            return
+        self.pending = None
+        self.turn_phase = "play"
+        self._bot_next_action_at = time.time() + 0.9
+
+    def _resolve_steal_or_dismantle(self, src: Player, dst: Player, action: str):
+        eq_slots = [k for k, v in dst.equipment.items() if v is not None]
+        if eq_slots and (not dst.hand or random.random() < 0.45):
+            slot = random.choice(eq_slots)
+            taken = dst.equipment[slot]
+            dst.equipment[slot] = None
+            self._on_lose_equipment(dst, taken)
+        elif dst.hand:
+            taken = self.pop_random_hand_card(dst)
+        else:
+            return
+
+        if action == "steal":
+            src.hand.append(taken)
+            self.log(f"{src.name} stole a card from {dst.name}.", f"{src.name} 【顺手牵羊】获得了 {dst.name} 1张牌。", "action")
+        else:
+            self.discard_pile.append(taken)
+            self.log(f"{src.name} dismantled {taken['name_en']} from {dst.name}.", f"{src.name} 【过河拆桥】弃置了 {dst.name} 的【{taken['name_zh']}】。", "action")
+
+    # ================= UNIVERSAL ABILITY ENGINE (ALL 27 GENERALS) =================
+
+    def use_skill(self, pid: str, roster_id: str, card_uids: list[str] | None = None, target_id: str | None = None) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "play":
+            return "Abilities can only be activated during your Play phase."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        star = next((s for s in p.squad if s["id"] == roster_id), None)
+        if not star:
+            return "General not in your active squad."
+        if star["skill_type"] != "active":
+            return f"{star['name_en']}'s ability is Passive (triggers automatically)."
+
+        effect = star["skill_id"]
+        # Repeatable conversion / HP skills: wusheng, longdan, kurou
+        if effect not in ("wusheng", "longdan", "kurou") and roster_id in p.skills_used:
+            return f"{star['skill_name_en']} was already used this turn."
+
+        card_uids = card_uids or []
+        target = self.get_player(target_id) if target_id else None
+
+        def get_selected(n: int) -> list[dict] | None:
+            if len(card_uids) < n:
+                return None
+            chosen = [c for c in p.hand if c["uid"] in card_uids[:n]]
+            return chosen if len(chosen) == n else None
+
+        def discard_cards_list(cards: list[dict]):
+            for c in cards:
+                self.remove_card_from_hand(p, c["uid"])
+                self.discard_pile.append(c)
+
+        # 1. Liu Bei — Benevolence (仁德): Discard 2 -> +1 HP & draw 1
+        if effect == "rende":
+            chosen = get_selected(2)
+            if not chosen:
+                return "Select 2 cards in your hand for Benevolence."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            p.hp = min(p.max_hp, p.hp + 1)
+            self.draw_cards(p, 1)
+            self.log(f"{p.name}'s Liu Bei [Benevolence]: +1 HP & drew 1 card.", f"{p.name} 的刘备发动【仁德】：回1血并摸1张牌。", "skill")
+            return None
+
+        # 2. Guan Yu — Saint of War (武圣): Any Red card as Strike
+        if effect == "wusheng":
+            chosen = get_selected(1)
+            if not chosen or not chosen[0]["is_red"]:
+                return "Select 1 Red card (♥ or ♦) + Target for Saint of War."
+            if not target or not target.alive or target.id == p.id:
+                return "Select an opponent target."
+            return self._execute_strike(p, target, chosen[0], "Saint of War", "【武圣】")
+
+        # 3. Zhuge Liang — Stargaze (观星): Draw 1
+        if effect == "guanxing":
+            p.skills_used.add(roster_id)
+            self.draw_cards(p, 1)
+            self.log(f"{p.name}'s Zhuge Liang [Stargaze]: drew 1 card.", f"{p.name} 的诸葛亮发动【观星】：摸1张牌。", "skill")
+            return None
+
+        # 4. Zhao Yun — Dragon Courage (龙胆): Dodge as Strike
+        if effect == "longdan":
+            chosen = get_selected(1)
+            if not chosen or chosen[0]["id"] != "dodge":
+                return "Select a Dodge (闪) card + Target for Dragon Courage."
+            if not target or not target.alive or target.id == p.id:
+                return "Select an opponent target."
+            return self._execute_strike(p, target, chosen[0], "Dragon Courage", "【龙胆】")
+
+        # 5. Zhang Liao — Sudden Strike (突袭): Steal 1 from target
+        if effect == "tuxi":
+            if not target or not target.alive or target.id == p.id or not target.hand:
+                return "Select an opponent with cards in hand."
+            p.skills_used.add(roster_id)
+            stolen = self.pop_random_hand_card(target)
+            if stolen:
+                p.hand.append(stolen)
+            self.log(f"{p.name}'s Zhang Liao [Sudden Strike] stole 1 card from {target.name}!", f"{p.name} 的张辽发动【突袭】，偷取了 {target.name} 1张牌！", "skill")
+            return None
+
+        # 6. Xu Chu — Bare Chest (裸衣): Discard 1 -> next Strike/Duel +1 dmg
+        if effect == "luoyi":
+            chosen = get_selected(1)
+            if not chosen:
+                return "Select 1 card to discard for Bare Chest."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            p.luoyi_active = True
+            self.log(f"{p.name}'s Xu Chu [Bare Chest]: next Strike or Duel deals +1 damage!", f"{p.name} 的许褚发动【裸衣】：下张【杀】或【决斗】伤害+1！", "skill")
+            return None
+
+        # 7. Zhen Ji — Goddess of Luo (洛神): Flip judgment -> Black = keep & draw 1
+        if effect == "luoshen":
+            p.skills_used.add(roster_id)
+            flipped = self.flip_judgment()
+            if not flipped["is_red"]:
+                if flipped in self.discard_pile:
+                    self.discard_pile.remove(flipped)
+                p.hand.append(flipped)
+                self.draw_cards(p, 1)
+                self.log(
+                    f"{p.name}'s Zhen Ji [Goddess of Luo] flipped {flipped['suit']}{flipped['rank']} (Black) — kept + drew 1!",
+                    f"{p.name} 的甄姬发动【洛神】判定 {flipped['suit']}{flipped['rank']}（黑），获得之并再摸1张！",
+                    "skill",
+                )
+            else:
+                self.log(
+                    f"{p.name}'s Zhen Ji [Goddess of Luo] flipped {flipped['suit']}{flipped['rank']} (Red).",
+                    f"{p.name} 的甄姬发动【洛神】判定 {flipped['suit']}{flipped['rank']}（红），未命中。",
+                    "info",
+                )
+            return None
+
+        # 8. Sun Quan — Balance of Power (制衡): Discard 1-2 -> draw that many + 1
+        if effect == "zhiheng":
+            if not card_uids:
+                return "Select 1 or 2 cards to exchange for Balance of Power."
+            chosen = [c for c in p.hand if c["uid"] in card_uids[:2]]
+            if not chosen:
+                return "Invalid card selection."
+            p.skills_used.add(roster_id)
+            n = len(chosen)
+            discard_cards_list(chosen)
+            self.draw_cards(p, n + 1)
+            self.log(f"{p.name}'s Sun Quan [Balance of Power]: discarded {n}, drew {n + 1}!", f"{p.name} 的孙权发动【制衡】：弃{n}摸{n + 1}！", "skill")
+            return None
+
+        # 9. Gan Ning — Surprise Raid (奇袭): Black card as Dismantle
+        if effect == "qixi":
+            chosen = get_selected(1)
+            if not chosen or chosen[0]["is_red"]:
+                return "Select 1 Black card (♠ or ♣) + Target for Surprise Raid."
+            if not target or not target.alive or target.id == p.id:
+                return "Select an opponent target."
+            if not target.hand and not any(target.equipment.values()):
+                return "Target has no cards to dismantle."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            self._resolve_steal_or_dismantle(p, target, "dismantle")
+            self.log(f"{p.name}'s Gan Ning used [Surprise Raid] on {target.name}!", f"{p.name} 的甘宁对 {target.name} 发动【奇袭】！", "skill")
+            return None
+
+        # 10. Huang Gai — Bitter Flesh (苦肉): Lose 1 HP -> draw 2
+        if effect == "kurou":
+            if p.hp <= 1:
+                return "Need more than 1 HP to use Bitter Flesh."
+            p.hp -= 1
+            self.draw_cards(p, 2)
+            self.log(f"{p.name}'s Huang Gai [Bitter Flesh]: -1 HP ({p.hp}/{p.max_hp}) → drew 2 cards!", f"{p.name} 的黄盖发动【苦肉】：扣1血摸2牌！", "skill")
+            return None
+
+        # 11. Zhou Yu — Sow Discord (反间): Discard 1 + Target -> 1 dmg
+        if effect == "yingzi":
+            chosen = get_selected(1)
+            if not chosen:
+                return "Select 1 card + Target for Sow Discord."
+            if not target or not target.alive or target.id == p.id:
+                return "Select an opponent target."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            self.log(f"{p.name}'s Zhou Yu [Sow Discord] deals 1 dmg to {target.name}!", f"{p.name} 的周瑜发动【反间】，对 {target.name} 造成1点伤害！", "skill")
+            self._apply_damage(target, p, 1)
+            return None
+
+        # 12. Da Qiao — National Beauty (国色): Diamond card as Indulgence
+        if effect == "guose":
+            chosen = get_selected(1)
+            if not chosen or chosen[0]["suit"] != "♦":
+                return "Select 1 Diamond (♦) card + Target for National Beauty."
+            if not target or not target.alive or target.id == p.id:
+                return "Select an opponent target."
+            if target.has_skill("lianying"):
+                return "Lu Xun is immune to Indulgence!"
+            if any(j["id"] == "indulgence" for j in target.judgments):
+                return "Target already has Indulgence."
+            p.skills_used.add(roster_id)
+            self.remove_card_from_hand(p, chosen[0]["uid"])
+            ind_card = {**chosen[0], **CARD_DEFS["indulgence"]}
+            target.judgments.append(ind_card)
+            self.log(f"{p.name}'s Da Qiao [National Beauty] placed Indulgence on {target.name}!", f"{p.name} 的大乔发动【国色】，对 {target.name} 使用【乐不思蜀】！", "skill")
+            return None
+
+        # 13. Sun Shangxiang — Marriage (结姻): Discard 2 -> +1 HP
+        if effect == "xiaoji":
+            if p.hp >= p.max_hp:
+                return "HP is already full."
+            chosen = get_selected(2)
+            if not chosen:
+                return "Select 2 cards to discard for Marriage."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            p.hp = min(p.max_hp, p.hp + 1)
+            self.log(f"{p.name}'s Sun Shangxiang [Marriage]: healed +1 HP!", f"{p.name} 的孙尚香发动【结姻】：回复1点体力！", "skill")
+            return None
+
+        # 14. Hua Tuo — Green Bag (青囊): Discard 1 -> +1 HP
+        if effect == "qingnang":
+            if p.hp >= p.max_hp:
+                return "HP is already full."
+            chosen = get_selected(1)
+            if not chosen:
+                return "Select 1 card to discard for Green Bag."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            p.hp = min(p.max_hp, p.hp + 1)
+            self.log(f"{p.name}'s Hua Tuo [Green Bag]: healed +1 HP!", f"{p.name} 的华佗发动【青囊】：回复1点体力！", "skill")
+            return None
+
+        # 15. Diaochan — Alienation (离间): Discard 1 + Target -> Duel
+        if effect == "biyue":
+            chosen = get_selected(1)
+            if not chosen:
+                return "Select 1 card + Target for Alienation."
+            if not target or not target.alive or target.id == p.id:
+                return "Select an opponent target."
+            if target.has_skill("guanxing") and len(target.hand) == 0:
+                return "Cannot Duel Zhuge Liang when his hand is empty!"
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            duel_card = {**chosen[0], **CARD_DEFS["duel"]}
+            self.log(f"{p.name}'s Diaochan uses [Alienation]!", f"{p.name} 的貂蝉发动【离间】！", "skill")
+            self._start_duel(p, target, duel_card)
+            return None
+
+        # 16. Yuan Shao — Arrow Barrage (乱击): Discard 2 same-color cards -> Archery Attack
+        if effect == "luanji":
+            chosen = get_selected(2)
+            if not chosen or chosen[0]["is_red"] != chosen[1]["is_red"]:
+                return "Select 2 cards of the SAME color (both Red or both Black) for Arrow Barrage."
+            p.skills_used.add(roster_id)
+            discard_cards_list(chosen)
+            arch_card = {**chosen[0], **CARD_DEFS["archery"]}
+            others = self._others_in_turn_order(p)
+            self.log(f"{p.name}'s Yuan Shao unleashes [Arrow Barrage] (Archery Attack)!", f"{p.name} 的袁绍发动【乱击】（视为【万箭齐发】）！", "skill")
+            if others:
+                self._start_aoe_next(p.id, arch_card, others)
+            return None
+
+        return "Ability cannot be activated."
+
+    # ================= RESPONSES & DAMAGE =================
+
+    def _set_pending(self, pending: dict):
+        pending["expires_at"] = time.time() + RESPONSE_TIMEOUT_SECONDS
+        self.pending = pending
+        self.turn_phase = "waiting_response"
+        self._bot_next_action_at = time.time() + 1.0
+
+    def _can_play_as_dodge(self, responder: Player, card: dict) -> bool:
+        if card["id"] == "dodge":
+            return True
+        if responder.has_skill("longdan") and card["id"] in ("strike", "fire_strike"):
+            return True
+        if responder.has_skill("luoshen") and not card["is_red"]:
+            return True
+        return False
+
+    def respond(self, pid: str, card_uid: str | None = None) -> str | None:
+        if not self.pending or self.pending["responder_id"] != pid:
+            return "No response expected from you."
+        pend = self.pending
+        responder = self.get_player(pid)
+        source = self.get_player(pend.get("source_id"))
+        if not responder:
+            return "Invalid player."
+
+        ptype = pend["type"]
+
+        if card_uid:
+            card = next((c for c in responder.hand if c["uid"] == card_uid), None)
+            if not card:
+                return "Card not in hand."
+            cid = card["id"]
+
+            if ptype == "dodge":
+                if not self._can_play_as_dodge(responder, card):
+                    return "Must play Dodge (or Strike with Zhao Yun / Black card with Zhen Ji)."
+                self.remove_card_from_hand(responder, card_uid)
+                self.discard_pile.append(card)
+                self.log(f"{responder.name} played Dodge ({card['suit']}{card['rank']})!", f"{responder.name} 打出了【闪】({card['suit']}{card['rank']})！", "info")
+                self.pending = None
+                self.turn_phase = "play"
+                self._trigger_leiji(responder, source)
+                self._bot_next_action_at = time.time() + 0.9
+                return None
+
+            if ptype == "trick_nullify":
+                if cid != "nullification":
+                    return "Must play Nullification (无懈可击)."
+                self.remove_card_from_hand(responder, card_uid)
+                self.discard_pile.append(card)
+                self.log(f"{responder.name} played Nullification!", f"{responder.name} 打出了【无懈可击】！", "skill")
+                self.pending = None
+                self.turn_phase = "play"
+                self._bot_next_action_at = time.time() + 0.9
+                return None
+
+            if ptype == "duel":
+                valid_strike = cid in ("strike", "fire_strike") or (responder.has_skill("wusheng") and card["is_red"]) or (responder.has_skill("longdan") and cid == "dodge")
+                if not valid_strike:
+                    return "Must play a Strike (杀) in a Duel."
+                self.remove_card_from_hand(responder, card_uid)
+                self.discard_pile.append(card)
+                self.log(f"{responder.name} answered the Duel with Strike!", f"{responder.name} 打出【杀】响应【决斗】！", "action")
+                next_resp = pend["other_id"]
+                pend["other_id"] = responder.id
+                pend["responder_id"] = next_resp
+                self._set_pending(pend)
+                return None
+
+            if ptype == "barbarian":
+                valid = cid in ("strike", "fire_strike", "nullification") or (responder.has_skill("wusheng") and card["is_red"]) or (responder.has_skill("longdan") and cid == "dodge")
+                if not valid:
+                    return "Must play Strike (杀) or Nullification."
+                self.remove_card_from_hand(responder, card_uid)
+                self.discard_pile.append(card)
+                self.log(f"{responder.name} blocked Barbarian Invasion!", f"{responder.name} 抵御了【南蛮入侵】！", "info")
+                self._start_aoe_next(pend["source_id"], pend["card"], pend["queue"])
+                return None
+
+            if ptype == "archery":
+                valid = cid == "nullification" or self._can_play_as_dodge(responder, card)
+                if not valid:
+                    return "Must play Dodge (闪) or Nullification."
+                self.remove_card_from_hand(responder, card_uid)
+                self.discard_pile.append(card)
+                self.log(f"{responder.name} blocked Archery Attack!", f"{responder.name} 抵御了【万箭齐发】！", "info")
+                if cid != "nullification":
+                    self._trigger_leiji(responder, source)
+                self._start_aoe_next(pend["source_id"], pend["card"], pend["queue"])
+                return None
+
+            if ptype == "dying":
+                valid = cid in ("peach", "wine") or (responder.has_skill("qingnang") and card["is_red"])
+                if not valid:
+                    return "Must play Peach/Wine (or any Red card with Hua Tuo)!"
+                self.remove_card_from_hand(responder, card_uid)
+                self.discard_pile.append(card)
+                responder.hp += 1
+                self.log(f"{responder.name} saved themselves! (HP → {responder.hp})", f"{responder.name} 自救成功！（体力 → {responder.hp}）", "heal")
+                if responder.hp > 0:
+                    after_aoe = pend.get("resume_aoe")
+                    self.pending = None
+                    if after_aoe:
+                        self._start_aoe_next(after_aoe["source_id"], after_aoe["card"], after_aoe["queue"])
+                    else:
+                        self.turn_phase = "play"
+                        self._bot_next_action_at = time.time() + 0.9
+                else:
+                    self._set_pending(pend)
+                return None
+
+        self._resolve_decline()
+        return None
+
+    def _resolve_decline(self):
+        if not self.pending:
+            return
+        pend = self.pending
+        ptype = pend["type"]
+        responder = self.get_player(pend["responder_id"])
+        source = self.get_player(pend.get("source_id"))
+
+        if ptype == "trick_nullify":
+            self.pending = None
+            self.turn_phase = "play"
+            if source and responder:
+                self._resolve_steal_or_dismantle(source, responder, pend["trick_action"])
+            self._bot_next_action_at = time.time() + 0.9
+            return
+
+        if ptype == "dodge":
+            self.pending = None
+            self.turn_phase = "play"
+            if responder:
+                self._apply_damage(responder, source, pend["damage"])
+            return
+
+        if ptype == "duel":
+            self.pending = None
+            self.turn_phase = "play"
+            winner = self.get_player(pend["other_id"])
+            if responder:
+                self._apply_damage(responder, winner, pend["damage"])
+            return
+
+        if ptype in ("barbarian", "archery"):
+            resume_aoe = {"source_id": pend["source_id"], "card": pend["card"], "queue": pend["queue"]}
+            self.pending = None
+            if responder:
+                dying = self._apply_damage(responder, source, 1, resume_aoe=resume_aoe)
+                if dying:
+                    return
+            self._start_aoe_next(resume_aoe["source_id"], resume_aoe["card"], resume_aoe["queue"])
+            return
+
+        if ptype == "dying":
+            resume_aoe = pend.get("resume_aoe")
+            self.pending = None
+            if responder:
+                responder.alive = False
+                self.discard_pile.extend(responder.hand)
+                responder.hand.clear()
+                self.log(f"{responder.name} has been eliminated!", f"{responder.name} 阵亡出局！", "damage")
+                if source and source.alive:
+                    source.budget += 6
+                    self.draw_cards(source, 2)
+                    self.log(f"{source.name} earns +6 bounty & draws 2 cards.", f"{source.name} 击杀对手，获得 +6 并摸2张牌。", "highlight")
+            alive = self.alive_players()
+            if len(alive) <= 1:
+                self._end_game(alive[0] if alive else None)
+                return
+            if resume_aoe:
+                self._start_aoe_next(resume_aoe["source_id"], resume_aoe["card"], resume_aoe["queue"])
+            else:
+                cur = self.current_player()
+                if not cur or not cur.alive:
+                    self._advance_to_next_turn()
+                else:
+                    self.turn_phase = "play"
+                    self._bot_next_action_at = time.time() + 0.9
+
+    def _apply_damage(
+        self,
+        target: Player,
+        source: Player | None,
+        amount: int,
+        resume_aoe: dict | None = None,
+        is_recoil: bool = False,
+    ) -> bool:
+        if target.equipment["armor"] and target.equipment["armor"]["id"] == "silver_lion" and amount > 1:
+            amount = 1
+            self.log(f"{target.name}'s Silver Lion capped damage to 1!", f"{target.name} 的【白银狮子】将伤害减免至1点！", "skill")
+
+        target.hp -= amount
+        self.log(
+            f"{target.name} takes {amount} damage! (HP: {target.hp}/{target.max_hp})",
+            f"{target.name} 受到 {amount} 点伤害！（体力：{target.hp}/{target.max_hp}）",
+            "damage",
+        )
+
+        if source and source.id != target.id and source.alive:
+            source.budget += amount * 2
+
+        # On-damage classic Wei passives (Cao Cao, Guo Jia, Sima Yi, Xiahou Dun)
+        if target.hp > 0:
+            if target.has_skill("jianxiong"):
+                self.draw_cards(target, 1)
+                target.budget += 2
+                self.log(f"{target.name}'s Cao Cao [Villainous Hero]: +1 card & +2.", f"{target.name} 的曹操发动【奸雄】：摸1牌并 +2。", "skill")
+            if target.has_skill("yiji"):
+                self.draw_cards(target, 2)
+                self.log(f"{target.name}'s Guo Jia [Bequeathed Strategy]: drew 2 cards!", f"{target.name} 的郭嘉发动【遗计】：摸2张牌！", "skill")
+            if target.has_skill("fankui") and source and source.id != target.id and source.hand:
+                stolen = self.pop_random_hand_card(source)
+                if stolen:
+                    target.hand.append(stolen)
+                    self.log(f"{target.name}'s Sima Yi [Retaliation] stole 1 card from {source.name}!", f"{target.name} 的司马懿发动【反馈】，获得 {source.name} 1张牌！", "skill")
+            if not is_recoil and target.has_skill("ganglie") and source and source.id != target.id and source.alive:
+                flipped = self.flip_judgment()
+                if flipped["suit"] != "♥":
+                    self.log(
+                        f"{target.name}'s Xiahou Dun [Unyielding] flipped {flipped['suit']}{flipped['rank']} — 1 recoil dmg to {source.name}!",
+                        f"{target.name} 的夏侯惇发动【刚烈】判定 {flipped['suit']}{flipped['rank']}，对 {source.name} 造成1点反伤！",
+                        "skill",
+                    )
+                    self._apply_damage(source, target, 1, is_recoil=True)
+
+        if target.hp <= 0:
+            has_save = any(
+                c["id"] in ("peach", "wine") or (target.has_skill("qingnang") and c["is_red"])
+                for c in target.hand
+            )
+            if has_save:
+                self._set_pending({
+                    "type": "dying",
+                    "responder_id": target.id,
+                    "source_id": source.id if source else None,
+                    "resume_aoe": resume_aoe,
+                })
+                return True
+            else:
+                self.pending = {
+                    "type": "dying",
+                    "responder_id": target.id,
+                    "source_id": source.id if source else None,
+                    "resume_aoe": resume_aoe,
+                }
+                self._resolve_decline()
+                return True
+
+        self._bot_next_action_at = time.time() + 0.9
+        return False
+
+    # ================= BACKGROUND LOOP =================
+
+    async def _tick_loop(self):
+        from server.bots import run_bot_step
+
+        try:
+            while self.phase != "gameover":
+                await asyncio.sleep(0.5)
+                changed = False
+                async with self._lock:
+                    now = time.time()
+
+                    if self.phase == "transfer" and self.transfer_stage == "sell":
+                        if now >= self.transfer_ends_at:
+                            self._begin_transfer_auction()
+                            changed = True
+                    elif self.phase in ("auction", "transfer") and self.auction:
+                        if now >= self.auction["ends_at"]:
+                            # Current bidder timed out -> auto-pass
+                            cur_bidder = self.auction.get("bid_turn_id")
+                            if cur_bidder:
+                                self.pass_auction(cur_bidder)
+                            else:
+                                self._resolve_current_lot()
+                            changed = True
+                        elif now >= self._bot_next_action_at:
+                            if run_bot_step(self):
+                                changed = True
+                            self._bot_next_action_at = now + 1.3
+
+                    elif self.phase == "battle":
+                        if self.pending and now >= self.pending["expires_at"]:
+                            self._resolve_decline()
+                            changed = True
+                        elif now >= self._bot_next_action_at:
+                            if run_bot_step(self):
+                                changed = True
+                            self._bot_next_action_at = now + 1.0
+
+                if changed:
+                    await self.on_state_change(self)
+        except asyncio.CancelledError:
+            pass
+
+    # ================= SERIALIZATION =================
+
+    def serialize(self, viewer_id: str | None = None) -> dict:
+        now = time.time()
+        auction_view = None
+        if self.auction:
+            # Strip hidden_reserve so clients cannot peek at it!
+            public_star = {k: v for k, v in self.auction["player"].items() if k != "hidden_reserve"}
+            auction_view = {
+                **self.auction,
+                "player": public_star,
+                "seconds_left": max(0, round(self.auction["ends_at"] - now, 1)),
+                "lot_duration": AUCTION_TURN_SECONDS,
+            }
+
+        pending_view = None
+        if self.pending:
+            pending_view = {
+                "type": self.pending["type"],
+                "responder_id": self.pending["responder_id"],
+                "source_id": self.pending.get("source_id"),
+                "card": self.pending.get("card"),
+                "damage": self.pending.get("damage", 1),
+                "seconds_left": max(0, round(self.pending["expires_at"] - now, 1)),
+            }
+
+        viewer = self.get_player(viewer_id)
+        distances = {}
+        if viewer and viewer.alive and self.phase == "battle":
+            for p in self.players:
+                if p.alive and p.id != viewer.id:
+                    distances[p.id] = self.distance(viewer, p)
+
+        return {
+            "code": self.code,
+            "host_id": self.host_id,
+            "phase": self.phase,
+            "players": [p.serialize(viewer_id) for p in self.players],
+            "free_agents_left": len(self.free_agents),
+            "deck_count": len(self.deck),
+            "auction": auction_view,
+            "last_sale": self.last_sale,
+            "transfer_stage": self.transfer_stage,
+            "transfer_seconds_left": max(0, round(self.transfer_ends_at - now, 1)) if self.phase == "transfer" else 0,
+            "round_num": self.round_num,
+            "next_transfer_round": ((self.round_num - 1) // TRANSFER_INTERVAL_ROUNDS + 1) * TRANSFER_INTERVAL_ROUNDS,
+            "turn_player_id": self.players[self.turn_idx].id if self.players and self.phase == "battle" else None,
+            "turn_phase": self.turn_phase,
+            "pending": pending_view,
+            "last_played": self.last_played,
+            "distances": distances,
+            "logs": self.logs[-30:],
+            "winner_id": self.winner_id,
+        }
