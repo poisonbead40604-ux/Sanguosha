@@ -1255,16 +1255,16 @@ html, body {
   gap: 8px;
 }
 
-/* TOP: Alive Opponents (auto-adjusts columns when someone is eliminated!) */
+/* TOP: Alive Opponents (auto-adjusts columns & card scale when players are eliminated!) */
 .board-opponents {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   align-items: start;
   justify-items: center;
   padding: 2px 6px;
 }
-.board-opponents.opp-count-1 { grid-template-columns: minmax(280px, 520px); justify-content: center; }
-.board-opponents.opp-count-2 { grid-template-columns: repeat(2, minmax(260px, 1fr)); }
+.board-opponents.opp-count-1 { grid-template-columns: minmax(340px, 860px); justify-content: center; }
+.board-opponents.opp-count-2 { grid-template-columns: repeat(2, minmax(300px, 1fr)); }
 .board-opponents.opp-count-3 { grid-template-columns: repeat(3, minmax(220px, 1fr)); }
 
 .opp-zone {
@@ -1296,71 +1296,121 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
 }
+
+/* Characters on one side, Equipment/Judgement cleanly separated beside/in front */
 .opp-zone-cards {
   display: flex;
-  align-items: flex-end;
-  gap: 10px;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 14px;
   flex-wrap: wrap;
 }
-.opp-card-group {
+.opp-chars-row {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   align-items: flex-end;
+  flex-wrap: nowrap;
+}
+.opp-equip-rack {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 244, 224, 0.22);
 }
 
-/* High-res compact opponent general & equipment cards */
+/* High-res Opponent General Cards (~2x bigger when 1 opponent, auto-scales down cleanly for 2-3 opponents) */
 .opp-char-card {
-  width: 54px;
-  height: 76px;
-  border-radius: 4px;
+  width: 102px;
+  height: 142px;
+  border-radius: 5px;
   overflow: hidden;
-  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  border: 2px solid rgba(255, 255, 255, 0.52);
   background: #14161e;
   display: flex;
   flex-direction: column;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  position: relative;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52);
+  transition: transform 0.12s;
 }
+.opp-char-card:hover { transform: translateY(-2px); }
 .opp-char-card img { width: 100%; flex: 1; min-height: 0; object-fit: cover; object-position: top; }
-.opp-char-card span {
+.opp-char-footer {
+  background: rgba(9, 11, 16, 0.92);
+  padding: 3px 3px;
+  text-align: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+.opp-char-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: #fff;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.opp-char-skill {
   font-size: 9px;
   font-weight: 700;
-  text-align: center;
-  background: rgba(9, 11, 16, 0.92);
-  color: #fff;
-  padding: 2px 2px;
+  color: #fde68a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Opponent Equipment Cards (same physical card look as player's right-side equipment!) */
 .opp-eq-card {
-  width: 50px;
-  height: 70px;
+  width: 78px;
+  height: 76px;
   border-radius: 4px;
   overflow: hidden;
   border: 1.5px solid #eab308;
   background: #14161e;
   display: flex;
   flex-direction: column;
+  position: relative;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.48);
+  transition: transform 0.12s;
 }
+.opp-eq-card:hover { transform: translateY(-2px); }
 .opp-eq-card img { width: 100%; flex: 1; min-height: 0; object-fit: cover; }
-.opp-eq-card span {
-  font-size: 8.5px;
+.opp-eq-name {
+  width: 100%;
+  font-size: 9.5px;
   font-weight: 700;
   text-align: center;
   background: rgba(9, 11, 16, 0.92);
   color: #fef08a;
-  padding: 2px 2px;
+  padding: 2px 3px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Auto-resize smoothly when 2 or 3 opponents are alive (or large squads) */
+.opp-count-2 .opp-char-card { width: 86px; height: 120px; }
+.opp-count-2 .opp-char-name { font-size: 10px; }
+.opp-count-2 .opp-eq-card { width: 68px; height: 68px; }
+.opp-count-2 .opp-eq-name { font-size: 9px; }
+
+.opp-count-3 .opp-char-card { width: 68px; height: 96px; }
+.opp-count-3 .opp-char-name { font-size: 9.5px; }
+.opp-count-3 .opp-char-skill { display: none; }
+.opp-count-3 .opp-eq-card { width: 58px; height: 60px; }
+.opp-count-3 .opp-eq-name { font-size: 8.5px; }
+.opp-count-3 .opp-equip-rack { padding-left: 8px; gap: 4px; }
+.opp-count-3 .opp-zone-cards { gap: 8px; }
+
+.opp-zone.opp-many-chars .opp-char-card { width: 82px; height: 114px; }
+.opp-count-2 .opp-zone.opp-many-chars .opp-char-card { width: 70px; height: 98px; }
+.opp-count-3 .opp-zone.opp-many-chars .opp-char-card { width: 58px; height: 82px; }
 
 /* MIDDLE: Wide Open Wooden Board ("Where cards go") */
 .board-center {

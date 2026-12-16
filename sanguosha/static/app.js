@@ -1789,8 +1789,9 @@ function renderBattle() {
                 ? Object.values(op.equipment).some(Boolean)
                 : true);
             const eqs = Object.values(op.equipment).filter(Boolean);
+            const manyChars = op.squad.length >= 4;
             return `
-            <div class="opp-zone ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}">
+            <div class="opp-zone ${manyChars ? "opp-many-chars" : ""} ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}">
               <div class="opp-zone-head">
                 <div style="display:flex; align-items:center; gap:7px; min-width:0;">
                   <div class="mini-person-wrap" style="width:30px; height:30px; border-color:${op.shirt_color};">
@@ -1814,44 +1815,46 @@ function renderBattle() {
               </div>
 
               <div class="opp-zone-cards">
-                <!-- Opponent Characters (smaller high-res cards) -->
-                <div class="opp-card-group">
+                <!-- Opponent Characters (bigger high-res cards, auto-scaled by player count) -->
+                <div class="opp-chars-row">
                   ${op.squad
                     .map(
                       (s) => `
                     <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" style="border-color:${s.color};">
                       <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
-                      <span>${localized(s, "name")}</span>
+                      <div class="opp-char-footer">
+                        <div class="opp-char-name">${localized(s, "name")}</div>
+                        <div class="opp-char-skill">${localized(s, "skill_name")}</div>
+                      </div>
                     </div>
                   `
                     )
                     .join("")}
                 </div>
 
-                <!-- Opponent Weapons / Armor / Horses -->
+                <!-- Opponent Weapons / Armor / Horses & Judgement (separate clean rack beside characters, same card style as player!) -->
                 ${
-                  eqs.length
+                  eqs.length || op.judgments.length
                     ? `
-                  <div class="opp-card-group">
+                  <div class="opp-equip-rack">
                     ${eqs
                       .map(
                         (e) => `
                       <div class="opp-eq-card" data-opp-eq="${op.id}:${e.uid}">
+                        <div class="card-corner ${e.is_red ? "red" : "black"}" style="font-size:9px; padding:1px 3px;">${e.suit}${e.rank}</div>
                         <img src="/static/card_images/${e.id}.png" alt="${escapeHtml(localized(e, "name"))}" />
-                        <span>${localized(e, "name")}</span>
+                        <div class="opp-eq-name">${localized(e, "name")}</div>
                       </div>
                     `
                       )
                       .join("")}
+                    ${
+                      op.judgments.length
+                        ? `<div class="opp-eq-card" style="border-color:#ef4444;"><img src="/static/card_images/indulgence.png" alt="Indulgence" /><div class="opp-eq-name" style="color:#fca5a5;">${state.lang === "zh" ? "乐不思蜀" : "Indulgence"}</div></div>`
+                        : ""
+                    }
                   </div>
                 `
-                    : ""
-                }
-
-                <!-- Opponent Judgement -->
-                ${
-                  op.judgments.length
-                    ? `<div class="opp-eq-card" style="border-color:#ef4444;"><img src="/static/card_images/indulgence.png" alt="Indulgence" /><span>乐</span></div>`
                     : ""
                 }
               </div>
