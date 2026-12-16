@@ -888,8 +888,12 @@ function renderHome() {
           : `
         <div style="text-align:left; display:flex; flex-direction:column; gap:8px;">
           <input id="inp-auth-user" class="input" maxlength="18" placeholder="${t("username")}" value="${escapeHtml(state.name)}" />
-          <input id="inp-auth-pass" class="input" type="password" placeholder="${t("password")}" />
+          <div style="position:relative; display:flex; align-items:center;">
+            <input id="inp-auth-pass" class="input" type="password" placeholder="${t("password")}" style="padding-right:58px;" />
+            <button type="button" id="btn-toggle-pw" style="position:absolute; right:8px; background:none; border:none; color:var(--muted); font-size:11px; font-weight:700; cursor:pointer; padding:4px 6px;">${state.lang === "zh" ? "显示" : "Show"}</button>
+          </div>
         </div>
+        <div id="auth-error-msg" style="display:none; color:#fca5a5; font-size:12px; font-weight:700; margin-top:8px; text-align:left;"></div>
         ${state.authTab === "register" ? renderAvatarPickerHtml(state.gender, state.shirtColor) : ""}
         <button id="btn-auth-submit" class="btn btn-primary btn-block" style="margin-top:10px;">
           ${state.authTab === "login" ? t("signIn") : t("createAccount")}
@@ -952,11 +956,27 @@ function renderHome() {
   const signOutBtn = document.getElementById("btn-sign-out");
   if (signOutBtn) signOutBtn.onclick = signOut;
 
+  const togglePwBtn = document.getElementById("btn-toggle-pw");
+  if (togglePwBtn) {
+    togglePwBtn.onclick = () => {
+      const pw = document.getElementById("inp-auth-pass");
+      if (!pw) return;
+      const showing = pw.type === "text";
+      pw.type = showing ? "password" : "text";
+      togglePwBtn.textContent = showing
+        ? (state.lang === "zh" ? "显示" : "Show")
+        : (state.lang === "zh" ? "隐藏" : "Hide");
+    };
+  }
+
   const authSubmit = document.getElementById("btn-auth-submit");
   if (authSubmit) {
     const doAuth = async () => {
       const username = document.getElementById("inp-auth-user").value.trim();
       const password = document.getElementById("inp-auth-pass").value;
+      const errEl = document.getElementById("auth-error-msg");
+      if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+      authSubmit.disabled = true;
       try {
         const endpoint = state.authTab === "login" ? "/api/auth/login" : "/api/auth/register";
         const body =
@@ -976,6 +996,8 @@ function renderHome() {
         updateTopbar();
         render();
       } catch (e) {
+        authSubmit.disabled = false;
+        if (errEl) { errEl.textContent = e.message; errEl.style.display = "block"; }
         showToast(e.message, false);
       }
     };
