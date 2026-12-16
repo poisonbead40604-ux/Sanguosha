@@ -42,6 +42,11 @@ const state = {
   subBenchId: null,
   bidDraft: "",
   lastLotKey: "",
+  lastPlayedSeq: 0,
+  lastEventSeq: 0,
+  lastNotifiedTurnKey: "",
+  lastNotifiedBidKey: "",
+  lastNotifiedPendingKey: "",
 };
 
 const $app = document.getElementById("app");
@@ -126,11 +131,66 @@ document.getElementById("btn-leaderboard").onclick = () => {
 };
 
 document.getElementById("btn-sfx").onclick = () => {
-  if (window.SFX) {
-    window.SFX.toggle();
-    updateTopbar();
-  }
+  openAudioModal();
 };
+
+function openAudioModal() {
+  if (!window.SFX) return;
+  const s = window.SFX.getSettings();
+  const html = `
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <div>
+        <div style="display:flex; justify-content:space-between; font-size:13px; font-weight:700; margin-bottom:6px;">
+          <span>${t("voiceVolume")}</span>
+          <span id="lbl-voice-vol">${Math.round(s.voiceVol * 100)}%</span>
+        </div>
+        <input id="rng-voice-vol" type="range" min="0" max="100" value="${Math.round(s.voiceVol * 100)}" style="width:100%;" />
+      </div>
+
+      <div>
+        <div style="display:flex; justify-content:space-between; font-size:13px; font-weight:700; margin-bottom:6px;">
+          <span>${t("sfxVolume")}</span>
+          <span id="lbl-sfx-vol">${Math.round(s.sfxVol * 100)}%</span>
+        </div>
+        <input id="rng-sfx-vol" type="range" min="0" max="100" value="${Math.round(s.sfxVol * 100)}" style="width:100%;" />
+      </div>
+
+      <div>
+        <label style="display:block; font-size:13px; font-weight:700; margin-bottom:6px;">${t("narrationVoice")}</label>
+        <div class="gender-pills" style="margin-bottom:0;">
+          <button type="button" class="gender-pill ${s.voiceGender === "male" ? "active" : ""}" data-voice-gender="male">${t("male")}</button>
+          <button type="button" class="gender-pill ${s.voiceGender === "female" ? "active" : ""}" data-voice-gender="female">${t("female")}</button>
+          <button type="button" class="gender-pill ${s.voiceGender === "auto" ? "active" : ""}" data-voice-gender="auto">${t("autoVoice")}</button>
+        </div>
+      </div>
+
+      <button class="btn btn-primary btn-block" id="btn-test-voice">${t("testVoice")}</button>
+    </div>
+  `;
+  openModal(t("audioTitle"), html);
+
+  const rVoice = document.getElementById("rng-voice-vol");
+  const rSfx = document.getElementById("rng-sfx-vol");
+
+  rVoice.oninput = () => {
+    document.getElementById("lbl-voice-vol").textContent = `${rVoice.value}%`;
+    window.SFX.setVoiceVol(rVoice.value / 100);
+  };
+  rSfx.oninput = () => {
+    document.getElementById("lbl-sfx-vol").textContent = `${rSfx.value}%`;
+    window.SFX.setSfxVol(rSfx.value / 100);
+  };
+  document.querySelectorAll("[data-voice-gender]").forEach((btn) => {
+    btn.onclick = () => {
+      window.SFX.setVoiceGender(btn.dataset.voiceGender);
+      openAudioModal();
+      window.SFX.speak(t("testVoiceSample"), state.lang, true);
+    };
+  });
+  document.getElementById("btn-test-voice").onclick = () => {
+    window.SFX.speak(t("testVoiceSample"), state.lang, true);
+  };
+}
 
 document.getElementById("btn-leave-top").onclick = () => {
   leaveRoom();
@@ -149,7 +209,7 @@ function updateTopbar() {
   document.getElementById("brand-sub").textContent = t("subtitle");
   document.getElementById("btn-rules").textContent = t("rulesBtn");
   document.getElementById("btn-leaderboard").textContent = t("leaderboard");
-  document.getElementById("btn-sfx").textContent = window.SFX && !window.SFX.isEnabled() ? "SFX Off" : "SFX";
+  document.getElementById("btn-sfx").textContent = t("audioBtn");
   document.getElementById("btn-lang").textContent = state.lang === "en" ? "中文" : "EN";
 
   const lb = document.getElementById("btn-leave-top");
@@ -507,7 +567,21 @@ function connectWS(onOpenAction = null) {
   ws.onmessage = (evt) => {
     const msg = JSON.parse(evt.data);
     if (msg.type === "error") {
-      showToast(msg.message, false);
+      const m = msg.message || "";
+      // If server restarted or room closed, cleanly exit stale room so buttons never get stuck!
+      if (m.includes("Room not found") || m.includes("Not connected to a room")) {
+        sessionStorage.removeItem("pk_room");
+        sessionStorage.removeItem("pk_pid");
+        sessionStorage.removeItem("pk_token");
+        state.roomCode = "";
+        state.playerId = "";
+        state.token = "";
+        state.game = null;
+        showToast(t("sessionExpired"), false);
+        render();
+        return;
+      }
+      showToast(m, false);
       return;
     }
     if (msg.type === "joined") {
@@ -525,14 +599,86 @@ function connectWS(onOpenAction = null) {
       if (wasBidInput) state.bidDraft = activeEl.value;
 
       const prevPhase = state.game ? state.game.phase : null;
-      const prevSaleKey = state.game?.last_sale ? `${state.game.last_sale.player_name_en}_${state.game.last_sale.price}` : "";
       state.game = msg.state;
-      const newSaleKey = state.game?.last_sale ? `${state.game.last_sale.player_name_en}_${state.game.last_sale.price}` : "";
-      if (newSaleKey && newSaleKey !== prevSaleKey && !state.game.last_sale.unsold && window.SFX) {
-        window.SFX.sold();
-      }
       if (state.game.phase === "gameover" && prevPhase !== "gameover" && state.authToken) {
         refreshMeAndFriends();
+      }
+
+      // Process ALL new big game events (keep sounds for all, slightly trim voice on routine dodges/minor cards)
+      if (window.SFX && Array.isArray(state.game.events)) {
+        const newEvts = state.game.events.filter((ev) => ev.seq > state.lastEventSeq);
+        if (newEvts.length) {
+          state.lastEventSeq = newEvts[newEvts.length - 1].seq;
+          for (const ev of newEvts) {
+            const text = state.lang === "zh" ? ev.zh : ev.en;
+            let shouldSpeak = true;
+            if (ev.kind === "kill") { window.SFX.kill(); showToast(text, false); }
+            else if (ev.kind === "lightning") { window.SFX.lightning(); showToast(text, false); }
+            else if (ev.kind === "indulgence") { window.SFX.indulgence(); showToast(text, false); }
+            else if (ev.kind === "bagua") { window.SFX.bagua(); showToast(text, true); }
+            else if (ev.kind === "blade") { window.SFX.blade(); showToast(text, true); }
+            else if (ev.kind === "sold") { window.SFX.sold(); }
+            else if (ev.kind === "damage") { window.SFX.damage(); }
+            else if (ev.kind === "judgment") { window.SFX.ability(); showToast(text, false); }
+            else if (ev.kind === "skill") { window.SFX.ability(); showToast(text, true); }
+            else if (ev.kind === "card") {
+              window.SFX.cardSlap();
+              // Skip voice chatter on routine Dodges so narration stays clean & punchy
+              if (ev.card && ev.card.id === "dodge") shouldSpeak = false;
+            }
+            if (shouldSpeak && text) window.SFX.speak(text, state.lang, false);
+          }
+        }
+      }
+
+      // Voice + Chime announcements for turns and attack prompts
+      if (window.SFX) {
+        const g = state.game;
+        if ((g.phase === "auction" || (g.phase === "transfer" && g.transfer_stage === "auction")) && g.auction && g.auction.bid_turn_id) {
+          const bidKey = `${g.auction.lot_index}_${g.auction.current_bid}_${g.auction.bid_turn_id}`;
+          if (bidKey !== state.lastNotifiedBidKey) {
+            state.lastNotifiedBidKey = bidKey;
+            if (g.auction.bid_turn_id === state.playerId) {
+              window.SFX.yourTurn();
+              window.SFX.speak(t("voiceYourBid"), state.lang, false);
+            } else {
+              const bidder = g.players.find((p) => p.id === g.auction.bid_turn_id);
+              if (bidder) window.SFX.speak(t("voiceOtherBid", { name: bidder.name }), state.lang, false);
+            }
+          }
+        }
+        if (g.phase === "battle" && g.pending && g.pending.responder_id === state.playerId) {
+          const pKey = `${g.pending.type}_${g.pending.source_id}_${g.pending.can_bagua ? 1 : 0}_${g.pending.seconds_left > 20 ? "new" : "old"}`;
+          if (pKey !== state.lastNotifiedPendingKey) {
+            state.lastNotifiedPendingKey = pKey;
+            if (g.pending.type === "blade_followup") {
+              window.SFX.blade();
+            } else {
+              window.SFX.warn();
+              if (g.pending.type === "dodge" || g.pending.type === "archery") window.SFX.speak(t("voiceDodge"), state.lang, false);
+              else if (g.pending.type === "duel" || g.pending.type === "barbarian") window.SFX.speak(t("voiceDuel"), state.lang, false);
+              else if (g.pending.type === "dying") window.SFX.speak(t("voiceDying"), state.lang, false);
+            }
+          }
+        }
+        if (g.phase === "battle" && !g.pending && g.turn_player_id) {
+          const tKey = `${g.round_num}_${g.turn_player_id}_${g.turn_phase}`;
+          if (tKey !== state.lastNotifiedTurnKey) {
+            state.lastNotifiedTurnKey = tKey;
+            if (g.turn_player_id === state.playerId) {
+              if (g.turn_phase === "draw") {
+                window.SFX.yourTurn();
+                window.SFX.speak(t("voiceYourTurn"), state.lang, false);
+              } else if (g.turn_phase === "discard") {
+                window.SFX.warn();
+                window.SFX.speak(t("voiceDiscard"), state.lang, false);
+              }
+            } else if (g.turn_phase === "draw") {
+              const tp = g.players.find((p) => p.id === g.turn_player_id);
+              if (tp) window.SFX.speak(t("voiceOtherTurn", { name: tp.name }), state.lang, false);
+            }
+          }
+        }
       }
 
       const lotKey = state.game.auction
@@ -663,10 +809,14 @@ setInterval(() => {
 function render() {
   updateTopbar();
   if (!state.game) {
+    $app.classList.remove("battle-mode");
     renderHome();
     return;
   }
   const phase = state.game.phase;
+  if (phase === "battle") $app.classList.add("battle-mode");
+  else $app.classList.remove("battle-mode");
+
   if (phase === "lobby") renderLobby();
   else if (phase === "auction") renderAuction();
   else if (phase === "transfer") {
@@ -738,8 +888,12 @@ function renderHome() {
           : `
         <div style="text-align:left; display:flex; flex-direction:column; gap:8px;">
           <input id="inp-auth-user" class="input" maxlength="18" placeholder="${t("username")}" value="${escapeHtml(state.name)}" />
-          <input id="inp-auth-pass" class="input" type="password" placeholder="${t("password")}" />
+          <div style="position:relative; display:flex; align-items:center;">
+            <input id="inp-auth-pass" class="input" type="password" placeholder="${t("password")}" style="padding-right:58px;" />
+            <button type="button" id="btn-toggle-pw" style="position:absolute; right:8px; background:none; border:none; color:var(--muted); font-size:11px; font-weight:700; cursor:pointer; padding:4px 6px;">${state.lang === "zh" ? "显示" : "Show"}</button>
+          </div>
         </div>
+        <div id="auth-error-msg" style="display:none; color:#fca5a5; font-size:12px; font-weight:700; margin-top:8px; text-align:left;"></div>
         ${state.authTab === "register" ? renderAvatarPickerHtml(state.gender, state.shirtColor) : ""}
         <button id="btn-auth-submit" class="btn btn-primary btn-block" style="margin-top:10px;">
           ${state.authTab === "login" ? t("signIn") : t("createAccount")}
@@ -802,11 +956,27 @@ function renderHome() {
   const signOutBtn = document.getElementById("btn-sign-out");
   if (signOutBtn) signOutBtn.onclick = signOut;
 
+  const togglePwBtn = document.getElementById("btn-toggle-pw");
+  if (togglePwBtn) {
+    togglePwBtn.onclick = () => {
+      const pw = document.getElementById("inp-auth-pass");
+      if (!pw) return;
+      const showing = pw.type === "text";
+      pw.type = showing ? "password" : "text";
+      togglePwBtn.textContent = showing
+        ? (state.lang === "zh" ? "显示" : "Show")
+        : (state.lang === "zh" ? "隐藏" : "Hide");
+    };
+  }
+
   const authSubmit = document.getElementById("btn-auth-submit");
   if (authSubmit) {
     const doAuth = async () => {
       const username = document.getElementById("inp-auth-user").value.trim();
       const password = document.getElementById("inp-auth-pass").value;
+      const errEl = document.getElementById("auth-error-msg");
+      if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+      authSubmit.disabled = true;
       try {
         const endpoint = state.authTab === "login" ? "/api/auth/login" : "/api/auth/register";
         const body =
@@ -826,6 +996,8 @@ function renderHome() {
         updateTopbar();
         render();
       } catch (e) {
+        authSubmit.disabled = false;
+        if (errEl) { errEl.textContent = e.message; errEl.style.display = "block"; }
         showToast(e.message, false);
       }
     };
@@ -1075,7 +1247,7 @@ function renderCornerCard(p, auc, isMe) {
             ${escapeHtml(p.name)}
             ${isBidding ? `<span class="badge badge-host" style="margin-left:4px;">${t("biddingNow")}</span>` : ""}
           </div>
-          <div class="corner-money">${p.budget} · ${p.squad.length}/5</div>
+          <div class="corner-money">${p.budget} · ${p.squad.length} ${t("generalsOwned")}</div>
         </div>
       </div>
 
@@ -1129,13 +1301,13 @@ function renderAuction() {
   const maxDur = auc.lot_duration || 25;
   const currentBidder = g.players.find((p) => p.id === auc.bid_turn_id);
 
-  // Spatial 2x2 corner layout: YOU are Bottom-Right (br)!
-  const others = g.players.filter((p) => p.id !== me.id);
+  // Spatial 2x2 corner layout: ONLY ALIVE players (fixes dead players reappearing in auction!)
+  const aliveOthers = g.players.filter((p) => p.id !== me.id && p.alive);
   const corners = {
-    tl: others[0] || null,
-    tr: others[1] || null,
-    bl: others[2] || null,
-    br: me,
+    tl: aliveOthers[0] || null,
+    tr: aliveOthers[1] || null,
+    bl: aliveOthers[2] || null,
+    br: me.alive ? me : null,
   };
 
   let lastSaleHtml = "";
@@ -1362,14 +1534,16 @@ function renderTransferSell() {
 
 function isValidResponseCard(card, ptype, me) {
   const id = card.id;
-  const asDodge = id === "dodge" || (me.has_longdan && (id === "strike" || id === "fire_strike")) || (me.has_luoshen && !card.is_red);
-  const asStrike = id === "strike" || id === "fire_strike" || (me.has_longdan && id === "dodge") || (me.squad.some((s) => s.skill_id === "wusheng") && card.is_red);
+  const asDodge = id === "dodge" || (me.has_longdan && id === "strike") || (me.has_luoshen && !card.is_red);
+  const asStrike = id === "strike" || (me.has_longdan && id === "dodge") || (me.squad.some((s) => s.skill_id === "wusheng") && card.is_red);
+  if (ptype === "blade_followup") return asStrike;
   if (ptype === "dodge") return asDodge;
-  if (ptype === "duel") return asStrike;
+  if (ptype === "duel") return asStrike || id === "nullification";
   if (ptype === "barbarian") return asStrike || id === "nullification";
   if (ptype === "archery") return asDodge || id === "nullification";
   if (ptype === "trick_nullify") return id === "nullification";
-  if (ptype === "dying") return id === "peach" || id === "wine" || (me.has_qingnang && card.is_red);
+  if (ptype === "dying") return id === "peach" || (me.has_qingnang && card.is_red);
+  if (ptype === "ganglie_choice") return true;
   return false;
 }
 
@@ -1379,6 +1553,7 @@ function renderBattle() {
   if (!me) return;
 
   const isMyTurn = g.turn_player_id === me.id && !g.pending;
+  const isDraw = isMyTurn && g.turn_phase === "draw";
   const isPlay = isMyTurn && g.turn_phase === "play";
   const isDiscard = isMyTurn && g.turn_phase === "discard";
   const isResponder = g.pending && g.pending.responder_id === me.id;
@@ -1387,16 +1562,52 @@ function renderBattle() {
   const selectedCardObj = state.selectedCards.length === 1 ? me.hand.find((c) => c.uid === state.selectedCards[0]) : null;
   const needDiscard = Math.max(0, me.hand.length - me.hand_limit);
 
-  // Selected General for Universal Ability Button
   const selGen = me.squad.find((s) => s.id === state.selectedGeneralId) || null;
-  const isRepeatable = selGen && ["wusheng", "longdan", "kurou"].includes(selGen.skill_id);
-  const selGenUsed = selGen && !isRepeatable && me.skills_used.includes(selGen.id);
-  const canUseUniversalAbility = isPlay && selGen && selGen.skill_type === "active" && !selGenUsed;
+  const selGenUsed = selGen && selGen.skill_type === "active" && me.skills_used.includes(selGen.id);
+  const canUseActiveAbility = isPlay && selGen && selGen.skill_type === "active" && !selGenUsed;
 
+  // Auto-detect INFINITE Passive Ability based on selected hand card(s) + owned generals!
+  const selCardObjs = state.selectedCards.map((u) => me.hand.find((c) => c.uid === u)).filter(Boolean);
+  const hasGen = (eff) => me.squad.find((s) => s.skill_id === eff) || null;
+
+  let detectedPassive = null; // { general, label, needsTarget, mode }
+  if (isPlay) {
+    // 1. Yuan Shao: 2 same-color cards -> Archery Attack (unlimited!)
+    const gYuan = hasGen("luanji");
+    if (gYuan && selCardObjs.length === 2 && selCardObjs[0].is_red === selCardObjs[1].is_red) {
+      detectedPassive = { general: gYuan, needsTarget: false, mode: "luanji" };
+    }
+    // 2. Single-card conversions (Zhao Yun, Da Qiao, Guan Yu, Gan Ning)
+    if (!detectedPassive && selCardObjs.length === 1) {
+      const c0 = selCardObjs[0];
+      const gZhao = hasGen("longdan");
+      const gDaQiao = hasGen("guose");
+      const gGuan = hasGen("wusheng");
+      const gGan = hasGen("qixi");
+
+      if (gZhao && c0.id === "dodge" && (!selGen || selGen.id === gZhao.id || !gGuan)) {
+        detectedPassive = { general: gZhao, needsTarget: true, mode: "strike" };
+      } else if (gDaQiao && c0.suit === "♦" && (selGen?.id === gDaQiao.id || !gGuan)) {
+        detectedPassive = { general: gDaQiao, needsTarget: true, mode: "indulgence" };
+      } else if (gGuan && c0.is_red) {
+        detectedPassive = { general: gGuan, needsTarget: true, mode: "strike" };
+      } else if (gGan && !c0.is_red) {
+        detectedPassive = { general: gGan, needsTarget: true, mode: "dismantle" };
+      }
+    }
+    // 3. Huang Gai (Bitter Flesh, unlimited while HP > 1)
+    const gHuang = hasGen("kurou");
+    if (!detectedPassive && gHuang && me.hp > 1 && (!selCardObjs.length || selGen?.id === gHuang.id)) {
+      detectedPassive = { general: gHuang, needsTarget: false, mode: "kurou" };
+    }
+  }
+
+  // FULL-SCREEN RESPONSE OVERLAY when YOU must react!
   let responseHtml = "";
   if (g.pending) {
     const respPlayer = g.players.find((p) => p.id === g.pending.responder_id);
     if (isResponder) {
+      const ptype = g.pending.type;
       const msgKey = {
         dodge: "respDodge",
         duel: "respDuel",
@@ -1404,264 +1615,484 @@ function renderBattle() {
         archery: "respArchery",
         trick_nullify: "respNullify",
         dying: "respDying",
-      }[g.pending.type];
-      const validSelected = selectedCardObj && isValidResponseCard(selectedCardObj, g.pending.type, me) ? selectedCardObj : null;
+        blade_followup: "respBlade",
+        ganglie_choice: "respGanglie",
+      }[ptype];
+      const validCards = me.hand.filter((c) => isValidResponseCard(c, ptype, me));
+      const isAmber = ptype === "blade_followup" || ptype === "trick_nullify";
 
       responseHtml = `
-        <div class="response-banner">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong>${t(msgKey, { d: g.pending.damage || 1 })}</strong>
-            <span id="live-timer-txt" style="font-weight:700; color:#fde047;">${Math.ceil(g.pending.seconds_left)}s</span>
-          </div>
-          <div class="timer-bar-wrap" style="margin:6px 0 8px;">
-            <div id="live-timer-bar" class="timer-bar-fill" style="width:${Math.min(100, (g.pending.seconds_left / 25) * 100)}%"></div>
-          </div>
-          <div class="form-row" style="margin-top:6px;">
-            <button class="btn btn-primary btn-sm" id="btn-resp-play" ${!validSelected ? "disabled" : ""}>${t("playSelectedResponse")}</button>
-            <button class="btn btn-danger btn-sm" id="btn-resp-decline">${g.pending.type === "dying" ? t("acceptElimination") : t("takeDamage")}</button>
+        <div class="fullscreen-prompt">
+          <div class="fullscreen-prompt-box ${isAmber ? "amber" : ""}">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <span class="badge badge-host">${t("waitingResponse")}</span>
+              <span id="live-timer-txt" style="font-weight:800; color:#fde047; font-size:15px;">${Math.ceil(g.pending.seconds_left)}s</span>
+            </div>
+            <div class="timer-bar-wrap" style="margin-bottom:14px;">
+              <div id="live-timer-bar" class="timer-bar-fill" style="width:${Math.min(100, (g.pending.seconds_left / 25) * 100)}%"></div>
+            </div>
+
+            <div class="fs-title">${t(msgKey, { d: g.pending.damage || 1 })}</div>
+
+            <div class="fs-cards-row">
+              ${
+                g.pending.can_bagua
+                  ? `
+                <div class="sgs-card equip highlight-resp" id="btn-fs-bagua" style="width:112px; height:156px;">
+                  <div class="card-corner black">☯</div>
+                  <div class="card-art-box"><img src="/static/card_images/bagua.png" alt="Eight Trigrams" /></div>
+                  <div class="card-name">${t("flipBaguaBtn")}</div>
+                </div>
+              `
+                  : ""
+              }
+              ${
+                validCards.length
+                  ? validCards
+                      .map((c) => {
+                        const isSel = state.selectedCards.includes(c.uid);
+                        return `
+                      <div class="sgs-card ${c.category} ${ptype === "ganglie_choice" ? (isSel ? "selected-discard" : "") : "highlight-resp"}" data-fs-card="${c.uid}" style="width:104px; height:146px;">
+                        <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
+                        ${ptype === "ganglie_choice" && isSel ? `<div class="card-sel-badge discard">✕</div>` : ""}
+                        <div class="card-art-box"><img src="/static/card_images/${c.id}.png" alt="${escapeHtml(localized(c, "name"))}" /></div>
+                        <div class="card-name">${localized(c, "name")}</div>
+                      </div>
+                    `;
+                      })
+                      .join("")
+                  : !g.pending.can_bagua
+                  ? `<div style="color:var(--muted); font-size:14px; padding:12px 0;">—</div>`
+                  : ""
+              }
+            </div>
+
+            <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:10px;">
+              ${
+                ptype === "ganglie_choice"
+                  ? `<button class="btn btn-primary" id="btn-fs-ganglie-discard" ${state.selectedCards.length !== 2 ? "disabled" : ""}>${t("discardTwoBtn")} (${state.selectedCards.length}/2)</button>`
+                  : ""
+              }
+              <button class="btn btn-danger" id="btn-resp-decline">
+                ${ptype === "dying" ? t("acceptElimination") : ptype === "blade_followup" ? t("passFollowup") : t("takeDamage")}
+              </button>
+            </div>
           </div>
         </div>
       `;
     } else {
       responseHtml = `
-        <div class="panel" style="padding:10px; font-size:13px; text-align:center;">
+        <div class="panel" style="padding:9px; font-size:13px; text-align:center;">
           ${t("waitingForPlayer", { name: escapeHtml(respPlayer ? respPlayer.name : "") })}
         </div>
       `;
     }
   }
 
-  $app.innerHTML = `
-    <div class="battle-status-bar">
-      <div>
-        <strong>${state.lang === "zh" ? `第 ${g.round_num} 轮` : `${t("round")} ${g.round_num}`}</strong>
-        · <span style="color:#fde68a;">${state.lang === "zh" ? `第${g.next_transfer_round}轮后增援` : `${t("transferIn")} ${g.next_transfer_round}`}</span>
-        · <span style="color:var(--muted);">${t("deck")}: ${g.deck_count}</span>
-      </div>
-      <div class="turn-pill ${isMyTurn ? "my-turn" : ""}">
-        ${
-          g.pending
-            ? t("waitingResponse")
-            : isDiscard
-            ? t("discardPhase")
-            : isMyTurn
-            ? t("yourTurn")
-            : `${escapeHtml(turnPlayer ? turnPlayer.name : "")}${t("turnOf")}`
-        }
-      </div>
-    </div>
+  const cardNeedsTarget = (isPlay && selectedCardObj && selectedCardObj.needs_target) || (isPlay && detectedPassive && detectedPassive.needsTarget);
+  const hasZhangLiaoSteal = isDraw && me.squad.some((s) => s.skill_id === "tuxi") && opponents.some((o) => o.alive && o.hand_count > 0);
 
-    ${responseHtml}
+  // Only show ALIVE opponents so the board auto-adjusts cleanly when someone is eliminated!
+  const aliveOpponents = opponents.filter((o) => o.alive);
 
-    <div class="opponents-row">
-      ${opponents
-        .map((op) => {
-          const dist = g.distances[op.id];
-          const isTgt = state.selectedTargetId === op.id;
-          const isTurn = g.turn_player_id === op.id;
-          const pct = op.max_hp ? Math.max(0, Math.min(100, (op.hp / op.max_hp) * 100)) : 0;
-          const eqs = Object.values(op.equipment).filter(Boolean);
-          return `
-          <div class="opp-card ${isTurn ? "active-turn" : ""} ${isTgt ? "selected-target" : ""} ${!op.alive ? "dead" : ""}" data-opp-id="${op.id}" style="border-color:${isTgt ? "#ef4444" : isTurn ? "#fde047" : op.shirt_color};">
-            <div class="opp-header">
-              <div style="display:flex; align-items:center; gap:7px; min-width:0;">
-                <div class="mini-person-wrap" style="width:30px; height:30px; border-color:${op.shirt_color};">
-                  ${renderMiniPersonSVG(op.gender, op.shirt_color, 26)}
-                </div>
-                <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(op.name)}</span>
-              </div>
-              ${op.alive && dist != null ? `<span class="dist-tag">${t("distance")} ${dist}</span>` : ""}
-            </div>
-            ${
-              op.alive
-                ? `
-              <div class="hp-bar-wrap"><div class="hp-bar-fill" style="width:${pct}%"></div></div>
-              <div class="hp-text">
-                <span>${op.hp}/${op.max_hp} ${t("hp")}</span>
-                <span>${op.hand_count} ${t("cards")} · ${op.budget}</span>
-              </div>
-              <div class="opp-badges">
-                ${op.squad.map((s) => `<span class="badge badge-${s.kingdom}">${localized(s, "name")}</span>`).join("")}
-                ${op.judgments.length ? `<span class="eq-mini" style="color:#f87171;">乐</span>` : ""}
-                ${eqs.map((e) => `<span class="eq-mini">${localized(e, "name")}</span>`).join("")}
-              </div>
-              <button class="btn btn-sm btn-outline" style="margin-top:6px; width:100%; padding:4px;" data-inspect-id="${op.id}">
-                ${t("inspectSquad")}
-              </button>
-            `
-                : `<div style="text-align:center; padding:12px 0; font-weight:700; color:#f87171;">${t("eliminated")}</div>`
-            }
+  // Build Center Played Card + Physical Deck Stack on open wooden table
+  let playedCardHtml = "";
+  const lp = g.last_played;
+  if (lp && lp.card) {
+    const lc = lp.card;
+    const svg = (window.CARD_ART && window.CARD_ART[lc.id]) || "";
+    const calloutText = state.lang === "zh" ? (lp.zh || `${lp.player} 打出了【${lc.name_zh}】`) : (lp.en || `${lp.player} played ${lc.name_en}`);
+    playedCardHtml = `
+      <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; justify-content:center;">
+        <div class="played-card-physical">
+          <div class="card-corner ${lc.is_red ? "red" : "black"}">${lc.suit}${lc.rank}</div>
+          <div class="card-art-box">
+            <img src="/static/card_images/${lc.id}.png" alt="${escapeHtml(localized(lc, "name"))}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+            <div style="display:none; align-items:center; justify-content:center; width:100%; height:100%;">${svg}</div>
           </div>
-        `;
+          <div class="card-name">${localized(lc, "name")}</div>
+        </div>
+        <div class="played-callout" style="text-shadow:0 2px 6px rgba(0,0,0,0.9);">
+          <div class="played-callout-main">${escapeHtml(calloutText)}</div>
+          <div class="played-callout-sub">${state.lang === "zh" ? `第 ${g.round_num} 轮` : `${t("round")} ${g.round_num}`}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Clean 1-line floating prompt
+  let guidePillHtml = "";
+  if (isDraw) {
+    guidePillHtml = `<div class="board-callout-pill your-turn">${t("stepDrawCards")}</div>`;
+  } else if (isDiscard) {
+    guidePillHtml = `<div class="board-callout-pill warn-discard">${t("stepDiscard", { n: needDiscard })} (${state.selectedCards.length}/${needDiscard})</div>`;
+  } else if (isPlay) {
+    if (!selectedCardObj && !detectedPassive) guidePillHtml = `<div class="board-callout-pill your-turn">${t("stepPickCard")}</div>`;
+    else if (cardNeedsTarget && !state.selectedTargetId) guidePillHtml = `<div class="board-callout-pill your-turn">${t("stepPickTarget")}</div>`;
+    else guidePillHtml = `<div class="board-callout-pill your-turn">${t("stepReadyPlay")}</div>`;
+  } else if (!isResponder) {
+    guidePillHtml = `<div class="board-callout-pill">${escapeHtml(turnPlayer ? turnPlayer.name : "")}${t("turnOf")}</div>`;
+  }
+
+  // Right-edge vertical stack of 4 physical Equipment slots (Weapons / Armor / Horses)
+  const myEquips = Object.values(me.equipment).filter(Boolean);
+  const equipSlotDefs = [
+    ["weapon", t("weapon")],
+    ["armor", t("armor")],
+    ["plus_horse", t("plusHorse")],
+    ["minus_horse", t("minusHorse")],
+  ];
+  const rightEquipHtml = `
+    <div class="my-right-equip">
+      ${equipSlotDefs
+        .map(([slot, lbl]) => {
+          const eq = me.equipment[slot];
+          if (eq) {
+            return `
+              <div class="equip-slot-card filled" data-equip-inspect="${eq.uid}">
+                <div class="card-corner ${eq.is_red ? "red" : "black"}" style="font-size:9px; padding:1px 3px;">${eq.suit}${eq.rank}</div>
+                <img src="/static/card_images/${eq.id}.png" alt="${escapeHtml(localized(eq, "name"))}" />
+                <div class="equip-slot-name">${localized(eq, "name")}</div>
+              </div>
+            `;
+          }
+          return `<div class="equip-slot-card"><span class="equip-slot-empty-lbl">${lbl}</span></div>`;
         })
         .join("")}
     </div>
+  `;
 
-    ${renderLogBox(g.logs)}
+  $app.innerHTML = `
+    ${responseHtml}
 
-    <div class="panel" style="padding:10px 12px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
-        <div style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:14px;">
-          <div class="mini-person-wrap" style="width:32px; height:32px; border-color:${me.shirt_color};">
-            ${renderMiniPersonSVG(me.gender, me.shirt_color, 28)}
-          </div>
-          <span>${escapeHtml(me.name)}</span>
-          <span style="color:#f87171;">${me.hp}/${me.max_hp} ${t("hp")}</span>
-          <span style="color:#fde047;">${me.budget}</span>
-        </div>
-        <div style="font-size:12px; color:var(--muted);">
-          ${t("range")}: <b>${me.attack_range}</b> · ${t("strikes")}: <b>${me.strikes_used}/${me.strike_limit > 10 ? "∞" : me.strike_limit}</b> · ${t("cards")}: <b>${me.hand.length}/${me.hand_limit}</b>
-          ${me.wine_active ? ` · <span style="color:#fde047;">Wine +1</span>` : ""}
-          ${me.luoyi_active ? ` · <span style="color:#fca5a5;">Bare Chest +1</span>` : ""}
-        </div>
-      </div>
-
-      <div class="hp-bar-wrap" style="margin-bottom:8px;">
-        <div class="hp-bar-fill" style="width:${me.max_hp ? Math.max(0, (me.hp / me.max_hp) * 100) : 0}%"></div>
-      </div>
-
-      <div class="equip-row">
-        ${[
-          ["weapon", t("weapon")],
-          ["armor", t("armor")],
-          ["plus_horse", t("plusHorse")],
-          ["minus_horse", t("minusHorse")],
-        ]
-          .map(([slot, lbl]) => {
-            const eq = me.equipment[slot];
-            return `<div class="eq-slot ${eq ? "filled" : ""}"><span class="eq-slot-lbl">${lbl}</span>${eq ? localized(eq, "name") : t("empty")}</div>`;
-          })
-          .join("")}
-      </div>
-
-      <div class="section-header">
-        <span>${state.subBenchId ? t("pickSubOut") : t("yourSquad")}</span>
-        ${state.subBenchId ? `<button class="btn btn-sm btn-outline" id="btn-cancel-sub">${t("cancelSub")}</button>` : ""}
-      </div>
-      <div class="squad-strip">
-        ${me.squad
-          .map((s) => {
-            const isRep = ["wusheng", "longdan", "kurou"].includes(s.skill_id);
-            const used = !isRep && me.skills_used.includes(s.id);
-            const isSel = state.selectedGeneralId === s.id;
+    <div class="board-shell">
+      <!-- TOP: Auto-Adjusting Alive Opponents -->
+      <div class="board-opponents opp-count-${Math.max(1, Math.min(3, aliveOpponents.length))}">
+        ${aliveOpponents
+          .map((op) => {
+            const dist = g.distances[op.id];
+            const isTgt = state.selectedTargetId === op.id;
+            const isTurn = g.turn_player_id === op.id;
+            const targetMode =
+              selectedCardObj && selectedCardObj.needs_target
+                ? selectedCardObj.id
+                : detectedPassive && detectedPassive.needsTarget
+                ? detectedPassive.mode
+                : null;
+            const isValidTarget =
+              cardNeedsTarget &&
+              (targetMode === "strike"
+                ? dist <= me.attack_range
+                : targetMode === "steal"
+                ? Object.values(op.equipment).some(Boolean) && (dist <= 1 || me.squad.some((s) => s.skill_id === "jizhi"))
+                : targetMode === "dismantle"
+                ? Object.values(op.equipment).some(Boolean)
+                : true);
+            const eqs = Object.values(op.equipment).filter(Boolean);
             return `
-            <div class="squad-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}">
-              <div>
-                <div class="sq-top">
-                  <div class="sq-thumb" style="background:${s.color};">
-                    <img src="/api/player-photo/${s.id}" alt="" onerror="this.style.display='none'; this.parentElement.textContent='${s.badge}';" />
+            <div class="opp-zone ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}">
+              <div class="opp-zone-head">
+                <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+                  <div class="mini-person-wrap" style="width:30px; height:30px; border-color:${op.shirt_color};">
+                    ${renderMiniPersonSVG(op.gender, op.shirt_color, 26)}
                   </div>
-                  <div>
-                    <div class="sq-name">${localized(s, "name")}</div>
-                    <div class="sq-hp">${s.hp} ${t("hp")} · ${t(s.kingdom)}</div>
-                  </div>
-                </div>
-                <div class="sq-skill-name" style="margin-top:4px;">${localized(s, "skill_name")}</div>
-              </div>
-              <span class="badge badge-${s.skill_type}" style="text-align:center;">
-                ${used ? t("used") : s.skill_type === "active" ? t("activeSkill") : t("passiveSkill")}
-              </span>
-            </div>
-          `;
-          })
-          .join("")}
-      </div>
-
-      ${
-        me.bench.length
-          ? `
-        <div class="section-header" style="margin-top:8px;"><span>${t("yourBench")}</span></div>
-        <div class="squad-strip">
-          ${me.bench
-            .map(
-              (s) => `
-            <div class="squad-card">
-              <div class="sq-top">
-                <div class="sq-thumb" style="background:${s.color};">
-                  <img src="/api/player-photo/${s.id}" alt="" onerror="this.style.display='none'; this.parentElement.textContent='${s.badge}';" />
+                  <strong style="font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(op.name)}</strong>
+                  <span style="color:#fca5a5; font-weight:800; font-size:13px;">❤️ ${op.hp}/${op.max_hp}</span>
+                  <span style="color:var(--muted); font-size:12px;">🃏 ${op.hand_count}</span>
                 </div>
                 <div>
-                  <div class="sq-name">${localized(s, "name")}</div>
-                  <div class="sq-hp">${s.hp} ${t("hp")} · ${t(s.kingdom)}</div>
+                  ${
+                    isTgt
+                      ? `<span class="badge" style="background:#dc2626; color:#fff;">${t("targetBadge")}</span>`
+                      : isValidTarget
+                      ? `<span class="badge" style="background:#16a34a; color:#fff;">${t("attackableBadge")}</span>`
+                      : dist != null
+                      ? `<span class="dist-tag">${t("distance")} ${dist}</span>`
+                      : ""
+                  }
                 </div>
               </div>
-              <div class="sq-skill-desc">${localized(s, "skill_name")}</div>
-              <button class="btn btn-sm btn-outline" data-sub-bench="${s.id}" ${!isPlay || me.sub_used ? "disabled" : ""}>${t("subIn")}</button>
-            </div>
-          `
-            )
-            .join("")}
-        </div>
-      `
-          : ""
-      }
-    </div>
 
-    <!-- Hand + Universal Ability & Action Bar -->
-    <div class="hand-panel">
-      <div class="section-header">
-        <span>${t("cards")} (${me.hand.length})</span>
-        <span>
-          ${
-            state.selectedTargetId
-              ? `<span style="color:#fca5a5;">${t("targetSelected")}: ${escapeHtml((g.players.find((p) => p.id === state.selectedTargetId) || {}).name || "")}</span>`
-              : `<span style="color:var(--muted);">${t("tapTarget")}</span>`
-          }
-        </span>
-      </div>
+              <div class="opp-zone-cards">
+                <!-- Opponent Characters (smaller high-res cards) -->
+                <div class="opp-card-group">
+                  ${op.squad
+                    .map(
+                      (s) => `
+                    <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" style="border-color:${s.color};">
+                      <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
+                      <span>${localized(s, "name")}</span>
+                    </div>
+                  `
+                    )
+                    .join("")}
+                </div>
 
-      <div class="hand-cards">
-        ${me.hand
-          .map((c) => {
-            const isSel = state.selectedCards.includes(c.uid);
-            const hlResp = isResponder && isValidResponseCard(c, g.pending.type, me);
-            const svg = (window.CARD_ART && window.CARD_ART[c.id]) || "";
-            return `
-            <div class="sgs-card ${c.category} ${isSel ? "selected" : ""} ${hlResp ? "highlight-resp" : ""}" data-card-uid="${c.uid}">
-              <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
-              <div class="card-art-box">
-                <img src="/static/card_images/${c.id}.png" alt="${escapeHtml(localized(c, "name"))}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
-                <div style="display:none; align-items:center; justify-content:center; width:100%; height:100%;">${svg}</div>
+                <!-- Opponent Weapons / Armor / Horses -->
+                ${
+                  eqs.length
+                    ? `
+                  <div class="opp-card-group">
+                    ${eqs
+                      .map(
+                        (e) => `
+                      <div class="opp-eq-card" data-opp-eq="${op.id}:${e.uid}">
+                        <img src="/static/card_images/${e.id}.png" alt="${escapeHtml(localized(e, "name"))}" />
+                        <span>${localized(e, "name")}</span>
+                      </div>
+                    `
+                      )
+                      .join("")}
+                  </div>
+                `
+                    : ""
+                }
+
+                <!-- Opponent Judgement -->
+                ${
+                  op.judgments.length
+                    ? `<div class="opp-eq-card" style="border-color:#ef4444;"><img src="/static/card_images/indulgence.png" alt="Indulgence" /><span>乐</span></div>`
+                    : ""
+                }
               </div>
-              <div class="card-name">${localized(c, "name")}</div>
             </div>
           `;
           })
           .join("")}
       </div>
 
-      <div class="action-bar">
-        <div class="selected-desc">
-          ${
-            isDiscard
-              ? `<strong style="color:#fde047;">${t("selectToDiscard", { n: needDiscard })} (${state.selectedCards.length}/${needDiscard})</strong>`
-              : selGen && selGen.skill_type === "active"
-              ? `<strong>${localized(selGen, "name")} · ${localized(selGen, "skill_name")}</strong>${localized(selGen, "skill_hint") ? ` (${localized(selGen, "skill_hint")})` : ""}`
-              : `<span>${t("rightClickHint")}</span>`
-          }
+      <!-- CENTER: Open Wooden Table ("Where cards go") -->
+      <div class="board-center">
+        <div class="center-play-row">
+          <div class="deck-stack-wrap">
+            <div class="deck-stack-physical ${isDraw ? "can-draw" : ""}" id="physical-deck-stack">
+              <div class="deck-seal">杀</div>
+              <div class="deck-count-lbl">${g.deck_count}</div>
+              ${isDraw ? `<div class="deck-tap-cta">${t("tapDeckDraw")}</div>` : ""}
+            </div>
+            ${hasZhangLiaoSteal ? `<button class="btn btn-sm btn-accent" id="btn-draw-tuxi">${t("drawTuxiBtn")}</button>` : ""}
+          </div>
+          ${playedCardHtml}
+        </div>
+        ${guidePillHtml}
+      </div>
+
+      <!-- BOTTOM: YOUR SIDE (Exact Wireframe: HP+Judgement above Cards, Characters next to Cards, Buttons next to Characters, Weapons/Horses vertically on Right!) -->
+      <div class="board-my-area">
+        <div class="my-left-main">
+          <!-- Right ABOVE Cards: Health Left + Judgement -->
+          <div class="my-above-cards">
+            <div class="my-hp-pill">
+              <div class="mini-person-wrap" style="width:26px; height:26px; border-color:${me.shirt_color};">
+                ${renderMiniPersonSVG(me.gender, me.shirt_color, 22)}
+              </div>
+              <span>${escapeHtml(me.name)}</span>
+              <span style="color:#fca5a5;">❤️ ${me.hp} / ${me.max_hp}</span>
+              <span style="color:#fde047;">${me.budget}</span>
+              <span style="color:var(--muted); font-size:12px;">${t("range")} ${me.attack_range} · ${me.hand.length}/${me.hand_limit}</span>
+            </div>
+
+            ${
+              me.judgments.length
+                ? me.judgments
+                    .map(
+                      (j) => `
+                <div class="my-judgement-card" title="${escapeHtml(localized(j, "desc"))}">
+                  <img src="/static/card_images/${j.id}.png" alt="${escapeHtml(localized(j, "name"))}" />
+                  <span>${localized(j, "name")}</span>
+                </div>
+              `
+                    )
+                    .join("")
+                : ""
+            }
+          </div>
+
+          <!-- Bottom Row: [Cards] [Characters] [Buttons] -->
+          <div class="my-bottom-row">
+            <!-- Hand Cards -->
+            <div class="my-hand-strip">
+              ${me.hand
+                .map((c) => {
+                  const isSel = state.selectedCards.includes(c.uid);
+                  const hlResp = isResponder && isValidResponseCard(c, g.pending.type, me);
+                  const dimCard = isResponder && !hlResp;
+                  const svg = (window.CARD_ART && window.CARD_ART[c.id]) || "";
+                  const selCls = isSel ? (isDiscard ? "selected-discard" : "selected") : "";
+                  return `
+                  <div class="sgs-card ${c.category} ${selCls} ${hlResp ? "highlight-resp" : ""} ${dimCard ? "dimmed" : ""}" data-card-uid="${c.uid}">
+                    <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
+                    ${isSel ? `<div class="card-sel-badge ${isDiscard ? "discard" : ""}">${isDiscard ? "✕" : "✓"}</div>` : ""}
+                    <div class="card-art-box">
+                      <img src="/static/card_images/${c.id}.png" alt="${escapeHtml(localized(c, "name"))}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                      <div style="display:none; align-items:center; justify-content:center; width:100%; height:100%;">${svg}</div>
+                    </div>
+                    <div class="card-name">${localized(c, "name")}</div>
+                  </div>
+                `;
+                })
+                .join("")}
+            </div>
+
+            <!-- Your Characters (right beside Cards!) -->
+            <div class="my-chars-strip">
+              ${me.squad
+                .map((s) => {
+                  const used = s.skill_type === "active" && me.skills_used.includes(s.id);
+                  const isSel = state.selectedGeneralId === s.id;
+                  const typeLbl = used
+                    ? t("used")
+                    : s.skill_type === "active"
+                    ? "1/T"
+                    : s.skill_type === "passive_use"
+                    ? "∞"
+                    : "";
+                  return `
+                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" style="border-color:${isSel ? "#f59e0b" : s.color};">
+                    ${typeLbl ? `<span class="my-char-tag badge-${s.skill_type}">${typeLbl}</span>` : ""}
+                    <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
+                    <div class="my-char-footer">
+                      <div class="my-char-name">${localized(s, "name")}</div>
+                      <div class="my-char-skill">${localized(s, "skill_name")}</div>
+                    </div>
+                  </div>
+                `;
+                })
+                .join("")}
+            </div>
+
+            <!-- Minimalist Action Buttons right next to Characters -->
+            <div class="my-buttons-cluster">
+              ${
+                isDiscard
+                  ? `<button class="btn btn-danger" id="btn-confirm-discard" ${state.selectedCards.length !== needDiscard ? "disabled" : ""}>${t("confirmDiscard")} (${state.selectedCards.length}/${needDiscard})</button>`
+                  : `
+                    <button class="btn btn-primary" id="btn-play-card" ${!isPlay || !selectedCardObj ? "disabled" : ""}>${t("playCard")}</button>
+                    ${
+                      me.squad.some((s) => s.skill_type === "passive_use")
+                        ? `<button class="btn btn-sm btn-passive" id="btn-passive-ability" ${!detectedPassive ? "disabled" : ""}>
+                            ${detectedPassive ? `${t("passiveAbilityBtn")}: ${localized(detectedPassive.general, "skill_name")}` : t("passiveAbilityBtn")}
+                          </button>`
+                        : ""
+                    }
+                    ${
+                      me.squad.some((s) => s.skill_type === "active")
+                        ? `<button class="btn btn-sm btn-accent" id="btn-universal-ability" ${!canUseActiveAbility ? "disabled" : ""}>
+                            ${selGen && selGen.skill_type === "active" ? `${localized(selGen, "skill_name")}` : t("activateAbility")}
+                          </button>`
+                        : ""
+                    }
+                    <button class="btn btn-sm btn-outline" id="btn-end-turn" ${!isPlay ? "disabled" : ""}>${t("endTurn")}</button>
+                  `
+              }
+            </div>
+          </div>
         </div>
 
-        <div class="action-buttons">
-          ${
-            isDiscard
-              ? `<button class="btn btn-danger" id="btn-confirm-discard" ${state.selectedCards.length !== needDiscard ? "disabled" : ""}>${t("confirmDiscard")}</button>`
-              : `
-                <button class="btn btn-accent" id="btn-universal-ability" ${!canUseUniversalAbility ? "disabled" : ""}>
-                  ${selGen && selGen.skill_type === "active" ? `${t("activateAbility")}: ${localized(selGen, "skill_name")}` : t("activateAbility")}
-                </button>
-                <button class="btn btn-primary" id="btn-play-card" ${!isPlay || !selectedCardObj ? "disabled" : ""}>${t("playCard")}</button>
-                <button class="btn btn-outline" id="btn-end-turn" ${!isPlay ? "disabled" : ""}>${t("endTurn")}</button>
-              `
-          }
-        </div>
+        <!-- FAR RIGHT: Vertical Stack of Weapons / Armor / Horses -->
+        ${rightEquipHtml}
       </div>
     </div>
   `;
 
-  // Opponent target & inspect
+  // Physical Deck Stack manual draw!
+  const deckStack = document.getElementById("physical-deck-stack");
+  if (deckStack && isDraw) {
+    deckStack.onclick = () => {
+      if (window.SFX) window.SFX.drawCard();
+      sendAction({ action: "choose_draw", mode: "normal" });
+    };
+  }
+  const btnDrawTuxi = document.getElementById("btn-draw-tuxi");
+  if (btnDrawTuxi) {
+    btnDrawTuxi.onclick = () => {
+      if (window.SFX) window.SFX.ability();
+      const tids = state.selectedTargetId ? [state.selectedTargetId] : [];
+      sendAction({ action: "choose_draw", mode: "tuxi", target_ids: tids });
+    };
+  }
+
+  // Full-Screen Response Overlay bindings (1-tap card play, Eight Trigrams flip, Xiahou Dun 2-card discard!)
+  const btnFsBagua = document.getElementById("btn-fs-bagua");
+  if (btnFsBagua) {
+    btnFsBagua.onclick = () => {
+      sendAction({ action: "respond", use_bagua: true });
+    };
+  }
+  document.querySelectorAll("[data-fs-card]").forEach((el) => {
+    el.onclick = () => {
+      const uid = el.dataset.fsCard;
+      if (g.pending && g.pending.type === "ganglie_choice") {
+        if (state.selectedCards.includes(uid)) {
+          state.selectedCards = state.selectedCards.filter((x) => x !== uid);
+        } else {
+          if (state.selectedCards.length >= 2) state.selectedCards.shift();
+          state.selectedCards.push(uid);
+        }
+        render();
+      } else {
+        sendAction({ action: "respond", card_uid: uid });
+        state.selectedCards = [];
+      }
+    };
+  });
+  const btnFsGanglieDisc = document.getElementById("btn-fs-ganglie-discard");
+  if (btnFsGanglieDisc) {
+    btnFsGanglieDisc.onclick = () => {
+      if (state.selectedCards.length !== 2) return;
+      sendAction({ action: "respond", discard_uids: state.selectedCards });
+      state.selectedCards = [];
+    };
+  }
+
+  // Right-click or tap physical equipment & opponent general cards for clear definitions!
+  document.querySelectorAll("[data-equip-inspect]").forEach((el) => {
+    const showEq = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const eq = myEquips.find((x) => x.uid === el.dataset.equipInspect);
+      if (eq) showCtxPopover(e.clientX, e.clientY, `${localized(eq, "name")} (${eq.suit}${eq.rank})`, "equip", localized(eq, "desc"));
+    };
+    el.oncontextmenu = showEq;
+    el.onclick = showEq;
+  });
+  document.querySelectorAll("[data-opp-gen]").forEach((el) => {
+    const showGen = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const [oid, sid] = el.dataset.oppGen.split(":");
+      const op = g.players.find((p) => p.id === oid);
+      const s = op?.squad.find((x) => x.id === sid);
+      if (s) {
+        showCtxPopover(
+          e.clientX,
+          e.clientY,
+          `${localized(s, "name")} · ${localized(s, "skill_name")}`,
+          s.skill_type === "active" ? t("activeSkill") : t("passiveSkill"),
+          localized(s, "skill_desc")
+        );
+      }
+    };
+    el.oncontextmenu = showGen;
+    el.onclick = showGen;
+  });
+  document.querySelectorAll("[data-opp-eq]").forEach((el) => {
+    const showOppEq = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const [oid, uid] = el.dataset.oppEq.split(":");
+      const op = g.players.find((p) => p.id === oid);
+      const eq = op ? Object.values(op.equipment).find((x) => x && x.uid === uid) : null;
+      if (eq) showCtxPopover(e.clientX, e.clientY, `${localized(eq, "name")} (${eq.suit}${eq.rank})`, "equip", localized(eq, "desc"));
+    };
+    el.oncontextmenu = showOppEq;
+    el.onclick = showOppEq;
+  });
+
+  // Opponent target selection (ignore clicks on mini cards)
   document.querySelectorAll("[data-opp-id]").forEach((el) => {
     el.onclick = (e) => {
-      if (e.target.closest("[data-inspect-id]")) return;
+      if (e.target.closest("[data-opp-gen]") || e.target.closest("[data-opp-eq]")) return;
       const oid = el.dataset.oppId;
       const op = g.players.find((p) => p.id === oid);
       if (!op || !op.alive) return;
@@ -1740,15 +2171,27 @@ function renderBattle() {
     el.onclick = () => {
       const uid = el.dataset.cardUid;
       if (isDiscard) {
-        if (state.selectedCards.includes(uid)) state.selectedCards = state.selectedCards.filter((x) => x !== uid);
-        else state.selectedCards.push(uid);
+        if (state.selectedCards.includes(uid)) {
+          state.selectedCards = state.selectedCards.filter((x) => x !== uid);
+        } else {
+          if (state.selectedCards.length >= needDiscard) {
+            state.selectedCards.shift();
+          }
+          state.selectedCards.push(uid);
+        }
       } else if (isResponder) {
         state.selectedCards = state.selectedCards.includes(uid) ? [] : [uid];
       } else {
-        const needsTwo = selGen && ["rende", "zhiheng", "xiaoji", "luanji"].includes(selGen.skill_id);
+        const hasYuan = me.squad.some((s) => s.skill_id === "luanji");
+        const maxCards =
+          selGen && selGen.skill_id === "zhiheng"
+            ? 4
+            : hasYuan || (selGen && ["rende", "xiaoji", "luanji"].includes(selGen.skill_id))
+            ? 2
+            : 1;
         if (state.selectedCards.includes(uid)) {
           state.selectedCards = state.selectedCards.filter((x) => x !== uid);
-        } else if (needsTwo && state.selectedCards.length < 2) {
+        } else if (maxCards > 1 && state.selectedCards.length < maxCards) {
           state.selectedCards.push(uid);
         } else {
           state.selectedCards = [uid];
@@ -1758,7 +2201,76 @@ function renderBattle() {
     };
   });
 
-  // Universal Ability Button
+  function openEquipPickerModal(targetPlayer, actionMode, onChooseSlot) {
+    const entries = Object.entries(targetPlayer.equipment).filter(([, eq]) => Boolean(eq));
+    if (!entries.length) {
+      showToast(t("noEquipOnTarget", { name: targetPlayer.name }), false);
+      return;
+    }
+    const title = t(actionMode === "steal" ? "pickEquipSteal" : "pickEquipDismantle", { name: targetPlayer.name });
+    const html = `
+      <div style="display:flex; flex-wrap:wrap; gap:12px; justify-content:center; padding:8px 0;">
+        ${entries
+          .map(([slot, eq]) => {
+            const svg = (window.CARD_ART && window.CARD_ART[eq.id]) || "";
+            return `
+            <div class="sgs-card equip" data-pick-eq-slot="${slot}" style="width:108px; height:150px;">
+              <div class="card-corner ${eq.is_red ? "red" : "black"}">${eq.suit}${eq.rank}</div>
+              <div class="card-art-box">
+                <img src="/static/card_images/${eq.id}.png" alt="${escapeHtml(localized(eq, "name"))}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                <div style="display:none; align-items:center; justify-content:center; width:100%; height:100%;">${svg}</div>
+              </div>
+              <div class="card-name">${localized(eq, "name")}</div>
+            </div>
+          `;
+          })
+          .join("")}
+      </div>
+    `;
+    openModal(title, html);
+    document.querySelectorAll("[data-pick-eq-slot]").forEach((el) => {
+      el.onclick = () => {
+        const slot = el.dataset.pickEqSlot;
+        closeModal();
+        onChooseSlot(slot);
+      };
+    });
+  }
+
+  // Infinite Passive Ability Button (auto-detected from selected card + owned generals!)
+  const btnPassive = document.getElementById("btn-passive-ability");
+  if (btnPassive) {
+    btnPassive.onclick = () => {
+      if (!detectedPassive) return;
+      const pGen = detectedPassive.general;
+      if (pGen.skill_id === "qixi") {
+        const tgt = g.players.find((p) => p.id === state.selectedTargetId);
+        if (!tgt) { showToast(t("tapTarget"), false); return; }
+        openEquipPickerModal(tgt, "dismantle", (slot) => {
+          if (window.SFX) window.SFX.ability();
+          sendAction({
+            action: "use_skill",
+            roster_id: pGen.id,
+            card_uids: state.selectedCards,
+            target_id: state.selectedTargetId,
+            equip_slot: slot,
+          });
+          state.selectedCards = [];
+        });
+        return;
+      }
+      if (window.SFX) window.SFX.ability();
+      sendAction({
+        action: "use_skill",
+        roster_id: pGen.id,
+        card_uids: state.selectedCards,
+        target_id: state.selectedTargetId,
+      });
+      state.selectedCards = [];
+    };
+  }
+
+  // Once-per-turn Active Ability Button
   const btnAbility = document.getElementById("btn-universal-ability");
   if (btnAbility) {
     btnAbility.onclick = () => {
@@ -1778,6 +2290,20 @@ function renderBattle() {
   if (btnPlay) {
     btnPlay.onclick = () => {
       if (!selectedCardObj) return;
+      if (selectedCardObj.id === "steal" || selectedCardObj.id === "dismantle") {
+        const tgt = g.players.find((p) => p.id === state.selectedTargetId);
+        if (!tgt) { showToast(t("tapTarget"), false); return; }
+        openEquipPickerModal(tgt, selectedCardObj.id, (slot) => {
+          sendAction({
+            action: "play_card",
+            card_uid: selectedCardObj.uid,
+            target_id: state.selectedTargetId,
+            equip_slot: slot,
+          });
+          state.selectedCards = [];
+        });
+        return;
+      }
       sendAction({ action: "play_card", card_uid: selectedCardObj.uid, target_id: state.selectedTargetId });
       state.selectedCards = [];
     };
@@ -1791,13 +2317,15 @@ function renderBattle() {
     };
   }
 
+  const doDiscard = () => {
+    if (state.selectedCards.length !== needDiscard) return;
+    sendAction({ action: "discard_cards", card_uids: state.selectedCards });
+    state.selectedCards = [];
+  };
   const btnDisc = document.getElementById("btn-confirm-discard");
-  if (btnDisc) {
-    btnDisc.onclick = () => {
-      sendAction({ action: "discard_cards", card_uids: state.selectedCards });
-      state.selectedCards = [];
-    };
-  }
+  if (btnDisc) btnDisc.onclick = doDiscard;
+  const btnBannerDisc = document.getElementById("btn-banner-discard");
+  if (btnBannerDisc) btnBannerDisc.onclick = doDiscard;
 
   document.querySelectorAll("[data-sub-bench]").forEach((btn) => {
     btn.onclick = () => { state.subBenchId = btn.dataset.subBench; render(); };

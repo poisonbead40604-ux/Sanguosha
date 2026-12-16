@@ -99,7 +99,8 @@ class Player:
                 self.hp = min(self.max_hp, self.hp)
 
     def hand_limit(self) -> int:
-        return max(2, math.ceil(self.hp / 2) + 1)
+        # Classic 4-card max hand limit (or current HP if below 4)
+        return max(1, min(4, self.hp))
 
     def attack_range(self) -> int:
         if self.equipment["weapon"]:
@@ -124,10 +125,7 @@ class Player:
         total_club = len(self.squad) + len(self.bench)
         if total_club >= SQUAD_SIZE + MAX_BENCH:
             return 0
-        needed = max(0, SQUAD_SIZE - len(self.squad))
-        if needed > 0:
-            reserve = (needed - 1) * 1
-            return max(0, self.budget - reserve)
+        # Flexible squad size (1-5): players can spend their full budget however they like!
         return self.budget
 
     def serialize(self, viewer_id: str | None = None) -> dict:
@@ -188,9 +186,13 @@ class Room:
 
         self.round_num = 1
         self.turn_idx = 0
-        self.turn_phase = "play"  # play | discard | waiting_response
+        self.turn_phase = "draw"  # draw | play | discard | waiting_response
         self.pending: dict[str, Any] | None = None
         self.last_played: dict[str, Any] | None = None
+        self.events: list[dict[str, Any]] = []
+        self._event_seq: int = 0
+        self.bot_actions_this_turn: int = 0
+        self._skip_play_after_draw: bool = False
 
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
@@ -213,6 +215,28 @@ class Room:
         })
         if len(self.logs) > 45:
             self.logs = self.logs[-45:]
+
+    def emit_event(self, kind: str, en: str, zh: str, card: dict | None = None):
+        """Emit a major game event so all clients show it and play the right sound/voice."""
+        self._event_seq += 1
+        evt = {
+            "seq": self._event_seq,
+            "kind": kind,  # card | skill | bagua | indulgence | lightning | kill | sold | blade | judgment
+            "en": en,
+            "zh": zh,
+            "card": card,
+        }
+        self.events.append(evt)
+        if len(self.events) > 12:
+            self.events = self.events[-12:]
+        if card is not None:
+            self.last_played = {
+                "seq": self._event_seq,
+                "player": "",
+                "card": card,
+                "en": en,
+                "zh": zh,
+            }
 
     def get_player(self, pid: str | None) -> Player | None:
         if not pid:
@@ -293,20 +317,12 @@ class Room:
             )
 
     def _on_lose_equipment(self, player: Player, eq: dict):
-        if eq["id"] == "silver_lion" and player.hp < player.max_hp:
-            player.hp = min(player.max_hp, player.hp + 1)
-            self.log(
-                f"{player.name}'s Silver Lion healed +1 HP!",
-                f"{player.name} 失去【白银狮子】，回复1点体力！",
-                "heal",
-            )
         if player.alive and player.has_skill("xiaoji"):
             self.draw_cards(player, 2)
-            self.log(
-                f"{player.name}'s Sun Shangxiang [Warrior Maiden] draws 2 cards!",
-                f"{player.name} 的孙尚香发动【枭姬】，摸2张牌！",
-                "skill",
-            )
+            en_m = f"{player.name}'s Sun Shangxiang [Warrior Maiden] drew 2 cards!"
+            zh_m = f"{player.name} 的孙尚香发动【枭姬】，摸2张牌！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("skill", en_m, zh_m)
 
     def remove_card_from_hand(self, player: Player, uid: str) -> dict | None:
         for idx, c in enumerate(player.hand):
@@ -402,11 +418,11 @@ class Room:
         self.last_sale = None
         self.first_bidder_counter = 0
         self.log(
-            "Auction begins! 30 each — bid in turn order to recruit 5 generals.",
-            "武将拍卖开始！每人 30 — 按顺序轮流竞拍 5 名三国武将。",
+            "Auction begins! 30 each — recruit 1 to 5 generals.",
+            "武将拍卖开始！每人 30 — 自由竞拍 1 至 5 名武将。",
             "highlight",
         )
-        self._start_next_auction_lot(mode="initial", lot_index=0, total_lots=min(20, len(self.players) * 5 + 3))
+        self._start_next_auction_lot(mode="initial", lot_index=0, total_lots=min(14, len(self.players) * 3 + 3))
         self.start_loop()
         return None
 
@@ -490,7 +506,7 @@ class Room:
             return f"Bid must be at least {min_bid}."
         max_bid = p.max_allowed_bid()
         if amount > max_bid:
-            return f"Max allowed bid is {max_bid} (keep 1 per empty slot)."
+            return f"You only have {max_bid} left."
 
         self.auction["current_bid"] = amount
         self.auction["highest_bidder"] = pid
@@ -561,17 +577,13 @@ class Room:
                     winner.bench.append(signed)
 
                 if reserve_triggered:
-                    self.log(
-                        f"Hidden Reserve: {winner.name} wins {star['name_en']} for {final_price}.",
-                        f"触发隐藏底价：{winner.name} 以 {final_price} 获得 {star['name_zh']}。",
-                        "highlight",
-                    )
+                    en_msg = f"{winner.name} got {star['name_en']} for {final_price} (Hidden Reserve)!"
+                    zh_msg = f"{winner.name} 以隐藏底价 {final_price} 获得了 {star['name_zh']}！"
                 else:
-                    self.log(
-                        f"Sold: {winner.name} recruits {star['name_en']} for {final_price}.",
-                        f"成交：{winner.name} 以 {final_price} 招募了 {star['name_zh']}。",
-                        "highlight",
-                    )
+                    en_msg = f"{winner.name} got {star['name_en']} for {final_price}!"
+                    zh_msg = f"{winner.name} 以 {final_price} 获得了 {star['name_zh']}！"
+                self.log(en_msg, zh_msg, "highlight")
+                self.emit_event("sold", en_msg, zh_msg)
 
                 self.last_sale = {
                     "unsold": False,
@@ -609,8 +621,10 @@ class Room:
         return None
 
     def _finish_initial_auction(self):
+        # Flexible squad: keep whatever generals you bought (1-5).
+        # Only give 1 starter general if someone finished with 0 generals!
         for p in self.players:
-            while len(p.squad) < SQUAD_SIZE and self.free_agents:
+            if len(p.squad) == 0 and self.free_agents:
                 star = self.free_agents.pop(0)
                 cost = min(p.budget, star.get("hidden_reserve", 4))
                 p.budget -= cost
@@ -623,12 +637,13 @@ class Room:
             self.draw_cards(p, 4)
 
         self.auction = {}
+        self.last_played = None
         self.phase = "battle"
         self.round_num = 1
         self.turn_idx = 0
         self.log(
-            "All generals recruited! Round 1 begins!",
-            "所有武将集结完毕！第 1 轮战斗开始！",
+            "Auction complete! Round 1 begins!",
+            "拍卖结束！第 1 轮开始！",
             "highlight",
         )
         self._start_turn()
@@ -653,8 +668,8 @@ class Room:
         p = self.get_player(pid)
         if not p or not p.alive:
             return "Invalid player."
-        if len(p.squad) + len(p.bench) <= 3:
-            return "You must keep at least 3 generals."
+        if len(p.squad) + len(p.bench) <= 1:
+            return "You must keep at least 1 general."
 
         source = p.bench if from_bench else p.squad
         idx = next((i for i, s in enumerate(source) if s["id"] == roster_id), None)
@@ -714,6 +729,7 @@ class Room:
         p.reset_turn_flags()
         self.pending = None
         self.turn_phase = "play"
+        self.bot_actions_this_turn = 0
 
         self.log(
             f"— {p.name}'s Turn (Round {self.round_num}) —",
@@ -721,7 +737,7 @@ class Room:
             "turn",
         )
 
-        # 1. Judgment phase
+        # 1. Judgment phase (Indulgence / 乐不思蜀)
         skip_play = False
         while p.judgments:
             jcard = p.judgments.pop(0)
@@ -729,59 +745,111 @@ class Room:
             if jcard["id"] == "indulgence":
                 flipped = self.flip_judgment()
                 if flipped["suit"] == "♥":
-                    self.log(
-                        f"{p.name} flipped {flipped['suit']}{flipped['rank']} — Indulgence avoided!",
-                        f"{p.name} 判定 {flipped['suit']}{flipped['rank']}（红桃），【乐不思蜀】失效！",
-                        "info",
-                    )
+                    en_m = f"{p.name} flipped {flipped['suit']}{flipped['rank']} Heart — escaped Indulgence!"
+                    zh_m = f"{p.name} 判定 {flipped['suit']}{flipped['rank']}（红桃），躲过了【乐不思蜀】！"
+                    self.log(en_m, zh_m, "info")
+                    self.emit_event("judgment", en_m, zh_m, card=flipped)
                 else:
                     skip_play = True
-                    self.log(
-                        f"{p.name} flipped {flipped['suit']}{flipped['rank']} — Indulgence triggers! Play phase skipped.",
-                        f"{p.name} 判定 {flipped['suit']}{flipped['rank']}，【乐不思蜀】生效，跳过出牌阶段！",
-                        "damage",
-                    )
+                    en_m = f"{p.name} was silenced by Indulgence! Turn skipped!"
+                    zh_m = f"{p.name} 【乐不思蜀】生效，跳过出牌阶段！"
+                    self.log(en_m, zh_m, "damage")
+                    self.emit_event("indulgence", en_m, zh_m, card=jcard)
 
-        # 2. Draw phase (+1 if Zhou Yu 英姿)
+        # 2. Manual Draw Phase! Every player grabs cards manually from the physical deck
+        # (or chooses Zhang Liao Sudden Strike if they own Zhang Liao).
+        self._skip_play_after_draw = skip_play
+        if p.is_bot:
+            # Bots draw automatically on their next tick
+            self.turn_phase = "draw"
+            self._bot_next_action_at = time.time() + 1.2
+        else:
+            self.turn_phase = "draw"
+
+    def _do_normal_draw(self, p: Player, skip_play: bool = False):
         draw_n = 2 + (1 if p.has_skill("yingzi") else 0)
         self.draw_cards(p, draw_n)
         if p.has_skill("yingzi"):
-            self.log(
-                f"{p.name}'s Zhou Yu [Heroic Bearing] draws +1 extra card!",
-                f"{p.name} 的周瑜发动【英姿】，额外摸1张牌！",
-                "skill",
-            )
-
+            en_m = f"{p.name} drew {draw_n} cards (Zhou Yu +1)!"
+            zh_m = f"{p.name} 摸了 {draw_n} 张牌（周瑜【英姿】+1）！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("skill", en_m, zh_m)
         if skip_play:
             self._enter_discard_phase(p)
         else:
-            self._bot_next_action_at = time.time() + 1.1
+            self.turn_phase = "play"
+            self._bot_next_action_at = time.time() + 1.4
+
+    def choose_draw(self, pid: str, mode: str, target_ids: list[str] | None = None) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "draw":
+            return "Not in draw phase."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        skip_play = self._skip_play_after_draw
+        self._skip_play_after_draw = False
+        if mode == "normal":
+            self._do_normal_draw(p, skip_play=skip_play)
+            return None
+        if mode == "tuxi":
+            if not p.has_skill("tuxi"):
+                return "You do not have Zhang Liao."
+            tids = target_ids or []
+            valid_targets = [
+                self.get_player(tid) for tid in tids[:2]
+                if self.get_player(tid) and self.get_player(tid).alive and tid != p.id and len(self.get_player(tid).hand) > 0
+            ]
+            if not valid_targets:
+                valid_targets = [pl for pl in self.alive_players() if pl.id != p.id and len(pl.hand) > 0][:2]
+            if not valid_targets:
+                self._do_normal_draw(p, skip_play=skip_play)
+                return None
+            names_en = []
+            names_zh = []
+            for tgt in valid_targets:
+                stolen = self.pop_random_hand_card(tgt)
+                if stolen:
+                    p.hand.append(stolen)
+                    names_en.append(tgt.name)
+                    names_zh.append(tgt.name)
+            p.skills_used.add("zhangliao")
+            en_m = f"{p.name}'s Zhang Liao used Sudden Strike on {', '.join(names_en)}!"
+            zh_m = f"{p.name} 的张辽发动【突袭】，偷取了 {'、'.join(names_zh)} 的手牌！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("skill", en_m, zh_m)
+            if skip_play:
+                self._enter_discard_phase(p)
+            else:
+                self.turn_phase = "play"
+                self._bot_next_action_at = time.time() + 1.4
+            return None
+        return "Invalid draw choice."
 
     def _enter_discard_phase(self, p: Player):
-        # Diaochan Eclipse (闭月): draw 1 at end of turn
-        if p.has_skill("biyue"):
-            self.draw_cards(p, 1)
-            self.log(
-                f"{p.name}'s Diaochan [Eclipse] draws 1 card.",
-                f"{p.name} 的貂蝉发动【闭月】，摸1张牌。",
-                "skill",
-            )
-
         # Lü Meng Self-Control (克己): skip discard if no Strike played
         if p.has_skill("keji") and p.strikes_used == 0:
-            self.log(
-                f"{p.name}'s Lü Meng [Self-Control] skips Discard Phase!",
-                f"{p.name} 的吕蒙发动【克己】，跳过弃牌阶段！",
-                "skill",
-            )
-            self._advance_to_next_turn()
+            en_m = f"{p.name}'s Lü Meng [Self-Control] skips Discard Phase!"
+            zh_m = f"{p.name} 的吕蒙发动【克己】，跳过弃牌阶段！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("skill", en_m, zh_m)
+            self._finish_turn_end(p)
             return
 
         if len(p.hand) > p.hand_limit():
             self.turn_phase = "discard"
-            self._bot_next_action_at = time.time() + 0.9
+            self._bot_next_action_at = time.time() + 2.2
         else:
-            self._advance_to_next_turn()
+            self._finish_turn_end(p)
+
+    def _finish_turn_end(self, p: Player):
+        # Diaochan Eclipse (闭月): triggers AFTER discard phase so you keep the drawn card!
+        if p.alive and p.has_skill("biyue"):
+            self.draw_cards(p, 1)
+            en_m = f"{p.name}'s Diaochan [Eclipse] drew 1 card!"
+            zh_m = f"{p.name} 的貂蝉发动【闭月】，摸1张牌！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("skill", en_m, zh_m)
+        self._advance_to_next_turn()
 
     def _advance_to_next_turn(self):
         alive = self.alive_players()
@@ -859,7 +927,7 @@ class Room:
             if c:
                 self.discard_pile.append(c)
         self.log(f"{p.name} discarded {need} card(s).", f"{p.name} 弃置了 {need} 张手牌。", "info")
-        self._advance_to_next_turn()
+        self._finish_turn_end(p)
         return None
 
     def sub_player(self, pid: str, bench_id: str, active_id: str) -> str | None:
@@ -888,68 +956,119 @@ class Room:
         )
         return None
 
-    def _execute_strike(self, p: Player, target: Player, card: dict, via_skill_en: str = "", via_skill_zh: str = "") -> str | None:
-        if p.strikes_used >= p.strike_limit():
+    def _try_bagua_dodge(self, defender: Player, attacker: Player | None) -> bool:
+        """Unified Eight Trigrams (八卦阵) judgment for Strike and Archery Attack."""
+        if not defender.equipment["armor"] or defender.equipment["armor"]["id"] != "bagua":
+            return False
+        flipped = self.flip_judgment()
+        if flipped["is_red"]:
+            en_m = f"{defender.name}'s Eight Trigrams flipped {flipped['suit']}{flipped['rank']} Red — Auto-Dodged!"
+            zh_m = f"{defender.name} 的【八卦阵】判定 {flipped['suit']}{flipped['rank']}（红），自动【闪】避！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("bagua", en_m, zh_m, card=defender.equipment["armor"])
+            self._trigger_leiji(defender, attacker)
+            return True
+        else:
+            en_m = f"{defender.name}'s Eight Trigrams flipped {flipped['suit']}{flipped['rank']} Black — failed!"
+            zh_m = f"{defender.name} 的【八卦阵】判定 {flipped['suit']}{flipped['rank']}（黑），判定失败！"
+            self.log(en_m, zh_m, "info")
+            self.emit_event("judgment", en_m, zh_m, card=flipped)
+            return False
+
+    def _maybe_trigger_blade_followup(self, attacker: Player | None, target: Player | None) -> bool:
+        """Green Dragon Crescent Blade (青龙偃月刀): if Strike was Dodged, attacker may play another Strike!"""
+        if not attacker or not attacker.alive or not target or not target.alive:
+            return False
+        if not attacker.equipment["weapon"] or attacker.equipment["weapon"]["id"] != "blade":
+            return False
+        has_another_strike = any(
+            c["id"] in ("strike", "fire_strike")
+            or (attacker.has_skill("wusheng") and c["is_red"])
+            or (attacker.has_skill("longdan") and c["id"] == "dodge")
+            for c in attacker.hand
+        )
+        if not has_another_strike:
+            return False
+        en_m = f"{attacker.name}'s Green Dragon Blade triggers! Follow-up Strike available on {target.name}!"
+        zh_m = f"{attacker.name} 触发【青龙偃月刀】！可对 {target.name} 追加一张【杀】！"
+        self.log(en_m, zh_m, "skill")
+        self.emit_event("blade", en_m, zh_m, card=attacker.equipment["weapon"])
+        self._set_pending({
+            "type": "blade_followup",
+            "responder_id": attacker.id,
+            "source_id": attacker.id,
+            "target_id": target.id,
+            "card": attacker.equipment["weapon"],
+            "damage": 1,
+        })
+        return True
+
+    def _execute_strike(
+        self,
+        p: Player,
+        target: Player,
+        card: dict,
+        via_skill_en: str = "",
+        via_skill_zh: str = "",
+        is_followup: bool = False,
+    ) -> str | None:
+        if not is_followup and p.strikes_used >= p.strike_limit():
             return "Strike limit reached this turn."
         if target.has_skill("guanxing") and len(target.hand) == 0:
             return "Cannot target Zhuge Liang when his hand is empty (Empty Fort)!"
         dist = self.distance(p, target)
-        if dist > p.attack_range():
+        if not is_followup and dist > p.attack_range():
             return f"Out of range (Distance {dist}, your Range {p.attack_range()})."
 
+        was_last_card = len(p.hand) == 1
         self.remove_card_from_hand(p, card["uid"])
         self.discard_pile.append(card)
-        p.strikes_used += 1
-        self.last_played = {"player": p.name, "card": card, "target": target.name}
+        if not is_followup:
+            p.strikes_used += 1
 
         dmg = 1
-        if p.wine_active:
-            dmg += 1
-            p.wine_active = False
         if p.luoyi_active:
             dmg += 1
             p.luoyi_active = False
         if p.has_skill("wushuang"):  # Lü Bu Matchless (+1 dmg)
             dmg += 1
+        if was_last_card and p.equipment["weapon"] and p.equipment["weapon"]["id"] == "halberd":
+            dmg += 1
+            self.emit_event(
+                "skill",
+                f"{p.name}'s Sky Piercer Halberd boosts last-card Strike +1 damage!",
+                f"{p.name} 的【方天画戟】最后一击伤害+1！",
+                card=p.equipment["weapon"],
+            )
 
-        suffix_en = f" via {via_skill_en}" if via_skill_en else ""
-        suffix_zh = f"（发动{via_skill_zh}）" if via_skill_zh else ""
-        self.log(
-            f"{p.name} plays Strike ({card['suit']}{card['rank']}){suffix_en} on {target.name}!",
-            f"{p.name} 对 {target.name} 使用【杀】({card['suit']}{card['rank']}){suffix_zh}！",
-            "action",
-        )
+        suffix_en = f" ({via_skill_en})" if via_skill_en else (" (Green Dragon Follow-up)" if is_followup else "")
+        suffix_zh = f"（{via_skill_zh}）" if via_skill_zh else ("（青龙偃月刀追杀）" if is_followup else "")
+        en_m = f"{p.name} played Strike{suffix_en} on {target.name}"
+        zh_m = f"{p.name} 对 {target.name} 打出了【杀】{suffix_zh}"
+        self.log(en_m, zh_m, "action")
+        self.emit_event("card", en_m, zh_m, card=card)
 
         # Ma Chao Iron Cavalry (铁骑): Red judgment = undodgeable!
         if p.has_skill("tieqi"):
             flipped = self.flip_judgment()
             if flipped["is_red"]:
-                self.log(
-                    f"{p.name}'s Ma Chao [Iron Cavalry] flipped {flipped['suit']}{flipped['rank']} (Red) — Undodgeable!",
-                    f"{p.name} 的马超【铁骑】判定 {flipped['suit']}{flipped['rank']}（红），不可【闪】避！",
-                    "skill",
-                )
+                en_t = f"{p.name}'s Ma Chao [Iron Cavalry] flipped Red — Undodgeable!"
+                zh_t = f"{p.name} 的马超【铁骑】判定红色，不可【闪】避！"
+                self.log(en_t, zh_t, "skill")
+                self.emit_event("skill", en_t, zh_t, card=flipped)
                 self._apply_damage(target, p, dmg)
                 return None
 
-        # Eight Trigrams (八卦阵)
-        if target.equipment["armor"] and target.equipment["armor"]["id"] == "bagua":
-            flipped = self.flip_judgment()
-            if flipped["is_red"]:
-                self.log(
-                    f"{target.name}'s Eight Trigrams flipped {flipped['suit']}{flipped['rank']} (Red) — Auto-Dodged!",
-                    f"{target.name} 的【八卦阵】判定 {flipped['suit']}{flipped['rank']}（红），自动【闪】避！",
-                    "skill",
-                )
-                self._trigger_leiji(target, p)
-                return None
-
+        # Present Dodge prompt (with interactive Eight Trigrams choice if defender has Bagua!)
+        has_bagua = bool(target.equipment["armor"] and target.equipment["armor"]["id"] == "bagua")
         self._set_pending({
             "type": "dodge",
             "responder_id": target.id,
             "source_id": p.id,
             "card": card,
             "damage": dmg,
+            "can_bagua": has_bagua,
+            "bagua_tried": False,
         })
         return None
 
@@ -959,20 +1078,18 @@ class Room:
             return
         flipped = self.flip_judgment()
         if not flipped["is_red"]:
-            self.log(
-                f"{dodger.name}'s Zhang Jiao [Lightning Strike] flipped {flipped['suit']}{flipped['rank']} (Black) — 2 Lightning dmg to {attacker.name}!",
-                f"{dodger.name} 的张角【雷击】判定 {flipped['suit']}{flipped['rank']}（黑），对 {attacker.name} 造成2点雷电伤害！",
-                "skill",
-            )
+            en_m = f"STRUCK BY LIGHTNING! {dodger.name}'s Zhang Jiao deals 2 lightning damage to {attacker.name}!"
+            zh_m = f"天雷轰顶！{dodger.name} 的张角【雷击】对 {attacker.name} 造成2点雷电伤害！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("lightning", en_m, zh_m, card=flipped)
             self._apply_damage(attacker, dodger, 2)
         else:
-            self.log(
-                f"{dodger.name}'s Zhang Jiao [Lightning Strike] flipped {flipped['suit']}{flipped['rank']} (Red) — missed.",
-                f"{dodger.name} 的张角【雷击】判定 {flipped['suit']}{flipped['rank']}（红），未命中。",
-                "info",
-            )
+            en_m = f"{dodger.name}'s Zhang Jiao Lightning flipped Red — missed."
+            zh_m = f"{dodger.name} 的张角【雷击】判定红色，未命中。"
+            self.log(en_m, zh_m, "info")
+            self.emit_event("judgment", en_m, zh_m, card=flipped)
 
-    def play_card(self, pid: str, card_uid: str, target_id: str | None = None) -> str | None:
+    def play_card(self, pid: str, card_uid: str, target_id: str | None = None, equip_slot: str | None = None) -> str | None:
         if self.phase != "battle" or self.turn_phase != "play":
             return "Cannot play cards right now."
         p = self.current_player()
@@ -1001,16 +1118,10 @@ class Room:
             self.remove_card_from_hand(p, card_uid)
             self.discard_pile.append(card)
             p.hp = min(p.max_hp, p.hp + 1)
-            self.log(f"{p.name} plays Peach (+1 HP → {p.hp}/{p.max_hp}).", f"{p.name} 使用【桃】，回1血（{p.hp}/{p.max_hp}）。", "heal")
-            return None
-
-        if cid == "wine":
-            if p.wine_active:
-                return "Wine is already active this turn."
-            self.remove_card_from_hand(p, card_uid)
-            self.discard_pile.append(card)
-            p.wine_active = True
-            self.log(f"{p.name} drinks Wine (+1 dmg on next Strike).", f"{p.name} 使用【酒】（下张【杀】伤害+1）。", "action")
+            en_m = f"{p.name} used Peach (+1 HP)"
+            zh_m = f"{p.name} 使用了【桃】（+1 体力）"
+            self.log(en_m, zh_m, "heal")
+            self.emit_event("card", en_m, zh_m, card=card)
             return None
 
         # Equipment
@@ -1022,7 +1133,10 @@ class Room:
                 self.discard_pile.append(old)
                 self._on_lose_equipment(p, old)
             p.equipment[slot] = card
-            self.log(f"{p.name} equipped {card['name_en']}.", f"{p.name} 装备了【{card['name_zh']}】。", "action")
+            en_m = f"{p.name} equipped {card['name_en']}"
+            zh_m = f"{p.name} 装备了【{card['name_zh']}】"
+            self.log(en_m, zh_m, "action")
+            self.emit_event("card", en_m, zh_m, card=card)
             return None
 
         # Trick cards
@@ -1035,12 +1149,16 @@ class Room:
                     return "Lu Xun (Humility) is immune to Steal!"
                 if not p.has_skill("jizhi") and self.distance(p, target) > 1:
                     return "Steal requires distance 1."
-                if not target.hand and not any(target.equipment.values()):
-                    return "Target has no cards to steal."
+                if not any(target.equipment.values()):
+                    return "Target has no equipped Weapons, Armor, or Horses to steal."
+                if equip_slot and not target.equipment.get(equip_slot):
+                    return "Selected equipment slot is empty."
 
             if cid == "dismantle":
-                if not target.hand and not any(target.equipment.values()):
-                    return "Target has no cards to dismantle."
+                if not any(target.equipment.values()):
+                    return "Target has no equipped Weapons, Armor, or Horses to dismantle."
+                if equip_slot and not target.equipment.get(equip_slot):
+                    return "Selected equipment slot is empty."
 
             if cid == "indulgence":
                 if target.has_skill("lianying"):
@@ -1055,7 +1173,9 @@ class Room:
             self.remove_card_from_hand(p, card_uid)
             if cid != "indulgence":
                 self.discard_pile.append(card)
-            self.last_played = {"player": p.name, "card": card, "target": target.name if target else "ALL"}
+            en_tr = f"{p.name} played {card['name_en']}" + (f" on {target.name}" if target else "")
+            zh_tr = f"{p.name} " + (f"对 {target.name} " if target else "") + f"打出了【{card['name_zh']}】"
+            self.emit_event("card", en_tr, zh_tr, card=card)
 
             # Huang Yueying Wisdom (集智): draw 1 on EVERY Trick!
             if p.has_skill("jizhi"):
@@ -1080,6 +1200,7 @@ class Room:
                 return None
 
             if cid in ("steal", "dismantle"):
+                chosen_slot = equip_slot or next((k for k, v in target.equipment.items() if v is not None), None)
                 if any(c["id"] == "nullification" for c in target.hand):
                     self._set_pending({
                         "type": "trick_nullify",
@@ -1087,9 +1208,10 @@ class Room:
                         "source_id": p.id,
                         "card": card,
                         "trick_action": cid,
+                        "equip_slot": chosen_slot,
                     })
                 else:
-                    self._resolve_steal_or_dismantle(p, target, cid)
+                    self._resolve_steal_or_dismantle(p, target, cid, chosen_slot)
                 return None
 
             if cid == "duel":
@@ -1138,6 +1260,7 @@ class Room:
             nxt = self.get_player(nxt_id)
             if not nxt or not nxt.alive:
                 continue
+            has_bagua = card["id"] == "archery" and bool(nxt.equipment["armor"] and nxt.equipment["armor"]["id"] == "bagua")
             self._set_pending({
                 "type": card["id"],
                 "responder_id": nxt.id,
@@ -1145,34 +1268,50 @@ class Room:
                 "card": card,
                 "damage": 1,
                 "queue": queue,
+                "can_bagua": has_bagua,
+                "bagua_tried": False,
             })
             return
         self.pending = None
         self.turn_phase = "play"
-        self._bot_next_action_at = time.time() + 0.9
+        self._bot_next_action_at = time.time() + 1.4
 
-    def _resolve_steal_or_dismantle(self, src: Player, dst: Player, action: str):
-        eq_slots = [k for k, v in dst.equipment.items() if v is not None]
-        if eq_slots and (not dst.hand or random.random() < 0.45):
-            slot = random.choice(eq_slots)
-            taken = dst.equipment[slot]
-            dst.equipment[slot] = None
-            self._on_lose_equipment(dst, taken)
-        elif dst.hand:
-            taken = self.pop_random_hand_card(dst)
-        else:
+    def _resolve_steal_or_dismantle(self, src: Player, dst: Player, action: str, equip_slot: str | None = None):
+        slot = equip_slot if (equip_slot and dst.equipment.get(equip_slot)) else next((k for k, v in dst.equipment.items() if v is not None), None)
+        if not slot:
             return
+        taken = dst.equipment[slot]
+        dst.equipment[slot] = None
+        self._on_lose_equipment(dst, taken)
 
         if action == "steal":
             src.hand.append(taken)
-            self.log(f"{src.name} stole a card from {dst.name}.", f"{src.name} 【顺手牵羊】获得了 {dst.name} 1张牌。", "action")
+            self.last_played = {
+                "seq": round(time.time() * 1000),
+                "player": src.name,
+                "player_color": src.shirt_color,
+                "card": taken,
+                "target": dst.name,
+                "en": f"{src.name} stole {taken['name_en']} from {dst.name}!",
+                "zh": f"{src.name} 偷走了 {dst.name} 的【{taken['name_zh']}】！",
+            }
+            self.log(f"{src.name} stole {taken['name_en']} from {dst.name}.", f"{src.name} 【顺手牵羊】获得了 {dst.name} 的【{taken['name_zh']}】。", "action")
         else:
             self.discard_pile.append(taken)
+            self.last_played = {
+                "seq": round(time.time() * 1000),
+                "player": src.name,
+                "player_color": src.shirt_color,
+                "card": taken,
+                "target": dst.name,
+                "en": f"{src.name} dismantled {taken['name_en']} from {dst.name}!",
+                "zh": f"{src.name} 拆除了 {dst.name} 的【{taken['name_zh']}】！",
+            }
             self.log(f"{src.name} dismantled {taken['name_en']} from {dst.name}.", f"{src.name} 【过河拆桥】弃置了 {dst.name} 的【{taken['name_zh']}】。", "action")
 
     # ================= UNIVERSAL ABILITY ENGINE (ALL 27 GENERALS) =================
 
-    def use_skill(self, pid: str, roster_id: str, card_uids: list[str] | None = None, target_id: str | None = None) -> str | None:
+    def use_skill(self, pid: str, roster_id: str, card_uids: list[str] | None = None, target_id: str | None = None, equip_slot: str | None = None) -> str | None:
         if self.phase != "battle" or self.turn_phase != "play":
             return "Abilities can only be activated during your Play phase."
         p = self.current_player()
@@ -1181,12 +1320,12 @@ class Room:
         star = next((s for s in p.squad if s["id"] == roster_id), None)
         if not star:
             return "General not in your active squad."
-        if star["skill_type"] != "active":
-            return f"{star['name_en']}'s ability is Passive (triggers automatically)."
+        if star["skill_type"] not in ("active", "passive_use"):
+            return f"{star['name_en']}'s ability is Always On (triggers automatically)."
 
         effect = star["skill_id"]
-        # Repeatable conversion / HP skills: wusheng, longdan, kurou
-        if effect not in ("wusheng", "longdan", "kurou") and roster_id in p.skills_used:
+        # Unlimited passive conversions / repeatable skills: NO 1/turn cap!
+        if star["skill_type"] != "passive_use" and roster_id in p.skills_used:
             return f"{star['skill_name_en']} was already used this turn."
 
         card_uids = card_uids or []
@@ -1240,16 +1379,9 @@ class Room:
                 return "Select an opponent target."
             return self._execute_strike(p, target, chosen[0], "Dragon Courage", "【龙胆】")
 
-        # 5. Zhang Liao — Sudden Strike (突袭): Steal 1 from target
+        # 5. Zhang Liao — Sudden Strike (突袭): triggers during Draw Phase instead of drawing 2!
         if effect == "tuxi":
-            if not target or not target.alive or target.id == p.id or not target.hand:
-                return "Select an opponent with cards in hand."
-            p.skills_used.add(roster_id)
-            stolen = self.pop_random_hand_card(target)
-            if stolen:
-                p.hand.append(stolen)
-            self.log(f"{p.name}'s Zhang Liao [Sudden Strike] stole 1 card from {target.name}!", f"{p.name} 的张辽发动【突袭】，偷取了 {target.name} 1张牌！", "skill")
-            return None
+            return "Zhang Liao's Sudden Strike is chosen at the start of your Draw Phase instead of drawing 2 cards."
 
         # 6. Xu Chu — Bare Chest (裸衣): Discard 1 -> next Strike/Duel +1 dmg
         if effect == "luoyi":
@@ -1284,32 +1416,34 @@ class Room:
                 )
             return None
 
-        # 8. Sun Quan — Balance of Power (制衡): Discard 1-2 -> draw that many + 1
+        # 8. Sun Quan — Balance of Power (制衡): Discard 1-4 -> draw that many + 1
         if effect == "zhiheng":
             if not card_uids:
-                return "Select 1 or 2 cards to exchange for Balance of Power."
-            chosen = [c for c in p.hand if c["uid"] in card_uids[:2]]
+                return "Select 1 to 4 cards to exchange for Balance of Power."
+            chosen = [c for c in p.hand if c["uid"] in card_uids[:4]]
             if not chosen:
                 return "Invalid card selection."
             p.skills_used.add(roster_id)
             n = len(chosen)
             discard_cards_list(chosen)
             self.draw_cards(p, n + 1)
-            self.log(f"{p.name}'s Sun Quan [Balance of Power]: discarded {n}, drew {n + 1}!", f"{p.name} 的孙权发动【制衡】：弃{n}摸{n + 1}！", "skill")
+            en_m = f"{p.name}'s Sun Quan [Balance of Power]: exchanged {n} cards for {n + 1}!"
+            zh_m = f"{p.name} 的孙权发动【制衡】：弃{n}摸{n + 1}！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("skill", en_m, zh_m)
             return None
 
-        # 9. Gan Ning — Surprise Raid (奇袭): Black card as Dismantle
+        # 9. Gan Ning — Surprise Raid (奇袭): Black card as Dismantle on equipped gear (UNLIMITED!)
         if effect == "qixi":
             chosen = get_selected(1)
             if not chosen or chosen[0]["is_red"]:
                 return "Select 1 Black card (♠ or ♣) + Target for Surprise Raid."
             if not target or not target.alive or target.id == p.id:
                 return "Select an opponent target."
-            if not target.hand and not any(target.equipment.values()):
-                return "Target has no cards to dismantle."
-            p.skills_used.add(roster_id)
+            if not any(target.equipment.values()):
+                return "Target has no equipped Weapons, Armor, or Horses to dismantle."
             discard_cards_list(chosen)
-            self._resolve_steal_or_dismantle(p, target, "dismantle")
+            self._resolve_steal_or_dismantle(p, target, "dismantle", equip_slot)
             self.log(f"{p.name}'s Gan Ning used [Surprise Raid] on {target.name}!", f"{p.name} 的甘宁对 {target.name} 发动【奇袭】！", "skill")
             return None
 
@@ -1335,7 +1469,7 @@ class Room:
             self._apply_damage(target, p, 1)
             return None
 
-        # 12. Da Qiao — National Beauty (国色): Diamond card as Indulgence
+        # 12. Da Qiao — National Beauty (国色): Diamond card as Indulgence (UNLIMITED!)
         if effect == "guose":
             chosen = get_selected(1)
             if not chosen or chosen[0]["suit"] != "♦":
@@ -1346,11 +1480,13 @@ class Room:
                 return "Lu Xun is immune to Indulgence!"
             if any(j["id"] == "indulgence" for j in target.judgments):
                 return "Target already has Indulgence."
-            p.skills_used.add(roster_id)
             self.remove_card_from_hand(p, chosen[0]["uid"])
             ind_card = {**chosen[0], **CARD_DEFS["indulgence"]}
             target.judgments.append(ind_card)
-            self.log(f"{p.name}'s Da Qiao [National Beauty] placed Indulgence on {target.name}!", f"{p.name} 的大乔发动【国色】，对 {target.name} 使用【乐不思蜀】！", "skill")
+            en_m = f"{p.name}'s Da Qiao [National Beauty] placed Indulgence on {target.name}!"
+            zh_m = f"{p.name} 的大乔发动【国色】，对 {target.name} 使用【乐不思蜀】！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("card", en_m, zh_m, card=ind_card)
             return None
 
         # 13. Sun Shangxiang — Marriage (结姻): Discard 2 -> +1 HP
@@ -1395,16 +1531,18 @@ class Room:
             self._start_duel(p, target, duel_card)
             return None
 
-        # 16. Yuan Shao — Arrow Barrage (乱击): Discard 2 same-color cards -> Archery Attack
+        # 16. Yuan Shao — Arrow Barrage (乱击): Discard 2 same-color cards -> Archery Attack (UNLIMITED!)
         if effect == "luanji":
             chosen = get_selected(2)
             if not chosen or chosen[0]["is_red"] != chosen[1]["is_red"]:
                 return "Select 2 cards of the SAME color (both Red or both Black) for Arrow Barrage."
-            p.skills_used.add(roster_id)
             discard_cards_list(chosen)
             arch_card = {**chosen[0], **CARD_DEFS["archery"]}
             others = self._others_in_turn_order(p)
-            self.log(f"{p.name}'s Yuan Shao unleashes [Arrow Barrage] (Archery Attack)!", f"{p.name} 的袁绍发动【乱击】（视为【万箭齐发】）！", "skill")
+            en_m = f"{p.name}'s Yuan Shao unleashes [Arrow Barrage] (Archery Attack)!"
+            zh_m = f"{p.name} 的袁绍发动【乱击】（视为【万箭齐发】）！"
+            self.log(en_m, zh_m, "skill")
+            self.emit_event("card", en_m, zh_m, card=arch_card)
             if others:
                 self._start_aoe_next(p.id, arch_card, others)
             return None
@@ -1417,18 +1555,18 @@ class Room:
         pending["expires_at"] = time.time() + RESPONSE_TIMEOUT_SECONDS
         self.pending = pending
         self.turn_phase = "waiting_response"
-        self._bot_next_action_at = time.time() + 1.0
+        self._bot_next_action_at = time.time() + 1.4
 
     def _can_play_as_dodge(self, responder: Player, card: dict) -> bool:
         if card["id"] == "dodge":
             return True
-        if responder.has_skill("longdan") and card["id"] in ("strike", "fire_strike"):
+        if responder.has_skill("longdan") and card["id"] == "strike":
             return True
         if responder.has_skill("luoshen") and not card["is_red"]:
             return True
         return False
 
-    def respond(self, pid: str, card_uid: str | None = None) -> str | None:
+    def respond(self, pid: str, card_uid: str | None = None, use_bagua: bool = False, discard_uids: list[str] | None = None) -> str | None:
         if not self.pending or self.pending["responder_id"] != pid:
             return "No response expected from you."
         pend = self.pending
@@ -1439,22 +1577,81 @@ class Room:
 
         ptype = pend["type"]
 
+        # Interactive Eight Trigrams (八卦阵) choice!
+        if use_bagua and ptype in ("dodge", "archery"):
+            if not pend.get("can_bagua") or pend.get("bagua_tried"):
+                return "Eight Trigrams already tried or not equipped."
+            pend["bagua_tried"] = True
+            pend["can_bagua"] = False
+            if self._try_bagua_dodge(responder, source):
+                if ptype == "dodge":
+                    self.pending = None
+                    self.turn_phase = "play"
+                    if not self.pending and self._maybe_trigger_blade_followup(source, responder):
+                        return None
+                    self._bot_next_action_at = time.time() + 1.4
+                else:
+                    self._start_aoe_next(pend["source_id"], pend["card"], pend["queue"])
+                return None
+            else:
+                # Failed flip -> keep prompt open so player can still play Dodge from hand or Take Damage!
+                self._set_pending(pend)
+                return None
+
+        # Interactive Xiahou Dun Unyielding (刚烈) choice: discard 2 cards OR take 1 dmg!
+        if ptype == "ganglie_choice":
+            if discard_uids and len(discard_uids) == 2:
+                chosen = [c for c in responder.hand if c["uid"] in discard_uids[:2]]
+                if len(chosen) != 2:
+                    return "Select exactly 2 cards to discard."
+                for c in chosen:
+                    self.remove_card_from_hand(responder, c["uid"])
+                    self.discard_pile.append(c)
+                en_m = f"{responder.name} discarded 2 cards to avoid Xiahou Dun's Unyielding!"
+                zh_m = f"{responder.name} 弃置2张手牌，免受夏侯惇【刚烈】伤害！"
+                self.log(en_m, zh_m, "info")
+                self.emit_event("skill", en_m, zh_m)
+                self.pending = None
+                self.turn_phase = "play"
+                self._bot_next_action_at = time.time() + 1.4
+                return None
+            # Otherwise decline -> take 1 recoil damage!
+            self._resolve_decline()
+            return None
+
         if card_uid:
             card = next((c for c in responder.hand if c["uid"] == card_uid), None)
             if not card:
                 return "Card not in hand."
             cid = card["id"]
 
+            if ptype == "blade_followup":
+                valid_strike = cid == "strike" or (responder.has_skill("wusheng") and card["is_red"]) or (responder.has_skill("longdan") and cid == "dodge")
+                if not valid_strike:
+                    return "Select a Strike (杀) for Green Dragon Blade follow-up."
+                tgt = self.get_player(pend.get("target_id"))
+                self.pending = None
+                self.turn_phase = "play"
+                if tgt and tgt.alive:
+                    return self._execute_strike(responder, tgt, card, is_followup=True)
+                return None
+
             if ptype == "dodge":
                 if not self._can_play_as_dodge(responder, card):
                     return "Must play Dodge (or Strike with Zhao Yun / Black card with Zhen Ji)."
                 self.remove_card_from_hand(responder, card_uid)
                 self.discard_pile.append(card)
-                self.log(f"{responder.name} played Dodge ({card['suit']}{card['rank']})!", f"{responder.name} 打出了【闪】({card['suit']}{card['rank']})！", "info")
+                en_m = f"{responder.name} dodged with {card['name_en']}!"
+                zh_m = f"{responder.name} 打出了【闪】！"
+                self.log(en_m, zh_m, "info")
+                self.emit_event("card", en_m, zh_m, card=card)
                 self.pending = None
                 self.turn_phase = "play"
                 self._trigger_leiji(responder, source)
-                self._bot_next_action_at = time.time() + 0.9
+                # Green Dragon Blade (青龙偃月刀) follow-up if attacker still alive!
+                if not self.pending and self._maybe_trigger_blade_followup(source, responder):
+                    return None
+                self._bot_next_action_at = time.time() + 2.4
                 return None
 
             if ptype == "trick_nullify":
@@ -1469,12 +1666,27 @@ class Room:
                 return None
 
             if ptype == "duel":
-                valid_strike = cid in ("strike", "fire_strike") or (responder.has_skill("wusheng") and card["is_red"]) or (responder.has_skill("longdan") and cid == "dodge")
+                # Nullification (无懈可击) cancels Duel!
+                if cid == "nullification":
+                    self.remove_card_from_hand(responder, card_uid)
+                    self.discard_pile.append(card)
+                    en_m = f"{responder.name} played Nullification — Duel cancelled!"
+                    zh_m = f"{responder.name} 打出了【无懈可击】，【决斗】失效！"
+                    self.log(en_m, zh_m, "skill")
+                    self.emit_event("skill", en_m, zh_m, card=card)
+                    self.pending = None
+                    self.turn_phase = "play"
+                    self._bot_next_action_at = time.time() + 1.4
+                    return None
+                valid_strike = cid == "strike" or (responder.has_skill("wusheng") and card["is_red"]) or (responder.has_skill("longdan") and cid == "dodge")
                 if not valid_strike:
-                    return "Must play a Strike (杀) in a Duel."
+                    return "Must play Strike (杀) or Nullification (无懈可击) in a Duel."
                 self.remove_card_from_hand(responder, card_uid)
                 self.discard_pile.append(card)
-                self.log(f"{responder.name} answered the Duel with Strike!", f"{responder.name} 打出【杀】响应【决斗】！", "action")
+                en_m = f"{responder.name} answered the Duel with Strike!"
+                zh_m = f"{responder.name} 打出【杀】响应【决斗】！"
+                self.log(en_m, zh_m, "action")
+                self.emit_event("card", en_m, zh_m, card=card)
                 next_resp = pend["other_id"]
                 pend["other_id"] = responder.id
                 pend["responder_id"] = next_resp
@@ -1504,12 +1716,21 @@ class Room:
                 return None
 
             if ptype == "dying":
-                valid = cid in ("peach", "wine") or (responder.has_skill("qingnang") and card["is_red"])
+                valid = cid == "peach" or (responder.has_skill("qingnang") and card["is_red"])
                 if not valid:
-                    return "Must play Peach/Wine (or any Red card with Hua Tuo)!"
+                    return "Must play Peach (or any Red card with Hua Tuo)!"
                 self.remove_card_from_hand(responder, card_uid)
                 self.discard_pile.append(card)
                 responder.hp += 1
+                self.last_played = {
+                    "seq": round(time.time() * 1000),
+                    "player": responder.name,
+                    "player_color": responder.shirt_color,
+                    "card": card,
+                    "target": responder.name,
+                    "en": f"{responder.name} saved themselves with Peach!",
+                    "zh": f"{responder.name} 使用【桃】自救成功！",
+                }
                 self.log(f"{responder.name} saved themselves! (HP → {responder.hp})", f"{responder.name} 自救成功！（体力 → {responder.hp}）", "heal")
                 if responder.hp > 0:
                     after_aoe = pend.get("resume_aoe")
@@ -1534,11 +1755,24 @@ class Room:
         responder = self.get_player(pend["responder_id"])
         source = self.get_player(pend.get("source_id"))
 
+        if ptype == "ganglie_choice":
+            self.pending = None
+            self.turn_phase = "play"
+            if responder:
+                self._apply_damage(responder, source, 1, is_recoil=True)
+            return
+
+        if ptype == "blade_followup":
+            self.pending = None
+            self.turn_phase = "play"
+            self._bot_next_action_at = time.time() + 2.2
+            return
+
         if ptype == "trick_nullify":
             self.pending = None
             self.turn_phase = "play"
             if source and responder:
-                self._resolve_steal_or_dismantle(source, responder, pend["trick_action"])
+                self._resolve_steal_or_dismantle(source, responder, pend["trick_action"], pend.get("equip_slot"))
             self._bot_next_action_at = time.time() + 0.9
             return
 
@@ -1574,8 +1808,11 @@ class Room:
                 responder.alive = False
                 self.discard_pile.extend(responder.hand)
                 responder.hand.clear()
-                self.log(f"{responder.name} has been eliminated!", f"{responder.name} 阵亡出局！", "damage")
-                if source and source.alive:
+                en_k = f"{source.name} eliminated {responder.name}!" if (source and source.id != responder.id) else f"{responder.name} has been eliminated!"
+                zh_k = f"{source.name} 击杀了 {responder.name}！" if (source and source.id != responder.id) else f"{responder.name} 阵亡出局！"
+                self.log(en_k, zh_k, "damage")
+                self.emit_event("kill", en_k, zh_k)
+                if source and source.alive and source.id != responder.id:
                     source.budget += 6
                     self.draw_cards(source, 2)
                     self.log(f"{source.name} earns +6 bounty & draws 2 cards.", f"{source.name} 击杀对手，获得 +6 并摸2张牌。", "highlight")
@@ -1601,16 +1838,11 @@ class Room:
         resume_aoe: dict | None = None,
         is_recoil: bool = False,
     ) -> bool:
-        if target.equipment["armor"] and target.equipment["armor"]["id"] == "silver_lion" and amount > 1:
-            amount = 1
-            self.log(f"{target.name}'s Silver Lion capped damage to 1!", f"{target.name} 的【白银狮子】将伤害减免至1点！", "skill")
-
         target.hp -= amount
-        self.log(
-            f"{target.name} takes {amount} damage! (HP: {target.hp}/{target.max_hp})",
-            f"{target.name} 受到 {amount} 点伤害！（体力：{target.hp}/{target.max_hp}）",
-            "damage",
-        )
+        en_dmg = f"{target.name} lost {amount} HP! ({max(0, target.hp)} left)"
+        zh_dmg = f"{target.name} 失去了 {amount} 点体力（剩余 {max(0, target.hp)}）！"
+        self.log(en_dmg, zh_dmg, "damage")
+        self.emit_event("damage", en_dmg, zh_dmg)
 
         if source and source.id != target.id and source.alive:
             source.budget += amount * 2
@@ -1620,28 +1852,55 @@ class Room:
             if target.has_skill("jianxiong"):
                 self.draw_cards(target, 1)
                 target.budget += 2
-                self.log(f"{target.name}'s Cao Cao [Villainous Hero]: +1 card & +2.", f"{target.name} 的曹操发动【奸雄】：摸1牌并 +2。", "skill")
+                en_m = f"{target.name}'s Cao Cao [Villainous Hero]: +1 card & +2!"
+                zh_m = f"{target.name} 的曹操发动【奸雄】：摸1牌并 +2！"
+                self.log(en_m, zh_m, "skill")
+                self.emit_event("skill", en_m, zh_m)
             if target.has_skill("yiji"):
                 self.draw_cards(target, 2)
-                self.log(f"{target.name}'s Guo Jia [Bequeathed Strategy]: drew 2 cards!", f"{target.name} 的郭嘉发动【遗计】：摸2张牌！", "skill")
+                en_m = f"{target.name}'s Guo Jia [Bequeathed Strategy]: drew 2 cards!"
+                zh_m = f"{target.name} 的郭嘉发动【遗计】：摸2张牌！"
+                self.log(en_m, zh_m, "skill")
+                self.emit_event("skill", en_m, zh_m)
             if target.has_skill("fankui") and source and source.id != target.id and source.hand:
                 stolen = self.pop_random_hand_card(source)
                 if stolen:
                     target.hand.append(stolen)
-                    self.log(f"{target.name}'s Sima Yi [Retaliation] stole 1 card from {source.name}!", f"{target.name} 的司马懿发动【反馈】，获得 {source.name} 1张牌！", "skill")
+                    en_m = f"{target.name}'s Sima Yi [Retaliation] stole 1 card from {source.name}!"
+                    zh_m = f"{target.name} 的司马懿发动【反馈】，偷取了 {source.name} 1张牌！"
+                    self.log(en_m, zh_m, "skill")
+                    self.emit_event("skill", en_m, zh_m)
             if not is_recoil and target.has_skill("ganglie") and source and source.id != target.id and source.alive:
                 flipped = self.flip_judgment()
                 if flipped["suit"] != "♥":
-                    self.log(
-                        f"{target.name}'s Xiahou Dun [Unyielding] flipped {flipped['suit']}{flipped['rank']} — 1 recoil dmg to {source.name}!",
-                        f"{target.name} 的夏侯惇发动【刚烈】判定 {flipped['suit']}{flipped['rank']}，对 {source.name} 造成1点反伤！",
-                        "skill",
-                    )
-                    self._apply_damage(source, target, 1, is_recoil=True)
+                    if len(source.hand) >= 2:
+                        en_m = f"Xiahou Dun [Unyielding]! Flipped {flipped['suit']}{flipped['rank']} — {source.name} must discard 2 cards or take 1 damage!"
+                        zh_m = f"{target.name} 的夏侯惇发动【刚烈】！判定 {flipped['suit']}{flipped['rank']}，{source.name} 须弃2张牌或受1点伤害！"
+                        self.log(en_m, zh_m, "skill")
+                        self.emit_event("judgment", en_m, zh_m, card=flipped)
+                        self._set_pending({
+                            "type": "ganglie_choice",
+                            "responder_id": source.id,
+                            "source_id": target.id,
+                            "card": flipped,
+                            "damage": 1,
+                        })
+                        return True
+                    else:
+                        en_m = f"Xiahou Dun [Unyielding]! Flipped {flipped['suit']}{flipped['rank']} — {source.name} takes 1 recoil damage!"
+                        zh_m = f"{target.name} 的夏侯惇发动【刚烈】！判定 {flipped['suit']}{flipped['rank']}，{source.name} 受到1点反伤！"
+                        self.log(en_m, zh_m, "skill")
+                        self.emit_event("judgment", en_m, zh_m, card=flipped)
+                        self._apply_damage(source, target, 1, is_recoil=True)
+                else:
+                    en_m = f"Xiahou Dun [Unyielding] flipped {flipped['suit']}{flipped['rank']} Heart — avoided."
+                    zh_m = f"{target.name} 的夏侯惇【刚烈】判定红桃，未触发反伤。"
+                    self.log(en_m, zh_m, "info")
+                    self.emit_event("judgment", en_m, zh_m, card=flipped)
 
         if target.hp <= 0:
             has_save = any(
-                c["id"] in ("peach", "wine") or (target.has_skill("qingnang") and c["is_red"])
+                c["id"] == "peach" or (target.has_skill("qingnang") and c["is_red"])
                 for c in target.hand
             )
             if has_save:
@@ -1693,7 +1952,7 @@ class Room:
                         elif now >= self._bot_next_action_at:
                             if run_bot_step(self):
                                 changed = True
-                            self._bot_next_action_at = now + 1.3
+                            self._bot_next_action_at = now + 1.5
 
                     elif self.phase == "battle":
                         if self.pending and now >= self.pending["expires_at"]:
@@ -1702,7 +1961,7 @@ class Room:
                         elif now >= self._bot_next_action_at:
                             if run_bot_step(self):
                                 changed = True
-                            self._bot_next_action_at = now + 1.0
+                            self._bot_next_action_at = now + 1.4
 
                 if changed:
                     await self.on_state_change(self)
@@ -1730,8 +1989,10 @@ class Room:
                 "type": self.pending["type"],
                 "responder_id": self.pending["responder_id"],
                 "source_id": self.pending.get("source_id"),
+                "target_id": self.pending.get("target_id"),
                 "card": self.pending.get("card"),
                 "damage": self.pending.get("damage", 1),
+                "can_bagua": bool(self.pending.get("can_bagua")),
                 "seconds_left": max(0, round(self.pending["expires_at"] - now, 1)),
             }
 
@@ -1759,6 +2020,7 @@ class Room:
             "turn_phase": self.turn_phase,
             "pending": pending_view,
             "last_played": self.last_played,
+            "events": self.events,
             "distances": distances,
             "logs": self.logs[-30:],
             "winner_id": self.winner_id,

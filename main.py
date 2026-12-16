@@ -405,11 +405,19 @@ async def ws_endpoint(ws: WebSocket):
                 elif action == "transfer_ready":
                     err = room.set_transfer_ready(player_id)
 
+                elif action == "choose_draw":
+                    err = room.choose_draw(
+                        player_id,
+                        str(data.get("mode", "normal")),
+                        data.get("target_ids") or [],
+                    )
+
                 elif action == "play_card":
                     err = room.play_card(
                         player_id,
                         str(data.get("card_uid", "")),
                         data.get("target_id"),
+                        data.get("equip_slot"),
                     )
 
                 elif action == "use_skill":
@@ -418,6 +426,7 @@ async def ws_endpoint(ws: WebSocket):
                         str(data.get("roster_id", "")),
                         data.get("card_uids") or [],
                         data.get("target_id"),
+                        data.get("equip_slot"),
                     )
 
                 elif action == "sub_player":
@@ -428,7 +437,12 @@ async def ws_endpoint(ws: WebSocket):
                     )
 
                 elif action == "respond":
-                    err = room.respond(player_id, data.get("card_uid"))
+                    err = room.respond(
+                        player_id,
+                        data.get("card_uid"),
+                        bool(data.get("use_bagua", False)),
+                        data.get("discard_uids") or None,
+                    )
 
                 elif action == "discard_cards":
                     err = room.discard_cards(player_id, data.get("card_uids") or [])

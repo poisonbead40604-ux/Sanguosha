@@ -1,26 +1,16 @@
-"""Sanguosha card definitions and deck builder for Pitch Kill (足球杀)."""
+"""Standard Base Sanguosha (标准版三国杀) card definitions and deck builder."""
 import random
 
 CARD_DEFS = {
-    # Basic cards
+    # === BASIC CARDS (基本牌) ===
     "strike": {
         "id": "strike",
         "category": "basic",
         "name_en": "Strike",
         "name_zh": "杀",
-        "desc_en": "Deal 1 damage to a target within Attack Range (1/turn).",
-        "desc_zh": "对攻击范围内的一名对手造成1点伤害（每回合限1次）。",
+        "desc_en": "Attack 1 opponent within your Attack Range for 1 damage. Limit 1 per turn (unless Zhang Fei or Zhuge Crossbow).",
+        "desc_zh": "对攻击范围内1名对手造成1点伤害（每回合限1次，张飞或诸葛连弩除外）。",
         "icon": "⚔️",
-        "needs_target": True,
-    },
-    "fire_strike": {
-        "id": "fire_strike",
-        "category": "basic",
-        "name_en": "Fire Strike",
-        "name_zh": "火杀",
-        "desc_en": "Deal 1 fire damage to a target within Attack Range.",
-        "desc_zh": "对攻击范围内的一名对手造成1点火焰伤害。",
-        "icon": "🔥",
         "needs_target": True,
     },
     "dodge": {
@@ -28,8 +18,8 @@ CARD_DEFS = {
         "category": "basic",
         "name_en": "Dodge",
         "name_zh": "闪",
-        "desc_en": "Played in response to negate a Strike or Archery Attack.",
-        "desc_zh": "响应【杀】或【万箭齐发】，抵消其效果。",
+        "desc_en": "Played when attacked to completely block a Strike (杀) or Archery Attack (万箭齐发).",
+        "desc_zh": "受到【杀】或【万箭齐发】时打出，抵消该攻击。",
         "icon": "💨",
         "needs_target": False,
     },
@@ -38,30 +28,20 @@ CARD_DEFS = {
         "category": "basic",
         "name_en": "Peach",
         "name_zh": "桃",
-        "desc_en": "Restore +1 HP (or save yourself when dying).",
-        "desc_zh": "回复1点体力（濒死时可自救）。",
+        "desc_en": "Heal +1 HP on your turn, OR play it when dropping to 0 HP to save yourself from elimination.",
+        "desc_zh": "出牌阶段回复1点体力；濒死（0血）时可打出保命。",
         "icon": "🍑",
         "needs_target": False,
     },
-    "wine": {
-        "id": "wine",
-        "category": "basic",
-        "name_en": "Wine",
-        "name_zh": "酒",
-        "desc_en": "Your next Strike this turn deals +1 damage (or save at 0 HP).",
-        "desc_zh": "本回合下一张【杀】伤害+1（濒死时可自救）。",
-        "icon": "🍶",
-        "needs_target": False,
-    },
 
-    # Trick / Scroll cards
+    # === SCROLL / TRICK CARDS (锦囊牌) ===
     "duel": {
         "id": "duel",
         "category": "trick",
         "name_en": "Duel",
         "name_zh": "决斗",
-        "desc_en": "Target and you alternate playing Strike; first unable takes 1 dmg.",
-        "desc_zh": "目标与你轮流出【杀】，先不出者受1点伤害。",
+        "desc_en": "Target and you take turns playing Strike (杀). First player who cannot play Strike takes 1 damage. Can be cancelled by Nullification (无懈可击).",
+        "desc_zh": "目标与你轮流出【杀】，先不出者受1点伤害（可用【无懈可击】抵消）。",
         "icon": "🤺",
         "needs_target": True,
     },
@@ -70,8 +50,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Ex Nihilo",
         "name_zh": "无中生有",
-        "desc_en": "Draw 2 cards immediately.",
-        "desc_zh": "立即摸2张牌。",
+        "desc_en": "Immediately draw 2 cards from the deck.",
+        "desc_zh": "立即从牌堆摸2张牌。",
         "icon": "✨",
         "needs_target": False,
     },
@@ -80,8 +60,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Dismantle",
         "name_zh": "过河拆桥",
-        "desc_en": "Discard 1 random card or equipment from any opponent.",
-        "desc_zh": "弃置任意一名对手的1张牌（手牌或装备）。",
+        "desc_en": "Choose and discard 1 equipped Weapon, Armor, or Horse from any opponent (ignores distance).",
+        "desc_zh": "无视距离，选择并弃置任意一名对手装备区的1张武器、防具或坐骑。",
         "icon": "🌉",
         "needs_target": True,
     },
@@ -90,8 +70,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Steal",
         "name_zh": "顺手牵羊",
-        "desc_en": "Take 1 card from an opponent within distance 1.",
-        "desc_zh": "获得距离1以内对手的1张牌。",
+        "desc_en": "Choose and take 1 equipped Weapon, Armor, or Horse from an opponent within Distance 1.",
+        "desc_zh": "选择并拿走距离1以内对手装备区的1张武器、防具或坐骑。",
         "icon": "🐑",
         "needs_target": True,
     },
@@ -100,8 +80,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Barbarian Invasion",
         "name_zh": "南蛮入侵",
-        "desc_en": "All other players must play a Strike or take 1 damage.",
-        "desc_zh": "所有其他角色须打出一张【杀】，否则受1点伤害。",
+        "desc_en": "Every other player must play a Strike (杀) or Nullification (无懈可击), otherwise they take 1 damage.",
+        "desc_zh": "所有其他玩家须打出【杀】或【无懈可击】，否则受到1点伤害。",
         "icon": "🐘",
         "needs_target": False,
     },
@@ -110,8 +90,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Archery Attack",
         "name_zh": "万箭齐发",
-        "desc_en": "All other players must play a Dodge or take 1 damage.",
-        "desc_zh": "所有其他角色须打出一张【闪】，否则受1点伤害。",
+        "desc_en": "Every other player must play a Dodge (闪) or Nullification (无懈可击), otherwise they take 1 damage.",
+        "desc_zh": "所有其他玩家须打出【闪】或【无懈可击】，否则受到1点伤害。",
         "icon": "🏹",
         "needs_target": False,
     },
@@ -120,8 +100,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Peach Garden",
         "name_zh": "桃园结义",
-        "desc_en": "All injured players restore +1 HP.",
-        "desc_zh": "所有已受伤的角色各回复1点体力。",
+        "desc_en": "Every injured player on the board heals +1 HP.",
+        "desc_zh": "全场所有已受伤的玩家各回复1点体力。",
         "icon": "🌸",
         "needs_target": False,
     },
@@ -130,8 +110,8 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Nullification",
         "name_zh": "无懈可击",
-        "desc_en": "Played in response to cancel a Trick card targeting you.",
-        "desc_zh": "抵消一张对你生效的锦囊牌。",
+        "desc_en": "Played in response to cancel any Trick card targeting you (Duel, Steal, Dismantle, Barbarian, Archery).",
+        "desc_zh": "抵消一张对你生效的锦囊牌（决斗、顺手牵羊、过河拆桥、南蛮入侵、万箭齐发）。",
         "icon": "🛡️",
         "needs_target": False,
     },
@@ -140,13 +120,13 @@ CARD_DEFS = {
         "category": "trick",
         "name_en": "Indulgence",
         "name_zh": "乐不思蜀",
-        "desc_en": "Target skips Play Phase next turn unless Judgment is ♥ Heart.",
-        "desc_zh": "目标下回合判定若不为红桃，跳过出牌阶段。",
+        "desc_en": "Placed on an opponent. At the start of their next turn they flip a card: if NOT Heart (♥), their Play Phase is skipped!",
+        "desc_zh": "置于目标判定区。下回合判定若不为红桃（♥），则跳过其出牌阶段！",
         "icon": "🎭",
         "needs_target": True,
     },
 
-    # Equipment cards
+    # === STANDARD EQUIPMENT CARDS (装备牌) ===
     "crossbow": {
         "id": "crossbow",
         "category": "equip",
@@ -154,8 +134,8 @@ CARD_DEFS = {
         "range": 1,
         "name_en": "Zhuge Crossbow",
         "name_zh": "诸葛连弩",
-        "desc_en": "Weapon (Range 1): Unlimited Strikes per turn!",
-        "desc_zh": "武器（距离1）：出牌阶段可使用任意张【杀】！",
+        "desc_en": "Weapon (Range 1): You may play unlimited Strikes (杀) during your turn.",
+        "desc_zh": "武器（距离1）：出牌阶段可使用任意张【杀】。",
         "icon": "🏹",
         "needs_target": False,
     },
@@ -166,8 +146,8 @@ CARD_DEFS = {
         "range": 3,
         "name_en": "Green Dragon Blade",
         "name_zh": "青龙偃月刀",
-        "desc_en": "Weapon (Range 3): Extended reach.",
-        "desc_zh": "武器（距离3）：超远攻击距离。",
+        "desc_en": "Weapon (Range 3): If your Strike is Dodged (or blocked by Eight Trigrams), you may immediately play another Strike on the same target.",
+        "desc_zh": "武器（距离3）：你的【杀】被【闪】或【八卦阵】抵消时，可立即对同一目标再出一张【杀】。",
         "icon": "🗡️",
         "needs_target": False,
     },
@@ -178,8 +158,8 @@ CARD_DEFS = {
         "range": 4,
         "name_en": "Sky Piercer",
         "name_zh": "方天画戟",
-        "desc_en": "Weapon (Range 4): Longest attack range in the game.",
-        "desc_zh": "武器（距离4）：全场最远攻击距离。",
+        "desc_en": "Weapon (Range 4): Longest reach on the board. If Strike is your last hand card, it deals +1 bonus damage.",
+        "desc_zh": "武器（距离4）：最远攻击范围；打出最后一张手牌【杀】时伤害+1。",
         "icon": "🔱",
         "needs_target": False,
     },
@@ -189,20 +169,9 @@ CARD_DEFS = {
         "slot": "armor",
         "name_en": "Eight Trigrams",
         "name_zh": "八卦阵",
-        "desc_en": "Armor: When needing Dodge, flip judgment — Red = auto Dodge!",
-        "desc_zh": "防具：需要出【闪】时进行判定，红色视为打出【闪】。",
+        "desc_en": "Armor: When attacked by Strike or Archery Attack, you may choose to flip a judgment card — Red (♥/♦) automatically Dodges!",
+        "desc_zh": "防具：需要出【闪】时可选择进行判定，红色（♥/♦）视为打出【闪】。",
         "icon": "☯️",
-        "needs_target": False,
-    },
-    "silver_lion": {
-        "id": "silver_lion",
-        "category": "equip",
-        "slot": "armor",
-        "name_en": "Silver Lion",
-        "name_zh": "白银狮子",
-        "desc_en": "Armor: Max 1 damage taken per hit; heal +1 HP if removed.",
-        "desc_zh": "防具：每次最多受1点伤害；失去此装备时回复1点体力。",
-        "icon": "🦁",
         "needs_target": False,
     },
     "plus_horse": {
@@ -211,8 +180,8 @@ CARD_DEFS = {
         "slot": "plus_horse",
         "name_en": "+1 Horse (Jueying)",
         "name_zh": "+1马 绝影",
-        "desc_en": "Defensive Horse: Opponents' distance to you +1.",
-        "desc_zh": "防御坐骑：其他角色计算与你的距离+1。",
+        "desc_en": "Defensive Horse: Opponents' distance to reach you is increased by +1.",
+        "desc_zh": "防御坐骑：其他玩家计算与你的距离+1（更难打到你）。",
         "icon": "🐴",
         "needs_target": False,
     },
@@ -222,8 +191,8 @@ CARD_DEFS = {
         "slot": "minus_horse",
         "name_en": "-1 Horse (Red Hare)",
         "name_zh": "-1马 赤兔",
-        "desc_en": "Offensive Horse: Your distance to opponents -1.",
-        "desc_zh": "进攻坐骑：你计算与其他角色的距离-1。",
+        "desc_en": "Offensive Horse: Your distance to reach all opponents is reduced by -1.",
+        "desc_zh": "进攻坐骑：你计算与其他玩家的距离-1（更容易打到别人）。",
         "icon": "🐎",
         "needs_target": False,
     },
@@ -235,15 +204,13 @@ RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
 
 
 def build_deck() -> list[dict]:
-    """Build a balanced 108-card Sanguosha deck."""
+    """Build a pure Standard Base Sanguosha deck (no expansion cards)."""
     composition = [
-        ("strike", 24),
-        ("fire_strike", 6),
-        ("dodge", 18),
+        ("strike", 30),
+        ("dodge", 16),
         ("peach", 10),
-        ("wine", 6),
         ("duel", 4),
-        ("draw_two", 6),
+        ("draw_two", 5),
         ("dismantle", 6),
         ("steal", 5),
         ("barbarian", 3),
@@ -255,9 +222,8 @@ def build_deck() -> list[dict]:
         ("blade", 2),
         ("halberd", 1),
         ("bagua", 2),
-        ("silver_lion", 1),
-        ("plus_horse", 2),
-        ("minus_horse", 2),
+        ("plus_horse", 3),
+        ("minus_horse", 3),
     ]
     deck = []
     uid = 1
@@ -265,13 +231,10 @@ def build_deck() -> list[dict]:
         base = CARD_DEFS[card_id]
         for i in range(count):
             suit = SUITS[(uid + i) % 4]
-            # Make Peach & Dodge lean red, Strike lean black like real Sanguosha
             if card_id in ("peach", "dodge") and i % 3 != 0:
                 suit = "♥" if i % 2 == 0 else "♦"
             elif card_id == "strike" and i % 3 != 0:
                 suit = "♠" if i % 2 == 0 else "♣"
-            elif card_id == "fire_strike":
-                suit = "♥" if i % 2 == 0 else "♦"
             rank = RANKS[(uid * 3 + i) % len(RANKS)]
             deck.append({
                 "uid": f"c{uid}",
