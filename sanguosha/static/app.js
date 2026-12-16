@@ -51,7 +51,84 @@ const state = {
   lastNotifiedTurnKey: "",
   lastNotifiedBidKey: "",
   lastNotifiedPendingKey: "",
+  narratorHistory: [],
+  keybinds: null,
+  capturingKeybind: null,
+  activeModalType: "",
+  prevHpByPlayer: {},
 };
+
+const DEFAULT_KEYBINDS = {
+  char1: "1",
+  char2: "2",
+  char3: "3",
+  char4: "4",
+  char5: "5",
+  ability: "r",
+  endTurn: "e",
+  drawCards: " ",
+  narratorHistory: "/",
+  cardHistory: "h",
+  toggleBench: "b",
+};
+
+function loadKeybinds() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("pk_keybinds") || "{}");
+    return { ...DEFAULT_KEYBINDS, ...(saved && typeof saved === "object" ? saved : {}) };
+  } catch (_) {
+    return { ...DEFAULT_KEYBINDS };
+  }
+}
+function saveKeybinds() {
+  localStorage.setItem("pk_keybinds", JSON.stringify(state.keybinds));
+}
+function normalizeKey(k) {
+  if (!k) return "";
+  return k.length === 1 ? k.toLowerCase() : k.toLowerCase();
+}
+function formatKeyLabel(k) {
+  if (!k) return "—";
+  if (k === " ") return "SPACE";
+  return k.length === 1 ? k.toUpperCase() : k;
+}
+state.keybinds = loadKeybinds();
+
+function spawnHpFloat(playerId, delta) {
+  if (!delta) return;
+  const isMe = playerId === state.playerId;
+  const anchor = isMe
+    ? document.querySelector(".my-hp-pill") || document.querySelector(".board-my-area")
+    : document.querySelector(`[data-opp-id="${playerId}"]`);
+  if (!anchor) return;
+  const rect = anchor.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + Math.min(34, rect.height * 0.35);
+
+  const el = document.createElement("div");
+  const isDmg = delta < 0;
+  const absVal = Math.abs(delta);
+  el.className = `hp-float-popup ${isDmg ? "dmg" : "heal"}${isDmg && absVal >= 2 ? " big" : ""}`;
+  el.style.left = `${cx}px`;
+  el.style.top = `${cy}px`;
+  const hearts = isDmg ? "💔".repeat(Math.min(4, absVal)) : "💚";
+  el.innerHTML = `<span>${hearts}</span><span>${isDmg ? `-${absVal}` : `+${absVal}`}</span>`;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1400);
+
+  if (isDmg) {
+    anchor.classList.remove("hp-hit-flash");
+    void anchor.offsetWidth;
+    anchor.classList.add("hp-hit-flash");
+  }
+}
+
+function pushNarratorHistory(kind, en, zh) {
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8);
+  state.narratorHistory.push({ kind: kind || "info", en: en || zh || "", zh: zh || en || "", ts });
+  if (state.narratorHistory.length > 100) state.narratorHistory = state.narratorHistory.slice(-100);
+}
 
 const $app = document.getElementById("app");
 const $toast = document.getElementById("toast");
@@ -115,6 +192,8 @@ function openModal(title, html) {
 }
 
 function closeModal() {
+  state.capturingKeybind = null;
+  state.activeModalType = "";
   $modalBackdrop.classList.add("hidden");
 }
 
@@ -138,6 +217,99 @@ document.getElementById("btn-leaderboard").onclick = () => {
 document.getElementById("btn-sfx").onclick = () => {
   openAudioModal();
 };
+
+const btnKeybindsTop = document.getElementById("btn-keybinds");
+if (btnKeybindsTop) {
+  btnKeybindsTop.onclick = () => openKeybindsModal();
+}
+
+function openNarratorHistoryModal() {
+  if (!$modalBackdrop.classList.contains("hidden") && state.activeModalType === "narrator") {
+    closeModal();
+    return;
+  }
+  state.activeModalType = "narrator";
+  const list = [...state.narratorHistory].reverse();
+  const html = list.length
+    ? `
+      <div class="history-list">
+        ${list
+          .map(
+            (h) => `
+          <div class="history-row" style="justify-content:space-between; align-items:flex-start;">
+            <div style="font-size:13px; font-weight:600; color:#f8fafc; line-height:1.35;">${escapeHtml(state.lang === "zh" ? h.zh : h.en)}</div>
+            <span style="font-size:10.5px; color:var(--muted); white-space:nowrap; margin-left:10px;">${h.ts}</span>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `
+    : `<p style="color:var(--muted); font-size:13px;">${state.lang === "zh" ? "还没有旁白记录。" : "No narrator lines yet."}</p>`;
+  openModal(
+    state.lang === "zh"
+      ? `旁白历史 (${list.length}) · 按 ${formatKeyLabel(state.keybinds.narratorHistory)} 开关`
+      : `Narrator History (${list.length}) · Press ${formatKeyLabel(state.keybinds.narratorHistory)}`,
+    html
+  );
+}
+
+function openKeybindsModal() {
+  state.activeModalType = "keybinds";
+  const rows = [
+    ["char1", "Character 1", "选择武将 1"],
+    ["char2", "Character 2", "选择武将 2"],
+    ["char3", "Character 3", "选择武将 3"],
+    ["char4", "Character 4", "选择武将 4"],
+    ["char5", "Character 5", "选择武将 5"],
+    ["ability", "Use Ability", "发动技能"],
+    ["drawCards", "Draw Cards", "摸牌"],
+    ["endTurn", "End Turn", "结束回合"],
+    ["narratorHistory", "Narrator History", "旁白历史"],
+    ["cardHistory", "Card History", "出牌记录"],
+    ["toggleBench", "Toggle Bench", "开关替补席"],
+  ];
+  const html = `
+    <p style="font-size:12.5px; color:var(--muted); margin:0 0 12px;">
+      ${state.lang === "zh" ? "点击任意快捷键按钮，然后按键盘上任意键即可修改（按 Esc 取消）：" : "Click any keybind button, then press any key on your keyboard to rebind (Esc to cancel):"}
+    </p>
+    <div style="display:flex; flex-direction:column; gap:7px; max-height:56dvh; overflow-y:auto; padding-right:2px;">
+      ${rows
+        .map(([id, en, zh]) => {
+          const isCap = state.capturingKeybind === id;
+          return `
+            <div class="friend-row" style="padding:7px 10px; border-radius:5px; background:rgba(255,255,255,0.04); border:1px solid ${isCap ? "#eab308" : "var(--border)"};">
+              <span style="font-size:13px; font-weight:700;">${state.lang === "zh" ? zh : en}</span>
+              <button type="button" class="btn btn-sm ${isCap ? "btn-primary" : "btn-outline"}" data-rebind="${id}" style="min-width:86px;">
+                ${isCap ? (state.lang === "zh" ? "请按键..." : "Press key...") : formatKeyLabel(state.keybinds[id])}
+              </button>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+    <button type="button" class="btn btn-outline btn-block" id="btn-reset-keybinds" style="margin-top:12px;">
+      ${state.lang === "zh" ? "恢复默认快捷键" : "Reset to Defaults"}
+    </button>
+  `;
+  openModal(state.lang === "zh" ? "快捷键设置" : "Keybinds", html);
+  document.querySelectorAll("[data-rebind]").forEach((btn) => {
+    btn.onclick = () => {
+      state.capturingKeybind = btn.dataset.rebind;
+      openKeybindsModal();
+    };
+  });
+  const resetBtn = document.getElementById("btn-reset-keybinds");
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      state.keybinds = { ...DEFAULT_KEYBINDS };
+      state.capturingKeybind = null;
+      saveKeybinds();
+      openKeybindsModal();
+      render();
+    };
+  }
+}
 
 function openAudioModal() {
   if (!window.SFX) return;
@@ -624,19 +796,48 @@ function connectWS(onOpenAction = null) {
       if (wasBidInput) state.bidDraft = activeEl.value;
 
       const prevPhase = state.game ? state.game.phase : null;
+      const prevHpSnap = { ...state.prevHpByPlayer };
       state.game = msg.state;
+      const hpDeltas = [];
+      if (state.game.phase === "battle" && Array.isArray(state.game.players)) {
+        for (const pl of state.game.players) {
+          if (prevPhase === "battle" && prevHpSnap[pl.id] !== undefined) {
+            const diff = pl.hp - prevHpSnap[pl.id];
+            if (diff !== 0) hpDeltas.push({ id: pl.id, diff });
+          }
+          state.prevHpByPlayer[pl.id] = pl.hp;
+        }
+      } else {
+        state.prevHpByPlayer = {};
+      }
       if (state.game.phase === "gameover" && prevPhase !== "gameover" && state.authToken) {
         refreshMeAndFriends();
       }
 
-      // Process ALL new big game events (keep sounds for all, slightly trim voice on routine dodges/minor cards)
+      // Process new game events: log EVERY event to Narrator History, play SFX,
+      // and speak ONLY the single most important / latest event (with interrupt=true so speech never backs up!)
       if (window.SFX && Array.isArray(state.game.events)) {
         const newEvts = state.game.events.filter((ev) => ev.seq > state.lastEventSeq);
         if (newEvts.length) {
           state.lastEventSeq = newEvts[newEvts.length - 1].seq;
+          const PRIO = {
+            kill: 10,
+            lightning: 9,
+            indulgence: 8,
+            blade: 7,
+            bagua: 7,
+            damage: 6,
+            skill: 5,
+            sold: 5,
+            card: 4,
+            judgment: 3,
+            discard: 2,
+          };
+          let bestEv = null;
+          let bestScore = -1;
           for (const ev of newEvts) {
             const text = state.lang === "zh" ? ev.zh : ev.en;
-            let shouldSpeak = true;
+            pushNarratorHistory(ev.kind, ev.en, ev.zh);
             if (ev.kind === "kill") { window.SFX.kill(); showToast(text, false); }
             else if (ev.kind === "lightning") { window.SFX.lightning(); showToast(text, false); }
             else if (ev.kind === "indulgence") { window.SFX.indulgence(); showToast(text, false); }
@@ -648,7 +849,15 @@ function connectWS(onOpenAction = null) {
             else if (ev.kind === "skill") { window.SFX.ability(); showToast(text, true); }
             else if (ev.kind === "discard") { window.SFX.cardSlap(); }
             else if (ev.kind === "card") { window.SFX.cardSlap(); }
-            if (shouldSpeak && text) window.SFX.speak(text, state.lang, false);
+            const score = PRIO[ev.kind] || 1;
+            if (text && score >= bestScore) {
+              bestScore = score;
+              bestEv = ev;
+            }
+          }
+          if (bestEv) {
+            const speakText = state.lang === "zh" ? bestEv.zh : bestEv.en;
+            if (speakText) window.SFX.speak(speakText, state.lang, true);
           }
         }
       }
@@ -728,6 +937,11 @@ function connectWS(onOpenAction = null) {
       }
 
       render();
+      if (hpDeltas.length) {
+        requestAnimationFrame(() => {
+          for (const d of hpDeltas) spawnHpFloat(d.id, d.diff);
+        });
+      }
 
       if (wasBidInput) {
         const inp = document.getElementById("inp-bid-amount");
@@ -2140,7 +2354,7 @@ function renderBattle() {
                     : "";
                   return `
                   <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" style="border-color:${isSel ? "#f59e0b" : s.color};">
-                    <span class="my-char-hotkey">${idx + 1}</span>
+                    <span class="my-char-hotkey">${escapeHtml(formatKeyLabel(state.keybinds["char" + (idx + 1)]))}</span>
                     ${typeLbl ? `<span class="my-char-tag badge-${s.skill_type}">${typeLbl}</span>` : ""}
                     <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
                     <div class="my-char-footer">
@@ -2908,37 +3122,95 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-// Keyboard Shortcuts in Battle: 1-5 switch characters, R activates selected character's ability!
+// Customizable Keyboard Shortcuts (rebindable via Topbar -> Keys!)
 document.addEventListener("keydown", (e) => {
+  // Capturing a new keybind inside the Keybinds modal
+  if (state.capturingKeybind) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      state.capturingKeybind = null;
+      openKeybindsModal();
+      return;
+    }
+    if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+    state.keybinds[state.capturingKeybind] = normalizeKey(e.key);
+    state.capturingKeybind = null;
+    saveKeybinds();
+    openKeybindsModal();
+    render();
+    return;
+  }
+
   const tag = (document.activeElement && document.activeElement.tagName) || "";
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+  const key = normalizeKey(e.key);
+  const kb = state.keybinds || DEFAULT_KEYBINDS;
+
+  // Escape closes any open modal
+  if (e.key === "Escape" && !$modalBackdrop.classList.contains("hidden")) {
+    closeModal();
+    return;
+  }
+
+  // Narrator History toggle (default: /) works anytime in a game (and toggles closed if already open!)
+  if (key === kb.narratorHistory && state.game) {
+    e.preventDefault();
+    openNarratorHistoryModal();
+    return;
+  }
+
   if (!$modalBackdrop.classList.contains("hidden")) return;
   const g = state.game;
   if (!g || g.phase !== "battle") return;
   const me = getMe();
   if (!me || !me.alive) return;
 
-  if (e.key >= "1" && e.key <= "5") {
-    const idx = parseInt(e.key, 10) - 1;
-    if (idx >= 0 && idx < me.squad.length) {
-      state.selectedGeneralId = me.squad[idx].id;
-      if (window.SFX) window.SFX.click();
-      render();
+  for (let i = 1; i <= 5; i++) {
+    if (key === kb["char" + i]) {
+      if (i - 1 < me.squad.length) {
+        state.selectedGeneralId = me.squad[i - 1].id;
+        if (window.SFX) window.SFX.click();
+        render();
+      }
+      return;
+    }
+  }
+
+  if (key === kb.ability) {
+    const btnActive = document.getElementById("btn-universal-ability");
+    if (btnActive && !btnActive.disabled) { btnActive.click(); return; }
+    const btnPassive = document.getElementById("btn-passive-ability");
+    if (btnPassive && !btnPassive.disabled) { btnPassive.click(); return; }
+    return;
+  }
+
+  if (key === kb.drawCards) {
+    const btnDraw = document.getElementById("btn-draw-now") || document.getElementById("physical-deck-stack");
+    if (btnDraw && g.turn_player_id === me.id && g.turn_phase === "draw" && !g.pending) {
+      e.preventDefault();
+      btnDraw.click();
     }
     return;
   }
 
-  if (e.key === "r" || e.key === "R") {
-    const btnActive = document.getElementById("btn-universal-ability");
-    if (btnActive && !btnActive.disabled) {
-      btnActive.click();
-      return;
-    }
-    const btnPassive = document.getElementById("btn-passive-ability");
-    if (btnPassive && !btnPassive.disabled) {
-      btnPassive.click();
-      return;
-    }
+  if (key === kb.endTurn) {
+    const btnEnd = document.getElementById("btn-end-turn");
+    if (btnEnd && !btnEnd.disabled) btnEnd.click();
+    return;
+  }
+
+  if (key === kb.cardHistory) {
+    const btnHist = document.getElementById("btn-card-history-pill") || document.getElementById("btn-open-card-history");
+    if (btnHist) btnHist.click();
+    return;
+  }
+
+  if (key === kb.toggleBench) {
+    const btnBench = document.getElementById("btn-toggle-bench");
+    if (btnBench) btnBench.click();
+    return;
   }
 });
 

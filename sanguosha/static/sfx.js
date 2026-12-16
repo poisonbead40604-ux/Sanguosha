@@ -65,7 +65,7 @@ window.SFX = (() => {
     return list[0] || null;
   }
 
-  function speak(text, lang = "en", interrupt = false) {
+  function speak(text, lang = "en", interrupt = true) {
     if (voiceVol <= 0.001 || !text || typeof window.speechSynthesis === "undefined") return;
     try {
       if (interrupt) window.speechSynthesis.cancel();
@@ -77,7 +77,7 @@ window.SFX = (() => {
       } else {
         u.lang = lang === "zh" ? "zh-CN" : "en-US";
       }
-      u.rate = lang === "zh" ? 1.08 : 1.05;
+      u.rate = lang === "zh" ? 1.32 : 1.28;
       u.pitch = voiceGender === "male" ? 0.88 : voiceGender === "female" ? 1.12 : 1.0;
       u.volume = Math.max(0, Math.min(1, voiceVol));
       window.speechSynthesis.speak(u);

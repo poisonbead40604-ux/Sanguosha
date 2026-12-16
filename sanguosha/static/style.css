@@ -1944,17 +1944,10 @@ html, body {
   cursor: grabbing;
 }
 .drop-zone-active {
-  outline: 1px dashed rgba(255, 244, 224, 0.28);
-  outline-offset: 2px;
-  border-radius: 5px;
-  background: rgba(255, 244, 224, 0.03) !important;
   cursor: pointer;
 }
 .drop-zone-hover {
-  outline: 1.5px solid rgba(74, 222, 128, 0.55) !important;
-  outline-offset: 2px;
-  background: rgba(34, 197, 94, 0.08) !important;
-  box-shadow: 0 0 10px rgba(74, 222, 128, 0.22);
+  cursor: pointer;
 }
 .my-char-hotkey {
   position: absolute;
@@ -1978,5 +1971,58 @@ html, body {
   background: #eab308;
   color: #090b10;
   border-color: #fef08a;
+}
+
+/* ================= REAL-TIME FLOATING DAMAGE / HEAL POPUPS ================= */
+@keyframes floatHpUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.72);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -8px) scale(1.16);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(-50%, -44px) scale(1.0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -68px) scale(0.92);
+  }
+}
+@keyframes hitShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  45% { transform: translateX(6px); }
+  70% { transform: translateX(-4px); }
+}
+.hp-float-popup {
+  position: fixed;
+  z-index: 320;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 900;
+  font-size: 22px;
+  letter-spacing: -0.5px;
+  text-shadow: 0 3px 10px rgba(0, 0, 0, 0.92), 0 0 14px rgba(0, 0, 0, 0.75);
+  animation: floatHpUp 1.35s cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
+}
+.hp-float-popup.dmg {
+  color: #f87171;
+}
+.hp-float-popup.dmg.big {
+  font-size: 29px;
+  color: #ef4444;
+  text-shadow: 0 4px 14px rgba(185, 28, 28, 0.9), 0 2px 6px #000;
+}
+.hp-float-popup.heal {
+  color: #4ade80;
+}
+.hp-hit-flash {
+  animation: hitShake 0.36s ease;
 }
 

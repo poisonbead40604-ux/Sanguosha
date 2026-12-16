@@ -1109,11 +1109,11 @@ class Room:
         p.strikes_used += 1
 
         dmg = 1
-        if p.luoyi_active:
-            dmg += 1
+        if p.has_skill("wushuang"):  # Lü Bu Matchless (2× dmg, stacks!)
+            dmg *= 2
+        if p.luoyi_active:  # Xu Chu Bare Chest (2× dmg, stacks with Lü Bu → 4 dmg!)
+            dmg *= 2
             p.luoyi_active = False
-        if p.has_skill("wushuang"):  # Lü Bu Matchless (+1 dmg)
-            dmg += 1
         if was_last_card and p.equipment["weapon"] and p.equipment["weapon"]["id"] == "halberd":
             dmg += 1
             self.emit_event(
@@ -1311,11 +1311,11 @@ class Room:
 
     def _start_duel(self, p: Player, target: Player, card: dict):
         dmg = 1
-        if p.luoyi_active:
-            dmg += 1
-            p.luoyi_active = False
         if p.has_skill("wushuang"):
-            dmg += 1
+            dmg *= 2
+        if p.luoyi_active:
+            dmg *= 2
+            p.luoyi_active = False
         self.log(f"{p.name} challenges {target.name} to a Duel!", f"{p.name} 对 {target.name} 发动【决斗】！", "action")
         self._set_pending({
             "type": "duel",
