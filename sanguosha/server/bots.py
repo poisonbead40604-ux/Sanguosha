@@ -79,9 +79,8 @@ def _bot_respond(room: Room, bot: Player) -> bool:
         return True
 
     if ptype == "blade_followup":
-        strike = next((c for c in bot.hand if c["id"] == "strike"), None)
-        if strike and random.random() < 0.5:
-            room.respond(bot.id, strike["uid"])
+        if random.random() < 0.55:
+            room.respond(bot.id, "__free_blade_strike__")
         else:
             room.respond(bot.id, None)
         return True

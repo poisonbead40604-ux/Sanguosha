@@ -450,6 +450,9 @@ async def ws_endpoint(ws: WebSocket):
                 elif action == "end_turn":
                     err = room.end_play_phase(player_id)
 
+                elif action == "chat":
+                    err = room.add_chat(player_id, str(data.get("text", "")))
+
                 elif action == "rematch":
                     if player_id != room.host_id:
                         err = "Only host can start a rematch."
