@@ -1,4 +1,0 @@
-starlette
-uvicorn
-websockets
-pg8000
