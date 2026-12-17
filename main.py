@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import socket
+import time
 import urllib.request
 from pathlib import Path
 
@@ -327,18 +328,34 @@ async def ws_endpoint(ws: WebSocket):
                     continue
                 async with target_room._lock:
                     existing = target_room.get_player_by_token(token) if token else None
+                    if not existing:
+                        # Allow reconnecting by same account or same player name within 5 minutes of disconnecting!
+                        now_ts = time.time()
+                        uname_low = name.strip().lower()
+                        for cand in target_room.players:
+                            if cand.is_bot or cand.connected:
+                                continue
+                            if cand.disconnected_at and (now_ts - cand.disconnected_at) > 300:
+                                continue
+                            same_acct = user_id is not None and cand.user_id == user_id
+                            same_name = cand.name.strip().lower() == uname_low
+                            if same_acct or same_name:
+                                existing = cand
+                                break
                     if existing:
                         p = existing
                         p.connected = True
+                        p.disconnected_at = None
                     else:
                         if target_room.phase != "lobby":
-                            await send_error("Match already in progress.")
+                            await send_error("Match already in progress (to rejoin, use the same account/name within 5 min).")
                             continue
                         p = target_room.add_player(name, is_bot=False, gender=gender, shirt_color=shirt_color, user_id=user_id, wins=wins)
                         if not p:
                             await send_error("Room is full (max 4 players).")
                             continue
                         p.connected = True
+                        p.disconnected_at = None
                     room = target_room
                     player_id = p.id
                     CONNECTIONS.setdefault(code, {})[player_id] = ws
@@ -450,6 +467,9 @@ async def ws_endpoint(ws: WebSocket):
                 elif action == "end_turn":
                     err = room.end_play_phase(player_id)
 
+                elif action == "chat":
+                    err = room.add_chat(player_id, str(data.get("text", "")))
+
                 elif action == "rematch":
                     if player_id != room.host_id:
                         err = "Only host can start a rematch."
@@ -479,6 +499,7 @@ async def ws_endpoint(ws: WebSocket):
             p = room.get_player(player_id)
             if p and not p.is_bot:
                 p.connected = False
+                p.disconnected_at = time.time()
             await broadcast_room(room)
 
 
