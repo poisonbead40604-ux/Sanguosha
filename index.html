@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Sanguosha · 三国杀</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@500;700;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v=32" />
+</head>
+<body>
+  <!-- Blurry Tabletop Background -->
+  <div class="table-bg" aria-hidden="true"></div>
+
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-seal">杀</div>
+      <div>
+        <div class="brand-title" id="brand-title">SANGUOSHA</div>
+        <div class="brand-sub" id="brand-sub">Base 27 · Auction</div>
+      </div>
+    </div>
+    <div class="topbar-actions" id="topbar-actions">
+      <button class="pill-btn hidden" id="btn-friends">Friends</button>
+      <button class="pill-btn" id="btn-leaderboard">Top</button>
+      <button class="pill-btn" id="btn-sfx">SFX</button>
+      <button class="pill-btn" id="btn-keybinds">Keys</button>
+      <button class="pill-btn" id="btn-rules">Rules</button>
+      <button class="pill-btn lang-btn" id="btn-lang">中文</button>
+      <button class="pill-btn leave-btn hidden" id="btn-leave-top">Leave</button>
+    </div>
+  </header>
+
+  <!-- Live Party Invite Banner -->
+  <div id="invite-banner" class="invite-banner hidden"></div>
+
+  <!-- Toast notifications -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Right-Click Card / General Description Popover -->
+  <div id="ctx-popover" class="ctx-popover hidden"></div>
+
+  <!-- Main dynamic container -->
+  <main id="app" class="app-container"></main>
+
+  <!-- Persistent Expandable Live Chat Box (never loses typing focus on updates!) -->
+  <div id="chat-dock" class="chat-dock hidden"></div>
+
+  <!-- Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title"></h3>
+        <button class="icon-btn" id="modal-close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/sfx.js?v=32"></script>
+  <script src="/static/card_art.js?v=32"></script>
+  <script src="/static/i18n.js?v=32"></script>
+  <script src="/static/app.js?v=32"></script>
+</body>
+</html>
