@@ -29,9 +29,9 @@ const state = {
 
   ws: null,
   connected: false,
-  roomCode: sessionStorage.getItem("pk_room") || "",
-  playerId: sessionStorage.getItem("pk_pid") || "",
-  token: sessionStorage.getItem("pk_token") || "",
+  roomCode: (Date.now() - Number(localStorage.getItem("pk_room_ts") || 0) <= 300000) ? (localStorage.getItem("pk_room") || "") : "",
+  playerId: (Date.now() - Number(localStorage.getItem("pk_room_ts") || 0) <= 300000) ? (localStorage.getItem("pk_pid") || "") : "",
+  token: (Date.now() - Number(localStorage.getItem("pk_room_ts") || 0) <= 300000) ? (localStorage.getItem("pk_token") || "") : "",
   game: null,
   serverInfo: null,
 
@@ -40,6 +40,10 @@ const state = {
   selectedTargetId: null,
   selectedGeneralId: null, // for Universal Ability Button
   subBenchId: null,
+  benchOpen: false,
+  chatExpanded: false,
+  lastSeenChatSeq: 0,
+  chatMounted: false,
   bidDraft: "",
   lastLotKey: "",
   lastPlayedSeq: 0,
@@ -47,12 +51,90 @@ const state = {
   lastNotifiedTurnKey: "",
   lastNotifiedBidKey: "",
   lastNotifiedPendingKey: "",
+  narratorHistory: [],
+  keybinds: null,
+  capturingKeybind: null,
+  activeModalType: "",
+  prevHpByPlayer: {},
 };
+
+const DEFAULT_KEYBINDS = {
+  char1: "1",
+  char2: "2",
+  char3: "3",
+  char4: "4",
+  char5: "5",
+  ability: "r",
+  endTurn: "e",
+  drawCards: " ",
+  narratorHistory: "/",
+  cardHistory: "h",
+  toggleBench: "b",
+};
+
+function loadKeybinds() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("pk_keybinds") || "{}");
+    return { ...DEFAULT_KEYBINDS, ...(saved && typeof saved === "object" ? saved : {}) };
+  } catch (_) {
+    return { ...DEFAULT_KEYBINDS };
+  }
+}
+function saveKeybinds() {
+  localStorage.setItem("pk_keybinds", JSON.stringify(state.keybinds));
+}
+function normalizeKey(k) {
+  if (!k) return "";
+  return k.length === 1 ? k.toLowerCase() : k.toLowerCase();
+}
+function formatKeyLabel(k) {
+  if (!k) return "—";
+  if (k === " ") return "SPACE";
+  return k.length === 1 ? k.toUpperCase() : k;
+}
+state.keybinds = loadKeybinds();
+
+function spawnHpFloat(playerId, delta) {
+  if (!delta) return;
+  const isMe = playerId === state.playerId;
+  const anchor = isMe
+    ? document.querySelector(".my-hp-pill") || document.querySelector(".board-my-area")
+    : document.querySelector(`[data-opp-id="${playerId}"]`);
+  if (!anchor) return;
+  const rect = anchor.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + Math.min(34, rect.height * 0.35);
+
+  const el = document.createElement("div");
+  const isDmg = delta < 0;
+  const absVal = Math.abs(delta);
+  el.className = `hp-float-popup ${isDmg ? "dmg" : "heal"}${isDmg && absVal >= 2 ? " big" : ""}`;
+  el.style.left = `${cx}px`;
+  el.style.top = `${cy}px`;
+  const hearts = isDmg ? "💔".repeat(Math.min(4, absVal)) : "💚";
+  el.innerHTML = `<span>${hearts}</span><span>${isDmg ? `-${absVal}` : `+${absVal}`}</span>`;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1400);
+
+  if (isDmg) {
+    anchor.classList.remove("hp-hit-flash");
+    void anchor.offsetWidth;
+    anchor.classList.add("hp-hit-flash");
+  }
+}
+
+function pushNarratorHistory(kind, en, zh) {
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8);
+  state.narratorHistory.push({ kind: kind || "info", en: en || zh || "", zh: zh || en || "", ts });
+  if (state.narratorHistory.length > 100) state.narratorHistory = state.narratorHistory.slice(-100);
+}
 
 const $app = document.getElementById("app");
 const $toast = document.getElementById("toast");
 const $inviteBanner = document.getElementById("invite-banner");
 const $ctxPopover = document.getElementById("ctx-popover");
+const $chatDock = document.getElementById("chat-dock");
 const $modalBackdrop = document.getElementById("modal-backdrop");
 const $modalTitle = document.getElementById("modal-title");
 const $modalBody = document.getElementById("modal-body");
@@ -110,6 +192,8 @@ function openModal(title, html) {
 }
 
 function closeModal() {
+  state.capturingKeybind = null;
+  state.activeModalType = "";
   $modalBackdrop.classList.add("hidden");
 }
 
@@ -133,6 +217,99 @@ document.getElementById("btn-leaderboard").onclick = () => {
 document.getElementById("btn-sfx").onclick = () => {
   openAudioModal();
 };
+
+const btnKeybindsTop = document.getElementById("btn-keybinds");
+if (btnKeybindsTop) {
+  btnKeybindsTop.onclick = () => openKeybindsModal();
+}
+
+function openNarratorHistoryModal() {
+  if (!$modalBackdrop.classList.contains("hidden") && state.activeModalType === "narrator") {
+    closeModal();
+    return;
+  }
+  state.activeModalType = "narrator";
+  const list = [...state.narratorHistory].reverse();
+  const html = list.length
+    ? `
+      <div class="history-list">
+        ${list
+          .map(
+            (h) => `
+          <div class="history-row" style="justify-content:space-between; align-items:flex-start;">
+            <div style="font-size:13px; font-weight:600; color:#f8fafc; line-height:1.35;">${escapeHtml(state.lang === "zh" ? h.zh : h.en)}</div>
+            <span style="font-size:10.5px; color:var(--muted); white-space:nowrap; margin-left:10px;">${h.ts}</span>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `
+    : `<p style="color:var(--muted); font-size:13px;">${state.lang === "zh" ? "还没有旁白记录。" : "No narrator lines yet."}</p>`;
+  openModal(
+    state.lang === "zh"
+      ? `旁白历史 (${list.length}) · 按 ${formatKeyLabel(state.keybinds.narratorHistory)} 开关`
+      : `Narrator History (${list.length}) · Press ${formatKeyLabel(state.keybinds.narratorHistory)}`,
+    html
+  );
+}
+
+function openKeybindsModal() {
+  state.activeModalType = "keybinds";
+  const rows = [
+    ["char1", "Character 1", "选择武将 1"],
+    ["char2", "Character 2", "选择武将 2"],
+    ["char3", "Character 3", "选择武将 3"],
+    ["char4", "Character 4", "选择武将 4"],
+    ["char5", "Character 5", "选择武将 5"],
+    ["ability", "Use Ability", "发动技能"],
+    ["drawCards", "Draw Cards", "摸牌"],
+    ["endTurn", "End Turn", "结束回合"],
+    ["narratorHistory", "Narrator History", "旁白历史"],
+    ["cardHistory", "Card History", "出牌记录"],
+    ["toggleBench", "Toggle Bench", "开关替补席"],
+  ];
+  const html = `
+    <p style="font-size:12.5px; color:var(--muted); margin:0 0 12px;">
+      ${state.lang === "zh" ? "点击任意快捷键按钮，然后按键盘上任意键即可修改（按 Esc 取消）：" : "Click any keybind button, then press any key on your keyboard to rebind (Esc to cancel):"}
+    </p>
+    <div style="display:flex; flex-direction:column; gap:7px; max-height:56dvh; overflow-y:auto; padding-right:2px;">
+      ${rows
+        .map(([id, en, zh]) => {
+          const isCap = state.capturingKeybind === id;
+          return `
+            <div class="friend-row" style="padding:7px 10px; border-radius:5px; background:rgba(255,255,255,0.04); border:1px solid ${isCap ? "#eab308" : "var(--border)"};">
+              <span style="font-size:13px; font-weight:700;">${state.lang === "zh" ? zh : en}</span>
+              <button type="button" class="btn btn-sm ${isCap ? "btn-primary" : "btn-outline"}" data-rebind="${id}" style="min-width:86px;">
+                ${isCap ? (state.lang === "zh" ? "请按键..." : "Press key...") : formatKeyLabel(state.keybinds[id])}
+              </button>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+    <button type="button" class="btn btn-outline btn-block" id="btn-reset-keybinds" style="margin-top:12px;">
+      ${state.lang === "zh" ? "恢复默认快捷键" : "Reset to Defaults"}
+    </button>
+  `;
+  openModal(state.lang === "zh" ? "快捷键设置" : "Keybinds", html);
+  document.querySelectorAll("[data-rebind]").forEach((btn) => {
+    btn.onclick = () => {
+      state.capturingKeybind = btn.dataset.rebind;
+      openKeybindsModal();
+    };
+  });
+  const resetBtn = document.getElementById("btn-reset-keybinds");
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      state.keybinds = { ...DEFAULT_KEYBINDS };
+      state.capturingKeybind = null;
+      saveKeybinds();
+      openKeybindsModal();
+      render();
+    };
+  }
+}
 
 function openAudioModal() {
   if (!window.SFX) return;
@@ -338,9 +515,10 @@ function renderInviteBanner() {
     state.pendingInvite = null;
     renderInviteBanner();
     if (state.ws) { state.ws.close(); state.ws = null; }
-    sessionStorage.removeItem("pk_room");
-    sessionStorage.removeItem("pk_pid");
-    sessionStorage.removeItem("pk_token");
+    localStorage.removeItem("pk_room");
+    localStorage.removeItem("pk_pid");
+    localStorage.removeItem("pk_token");
+    localStorage.removeItem("pk_room_ts");
     connectWS({
       action: "join_room",
       code,
@@ -540,27 +718,47 @@ fetch("/api/server-info")
   .catch(() => {});
 
 function connectWS(onOpenAction = null) {
-  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
-    if (state.ws.readyState === WebSocket.OPEN && onOpenAction) sendAction(onOpenAction);
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    if (onOpenAction) sendAction(onOpenAction);
+    return;
+  }
+  if (state.ws && state.ws.readyState === WebSocket.CONNECTING) {
+    if (onOpenAction) {
+      state._queuedActions = state._queuedActions || [];
+      state._queuedActions.push(onOpenAction);
+    }
     return;
   }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
   state.ws = ws;
+  if (onOpenAction) {
+    state._queuedActions = state._queuedActions || [];
+    state._queuedActions.push(onOpenAction);
+  }
 
   ws.onopen = () => {
     state.connected = true;
-    if (onOpenAction) {
-      sendAction(onOpenAction);
-    } else if (state.roomCode && state.token) {
-      sendAction({
-        action: "join_room",
-        code: state.roomCode,
-        name: state.name || "Player",
-        gender: state.gender,
-        shirt_color: state.shirtColor,
-        token: state.token,
-      });
+    const queued = state._queuedActions || [];
+    state._queuedActions = [];
+    const needsRejoin =
+      state.roomCode &&
+      state.token &&
+      !queued.some((q) => q.action === "create_room" || q.action === "join_room");
+    if (needsRejoin) {
+      ws.send(
+        JSON.stringify({
+          action: "join_room",
+          code: state.roomCode,
+          name: state.name || "Player",
+          gender: state.gender,
+          shirt_color: state.shirtColor,
+          token: state.token,
+        })
+      );
+    }
+    for (const q of queued) {
+      ws.send(JSON.stringify(q));
     }
   };
 
@@ -570,9 +768,10 @@ function connectWS(onOpenAction = null) {
       const m = msg.message || "";
       // If server restarted or room closed, cleanly exit stale room so buttons never get stuck!
       if (m.includes("Room not found") || m.includes("Not connected to a room")) {
-        sessionStorage.removeItem("pk_room");
-        sessionStorage.removeItem("pk_pid");
-        sessionStorage.removeItem("pk_token");
+        localStorage.removeItem("pk_room");
+        localStorage.removeItem("pk_pid");
+        localStorage.removeItem("pk_token");
+        localStorage.removeItem("pk_room_ts");
         state.roomCode = "";
         state.playerId = "";
         state.token = "";
@@ -588,30 +787,61 @@ function connectWS(onOpenAction = null) {
       state.roomCode = msg.room_code;
       state.playerId = msg.player_id;
       state.token = msg.token;
-      sessionStorage.setItem("pk_room", state.roomCode);
-      sessionStorage.setItem("pk_pid", state.playerId);
-      sessionStorage.setItem("pk_token", state.token);
+      localStorage.setItem("pk_room", state.roomCode);
+      localStorage.setItem("pk_pid", state.playerId);
+      localStorage.setItem("pk_token", state.token);
+      localStorage.setItem("pk_room_ts", String(Date.now()));
       return;
     }
     if (msg.type === "state") {
+      if (state.roomCode) localStorage.setItem("pk_room_ts", String(Date.now()));
       const activeEl = document.activeElement;
       const wasBidInput = activeEl && activeEl.id === "inp-bid-amount";
       if (wasBidInput) state.bidDraft = activeEl.value;
 
       const prevPhase = state.game ? state.game.phase : null;
+      const prevHpSnap = { ...state.prevHpByPlayer };
       state.game = msg.state;
+      const hpDeltas = [];
+      if (state.game.phase === "battle" && Array.isArray(state.game.players)) {
+        for (const pl of state.game.players) {
+          if (prevPhase === "battle" && prevHpSnap[pl.id] !== undefined) {
+            const diff = pl.hp - prevHpSnap[pl.id];
+            if (diff !== 0) hpDeltas.push({ id: pl.id, diff });
+          }
+          state.prevHpByPlayer[pl.id] = pl.hp;
+        }
+      } else {
+        state.prevHpByPlayer = {};
+      }
       if (state.game.phase === "gameover" && prevPhase !== "gameover" && state.authToken) {
         refreshMeAndFriends();
       }
 
-      // Process ALL new big game events (keep sounds for all, slightly trim voice on routine dodges/minor cards)
+      // Process new game events: log EVERY event to Narrator History, play SFX,
+      // and speak ONLY the single most important / latest event (with interrupt=true so speech never backs up!)
       if (window.SFX && Array.isArray(state.game.events)) {
         const newEvts = state.game.events.filter((ev) => ev.seq > state.lastEventSeq);
         if (newEvts.length) {
           state.lastEventSeq = newEvts[newEvts.length - 1].seq;
+          const PRIO = {
+            kill: 10,
+            lightning: 9,
+            indulgence: 8,
+            blade: 7,
+            bagua: 7,
+            damage: 6,
+            skill: 5,
+            sold: 5,
+            card: 4,
+            judgment: 3,
+            discard: 2,
+          };
+          let bestEv = null;
+          let bestScore = -1;
           for (const ev of newEvts) {
             const text = state.lang === "zh" ? ev.zh : ev.en;
-            let shouldSpeak = true;
+            pushNarratorHistory(ev.kind, ev.en, ev.zh);
             if (ev.kind === "kill") { window.SFX.kill(); showToast(text, false); }
             else if (ev.kind === "lightning") { window.SFX.lightning(); showToast(text, false); }
             else if (ev.kind === "indulgence") { window.SFX.indulgence(); showToast(text, false); }
@@ -621,12 +851,17 @@ function connectWS(onOpenAction = null) {
             else if (ev.kind === "damage") { window.SFX.damage(); }
             else if (ev.kind === "judgment") { window.SFX.ability(); showToast(text, false); }
             else if (ev.kind === "skill") { window.SFX.ability(); showToast(text, true); }
-            else if (ev.kind === "card") {
-              window.SFX.cardSlap();
-              // Skip voice chatter on routine Dodges so narration stays clean & punchy
-              if (ev.card && ev.card.id === "dodge") shouldSpeak = false;
+            else if (ev.kind === "discard") { window.SFX.cardSlap(); }
+            else if (ev.kind === "card") { window.SFX.cardSlap(); }
+            const score = PRIO[ev.kind] || 1;
+            if (text && score >= bestScore) {
+              bestScore = score;
+              bestEv = ev;
             }
-            if (shouldSpeak && text) window.SFX.speak(text, state.lang, false);
+          }
+          if (bestEv) {
+            const speakText = state.lang === "zh" ? bestEv.zh : bestEv.en;
+            if (speakText) window.SFX.speak(speakText, state.lang, true);
           }
         }
       }
@@ -648,7 +883,7 @@ function connectWS(onOpenAction = null) {
           }
         }
         if (g.phase === "battle" && g.pending && g.pending.responder_id === state.playerId) {
-          const pKey = `${g.pending.type}_${g.pending.source_id}_${g.pending.can_bagua ? 1 : 0}_${g.pending.seconds_left > 20 ? "new" : "old"}`;
+          const pKey = `pid_${g.pending.pending_id || 0}_${g.pending.can_bagua ? 1 : 0}`;
           if (pKey !== state.lastNotifiedPendingKey) {
             state.lastNotifiedPendingKey = pKey;
             if (g.pending.type === "blade_followup") {
@@ -706,6 +941,11 @@ function connectWS(onOpenAction = null) {
       }
 
       render();
+      if (hpDeltas.length) {
+        requestAnimationFrame(() => {
+          for (const d of hpDeltas) spawnHpFloat(d.id, d.diff);
+        });
+      }
 
       if (wasBidInput) {
         const inp = document.getElementById("inp-bid-amount");
@@ -762,9 +1002,10 @@ function copyText(text) {
 }
 
 function leaveRoom() {
-  sessionStorage.removeItem("pk_room");
-  sessionStorage.removeItem("pk_pid");
-  sessionStorage.removeItem("pk_token");
+  localStorage.removeItem("pk_room");
+  localStorage.removeItem("pk_pid");
+  localStorage.removeItem("pk_token");
+  localStorage.removeItem("pk_room_ts");
   state.roomCode = "";
   state.playerId = "";
   state.token = "";
@@ -806,8 +1047,96 @@ setInterval(() => {
   }
 }, 500);
 
+function updateChatDock() {
+  if (!$chatDock) return;
+  const g = state.game;
+  if (!g) {
+    $chatDock.classList.add("hidden");
+    return;
+  }
+  $chatDock.classList.remove("hidden");
+
+  if (!state.chatMounted) {
+    state.chatMounted = true;
+    $chatDock.innerHTML = `
+      <div class="chat-dock-head" id="chat-dock-head">
+        <span id="chat-dock-title"></span>
+        <span id="chat-dock-chevron">▲</span>
+      </div>
+      <div class="chat-dock-messages" id="chat-dock-messages"></div>
+      <div class="chat-dock-input-row">
+        <input id="chat-dock-input" class="chat-dock-input" maxlength="200" placeholder="" autocomplete="off" />
+        <button type="button" class="btn btn-sm btn-primary" id="chat-dock-send" style="padding:4px 9px; font-size:11px;">Send</button>
+      </div>
+    `;
+    const head = document.getElementById("chat-dock-head");
+    const inp = document.getElementById("chat-dock-input");
+    const btnSend = document.getElementById("chat-dock-send");
+
+    const setExpanded = (val) => {
+      state.chatExpanded = val;
+      $chatDock.classList.toggle("expanded", state.chatExpanded);
+      document.getElementById("chat-dock-chevron").textContent = state.chatExpanded ? "▼" : "▲";
+      if (state.chatExpanded && state.game && Array.isArray(state.game.chat) && state.game.chat.length) {
+        state.lastSeenChatSeq = state.game.chat[state.game.chat.length - 1].seq;
+        const box = document.getElementById("chat-dock-messages");
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+      updateChatDock();
+    };
+
+    head.onclick = () => setExpanded(!state.chatExpanded);
+    inp.onfocus = () => { if (!state.chatExpanded) setExpanded(true); };
+    inp.oninput = () => { if (!state.chatExpanded) setExpanded(true); };
+
+    const doSend = () => {
+      const txt = inp.value.trim();
+      if (!txt) return;
+      inp.value = "";
+      sendAction({ action: "chat", text: txt });
+    };
+    btnSend.onclick = doSend;
+    inp.onkeydown = (e) => { if (e.key === "Enter") doSend(); };
+  }
+
+  const msgs = Array.isArray(g.chat) ? g.chat : [];
+  if (state.chatExpanded && msgs.length) {
+    state.lastSeenChatSeq = msgs[msgs.length - 1].seq;
+  }
+  const unread = msgs.filter((m) => m.seq > state.lastSeenChatSeq).length;
+  const titleEl = document.getElementById("chat-dock-title");
+  const inpEl = document.getElementById("chat-dock-input");
+  const sendEl = document.getElementById("chat-dock-send");
+  if (titleEl) {
+    titleEl.innerHTML = `${state.lang === "zh" ? "聊天" : "Chat"}${unread > 0 ? `<span class="chat-unread-dot">${unread}</span>` : ""}`;
+  }
+  if (inpEl) inpEl.placeholder = state.lang === "zh" ? "输入聊天..." : "Type to chat...";
+  if (sendEl) sendEl.textContent = state.lang === "zh" ? "发送" : "Send";
+
+  const box = document.getElementById("chat-dock-messages");
+  if (box) {
+    const newHtml = msgs.length
+      ? msgs
+          .map(
+            (m) => `
+          <div class="chat-msg-row">
+            <span class="chat-msg-author" style="color:${m.color === "#1e293b" ? "#94a3b8" : m.color};">${escapeHtml(m.name)}:</span>
+            <span>${escapeHtml(m.text)}</span>
+          </div>
+        `
+          )
+          .join("")
+      : `<div style="color:var(--muted); font-size:11.5px;">${state.lang === "zh" ? "暂无消息" : "No messages yet."}</div>`;
+    if (box.innerHTML !== newHtml) {
+      box.innerHTML = newHtml;
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+}
+
 function render() {
   updateTopbar();
+  updateChatDock();
   if (!state.game) {
     $app.classList.remove("battle-mode");
     renderHome();
@@ -1563,8 +1892,8 @@ function renderBattle() {
   const needDiscard = Math.max(0, me.hand.length - me.hand_limit);
 
   const selGen = me.squad.find((s) => s.id === state.selectedGeneralId) || null;
-  const selGenUsed = selGen && selGen.skill_type === "active" && me.skills_used.includes(selGen.id);
-  const canUseActiveAbility = isPlay && selGen && selGen.skill_type === "active" && !selGenUsed;
+  const selGenUsed = selGen && selGen.skill_type === "active" && selGen.skill_id !== "kurou" && me.skills_used.includes(selGen.id);
+  const canUseActiveAbility = isPlay && selGen && selGen.skill_type === "active" && !selGenUsed && (selGen.skill_id !== "kurou" || me.hp > 1);
 
   // Auto-detect INFINITE Passive Ability based on selected hand card(s) + owned generals!
   const selCardObjs = state.selectedCards.map((u) => me.hand.find((c) => c.uid === u)).filter(Boolean);
@@ -1594,11 +1923,6 @@ function renderBattle() {
       } else if (gGan && !c0.is_red) {
         detectedPassive = { general: gGan, needsTarget: true, mode: "dismantle" };
       }
-    }
-    // 3. Huang Gai (Bitter Flesh, unlimited while HP > 1)
-    const gHuang = hasGen("kurou");
-    if (!detectedPassive && gHuang && me.hp > 1 && (!selCardObjs.length || selGen?.id === gHuang.id)) {
-      detectedPassive = { general: gHuang, needsTarget: false, mode: "kurou" };
     }
   }
 
@@ -1636,34 +1960,46 @@ function renderBattle() {
 
             <div class="fs-cards-row">
               ${
-                g.pending.can_bagua
+                ptype === "blade_followup"
                   ? `
-                <div class="sgs-card equip highlight-resp" id="btn-fs-bagua" style="width:112px; height:156px;">
-                  <div class="card-corner black">☯</div>
-                  <div class="card-art-box"><img src="/static/card_images/bagua.png" alt="Eight Trigrams" /></div>
-                  <div class="card-name">${t("flipBaguaBtn")}</div>
+                <div class="sgs-card basic highlight-resp" data-fs-card="__free_blade_strike__" style="width:124px; height:168px;">
+                  <div class="card-corner black">⚔️</div>
+                  <div class="card-art-box"><img src="/static/card_images/strike.png" alt="Free Strike" /></div>
+                  <div class="card-name">${state.lang === "zh" ? "免费追杀！" : "FREE Strike!"}</div>
                 </div>
               `
-                  : ""
-              }
-              ${
-                validCards.length
-                  ? validCards
-                      .map((c) => {
-                        const isSel = state.selectedCards.includes(c.uid);
-                        return `
-                      <div class="sgs-card ${c.category} ${ptype === "ganglie_choice" ? (isSel ? "selected-discard" : "") : "highlight-resp"}" data-fs-card="${c.uid}" style="width:104px; height:146px;">
-                        <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
-                        ${ptype === "ganglie_choice" && isSel ? `<div class="card-sel-badge discard">✕</div>` : ""}
-                        <div class="card-art-box"><img src="/static/card_images/${c.id}.png" alt="${escapeHtml(localized(c, "name"))}" /></div>
-                        <div class="card-name">${localized(c, "name")}</div>
-                      </div>
-                    `;
-                      })
-                      .join("")
-                  : !g.pending.can_bagua
-                  ? `<div style="color:var(--muted); font-size:14px; padding:12px 0;">—</div>`
-                  : ""
+                  : `
+                ${
+                  g.pending.can_bagua
+                    ? `
+                  <div class="sgs-card equip highlight-resp" id="btn-fs-bagua" style="width:112px; height:156px;">
+                    <div class="card-corner black">☯</div>
+                    <div class="card-art-box"><img src="/static/card_images/bagua.png" alt="Eight Trigrams" /></div>
+                    <div class="card-name">${t("flipBaguaBtn")}</div>
+                  </div>
+                `
+                    : ""
+                }
+                ${
+                  validCards.length
+                    ? validCards
+                        .map((c) => {
+                          const isSel = state.selectedCards.includes(c.uid);
+                          return `
+                        <div class="sgs-card ${c.category} ${ptype === "ganglie_choice" ? (isSel ? "selected-discard" : "") : "highlight-resp"}" data-fs-card="${c.uid}" style="width:104px; height:146px;">
+                          <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
+                          ${ptype === "ganglie_choice" && isSel ? `<div class="card-sel-badge discard">✕</div>` : ""}
+                          <div class="card-art-box"><img src="/static/card_images/${c.id}.png" alt="${escapeHtml(localized(c, "name"))}" /></div>
+                          <div class="card-name">${localized(c, "name")}</div>
+                        </div>
+                      `;
+                        })
+                        .join("")
+                    : !g.pending.can_bagua
+                    ? `<div style="color:var(--muted); font-size:14px; padding:12px 0;">—</div>`
+                    : ""
+                }
+              `
               }
             </div>
 
@@ -1695,22 +2031,43 @@ function renderBattle() {
   // Only show ALIVE opponents so the board auto-adjusts cleanly when someone is eliminated!
   const aliveOpponents = opponents.filter((o) => o.alive);
 
-  // Build Center Played Card + Physical Deck Stack on open wooden table
+  // Build Center Real-Life Played Card Stack + Full Card History on open wooden table
+  const cardHistory = Array.isArray(g.card_history) ? g.card_history : [];
   let playedCardHtml = "";
-  const lp = g.last_played;
+  const topHist = cardHistory.length ? cardHistory[cardHistory.length - 1] : null;
+  const lp = topHist || g.last_played;
   if (lp && lp.card) {
     const lc = lp.card;
     const svg = (window.CARD_ART && window.CARD_ART[lc.id]) || "";
     const calloutText = state.lang === "zh" ? (lp.zh || `${lp.player} 打出了【${lc.name_zh}】`) : (lp.en || `${lp.player} played ${lc.name_en}`);
+    const underCards = cardHistory.slice(-4, -1);
+    const angles = [-9, 6, -4];
+    const offsets = [[-10, 5], [9, 3], [-5, 2]];
     playedCardHtml = `
-      <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap; justify-content:center;">
-        <div class="played-card-physical">
-          <div class="card-corner ${lc.is_red ? "red" : "black"}">${lc.suit}${lc.rank}</div>
-          <div class="card-art-box">
-            <img src="/static/card_images/${lc.id}.png" alt="${escapeHtml(localized(lc, "name"))}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
-            <div style="display:none; align-items:center; justify-content:center; width:100%; height:100%;">${svg}</div>
+      <div class="table-pile-wrap">
+        <div style="display:flex; flex-direction:column; align-items:center;">
+          <div class="table-pile-stack" id="btn-open-card-history" title="${state.lang === "zh" ? "点击查看全部出牌记录" : "Click to view full card history"}">
+            ${underCards
+              .map(
+                (u, idx) => `
+              <div class="pile-under-card" style="transform: translate(${offsets[idx % 3][0]}px, ${offsets[idx % 3][1]}px) rotate(${angles[idx % 3]}deg); z-index:${idx + 1};">
+                <img src="/static/card_images/${u.card.id}.png" alt="" />
+              </div>
+            `
+              )
+              .join("")}
+            <div class="played-card-physical">
+              <div class="card-corner ${lc.is_red ? "red" : "black"}">${lc.suit}${lc.rank}</div>
+              <div class="card-art-box">
+                <img src="/static/card_images/${lc.id}.png" alt="${escapeHtml(localized(lc, "name"))}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+                <div style="display:none; align-items:center; justify-content:center; width:100%; height:100%;">${svg}</div>
+              </div>
+              <div class="card-name">${localized(lc, "name")}</div>
+            </div>
           </div>
-          <div class="card-name">${localized(lc, "name")}</div>
+          <button type="button" class="pile-history-btn" id="btn-card-history-pill">
+            ${state.lang === "zh" ? `牌堆记录 (${cardHistory.length})` : `Card History (${cardHistory.length})`}
+          </button>
         </div>
         <div class="played-callout" style="text-shadow:0 2px 6px rgba(0,0,0,0.9);">
           <div class="played-callout-main">${escapeHtml(calloutText)}</div>
@@ -1742,8 +2099,17 @@ function renderBattle() {
     ["plus_horse", t("plusHorse")],
     ["minus_horse", t("minusHorse")],
   ];
+  const canDropEquip = isPlay && selectedCardObj && selectedCardObj.category === "equip";
+  const canDropCenter =
+    isPlay &&
+    selectedCardObj &&
+    !selectedCardObj.needs_target &&
+    selectedCardObj.category !== "equip" &&
+    selectedCardObj.id !== "dodge" &&
+    selectedCardObj.id !== "nullification";
+
   const rightEquipHtml = `
-    <div class="my-right-equip">
+    <div class="my-right-equip ${canDropEquip ? "drop-zone-active" : ""}" id="my-right-equip">
       ${equipSlotDefs
         .map(([slot, lbl]) => {
           const eq = me.equipment[slot];
@@ -1789,8 +2155,9 @@ function renderBattle() {
                 ? Object.values(op.equipment).some(Boolean)
                 : true);
             const eqs = Object.values(op.equipment).filter(Boolean);
+            const manyChars = op.squad.length >= 4;
             return `
-            <div class="opp-zone ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}">
+            <div class="opp-zone ${manyChars ? "opp-many-chars" : ""} ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}">
               <div class="opp-zone-head">
                 <div style="display:flex; align-items:center; gap:7px; min-width:0;">
                   <div class="mini-person-wrap" style="width:30px; height:30px; border-color:${op.shirt_color};">
@@ -1814,44 +2181,46 @@ function renderBattle() {
               </div>
 
               <div class="opp-zone-cards">
-                <!-- Opponent Characters (smaller high-res cards) -->
-                <div class="opp-card-group">
+                <!-- Opponent Characters (bigger high-res cards, auto-scaled by player count) -->
+                <div class="opp-chars-row">
                   ${op.squad
                     .map(
                       (s) => `
                     <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" style="border-color:${s.color};">
                       <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
-                      <span>${localized(s, "name")}</span>
+                      <div class="opp-char-footer">
+                        <div class="opp-char-name">${localized(s, "name")}</div>
+                        <div class="opp-char-skill">${localized(s, "skill_name")}</div>
+                      </div>
                     </div>
                   `
                     )
                     .join("")}
                 </div>
 
-                <!-- Opponent Weapons / Armor / Horses -->
+                <!-- Opponent Weapons / Armor / Horses & Judgement (separate clean rack beside characters, same card style as player!) -->
                 ${
-                  eqs.length
+                  eqs.length || op.judgments.length
                     ? `
-                  <div class="opp-card-group">
+                  <div class="opp-equip-rack">
                     ${eqs
                       .map(
                         (e) => `
                       <div class="opp-eq-card" data-opp-eq="${op.id}:${e.uid}">
+                        <div class="card-corner ${e.is_red ? "red" : "black"}" style="font-size:9px; padding:1px 3px;">${e.suit}${e.rank}</div>
                         <img src="/static/card_images/${e.id}.png" alt="${escapeHtml(localized(e, "name"))}" />
-                        <span>${localized(e, "name")}</span>
+                        <div class="opp-eq-name">${localized(e, "name")}</div>
                       </div>
                     `
                       )
                       .join("")}
+                    ${
+                      op.judgments.length
+                        ? `<div class="opp-eq-card" style="border-color:#ef4444;"><img src="/static/card_images/indulgence.png" alt="Indulgence" /><div class="opp-eq-name" style="color:#fca5a5;">${state.lang === "zh" ? "乐不思蜀" : "Indulgence"}</div></div>`
+                        : ""
+                    }
                   </div>
                 `
-                    : ""
-                }
-
-                <!-- Opponent Judgement -->
-                ${
-                  op.judgments.length
-                    ? `<div class="opp-eq-card" style="border-color:#ef4444;"><img src="/static/card_images/indulgence.png" alt="Indulgence" /><span>乐</span></div>`
                     : ""
                 }
               </div>
@@ -1862,7 +2231,7 @@ function renderBattle() {
       </div>
 
       <!-- CENTER: Open Wooden Table ("Where cards go") -->
-      <div class="board-center">
+      <div class="board-center ${canDropCenter ? "drop-zone-active" : ""}" id="board-center-drop">
         <div class="center-play-row">
           <div class="deck-stack-wrap">
             <div class="deck-stack-physical ${isDraw ? "can-draw" : ""}" id="physical-deck-stack">
@@ -1889,6 +2258,7 @@ function renderBattle() {
               <span>${escapeHtml(me.name)}</span>
               <span style="color:#fca5a5;">❤️ ${me.hp} / ${me.max_hp}</span>
               <span style="color:#fde047;">${me.budget}</span>
+              ${me.luoyi_active ? `<span class="badge" style="background:#dc2626; color:#fff;">🔥 2× DMG</span>` : ""}
               <span style="color:var(--muted); font-size:12px;">${t("range")} ${me.attack_range} · ${me.hand.length}/${me.hand_limit}</span>
             </div>
 
@@ -1906,7 +2276,46 @@ function renderBattle() {
                     .join("")
                 : ""
             }
+
+            ${
+              me.bench.length
+                ? `
+              <button type="button" class="bench-pill-btn ${state.benchOpen || state.subBenchId ? "open" : ""}" id="btn-toggle-bench">
+                ${state.lang === "zh" ? `替补席 (${me.bench.length})` : `Bench (${me.bench.length})`} ${state.benchOpen || state.subBenchId ? "▼" : "▲"}
+              </button>
+            `
+                : ""
+            }
           </div>
+
+          ${
+            me.bench.length && (state.benchOpen || state.subBenchId)
+              ? `
+            <div class="bench-drawer">
+              <div style="font-size:11px; font-weight:800; color:#93c5fd; margin-right:4px;">
+                ${
+                  state.subBenchId
+                    ? (state.lang === "zh" ? "点击上场武将换人:" : "Click an active general to swap:")
+                    : (state.lang === "zh" ? "点击两名武将互换:" : "Click 2 generals to swap:")
+                }
+              </div>
+              ${me.bench
+                .map(
+                  (b) => `
+                <div class="bench-card ${state.subBenchId === b.id ? "sub-selected" : ""}" data-bench-id="${b.id}" style="border-color:${b.color};">
+                  <img src="/api/player-photo/${b.id}" alt="${escapeHtml(localized(b, "name"))}" />
+                  <div class="my-char-footer">
+                    <div class="my-char-name">${localized(b, "name")}</div>
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+              ${state.subBenchId ? `<button type="button" class="btn btn-sm btn-outline" id="btn-cancel-sub">${state.lang === "zh" ? "取消" : "Cancel"}</button>` : ""}
+            </div>
+          `
+              : ""
+          }
 
           <!-- Bottom Row: [Cards] [Characters] [Buttons] -->
           <div class="my-bottom-row">
@@ -1920,7 +2329,7 @@ function renderBattle() {
                   const svg = (window.CARD_ART && window.CARD_ART[c.id]) || "";
                   const selCls = isSel ? (isDiscard ? "selected-discard" : "selected") : "";
                   return `
-                  <div class="sgs-card ${c.category} ${selCls} ${hlResp ? "highlight-resp" : ""} ${dimCard ? "dimmed" : ""}" data-card-uid="${c.uid}">
+                  <div class="sgs-card ${c.category} ${selCls} ${hlResp ? "highlight-resp" : ""} ${dimCard ? "dimmed" : ""}" data-card-uid="${c.uid}" draggable="${isPlay ? "true" : "false"}">
                     <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
                     ${isSel ? `<div class="card-sel-badge ${isDiscard ? "discard" : ""}">${isDiscard ? "✕" : "✓"}</div>` : ""}
                     <div class="card-art-box">
@@ -1937,11 +2346,13 @@ function renderBattle() {
             <!-- Your Characters (right beside Cards!) -->
             <div class="my-chars-strip">
               ${me.squad
-                .map((s) => {
-                  const used = s.skill_type === "active" && me.skills_used.includes(s.id);
+                .map((s, idx) => {
+                  const used = s.skill_type === "active" && s.skill_id !== "kurou" && me.skills_used.includes(s.id);
                   const isSel = state.selectedGeneralId === s.id;
                   const typeLbl = used
                     ? t("used")
+                    : s.skill_id === "kurou"
+                    ? "∞"
                     : s.skill_type === "active"
                     ? "1/T"
                     : s.skill_type === "passive_use"
@@ -1949,6 +2360,7 @@ function renderBattle() {
                     : "";
                   return `
                   <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" style="border-color:${isSel ? "#f59e0b" : s.color};">
+                    <span class="my-char-hotkey">${escapeHtml(formatKeyLabel(state.keybinds["char" + (idx + 1)]))}</span>
                     ${typeLbl ? `<span class="my-char-tag badge-${s.skill_type}">${typeLbl}</span>` : ""}
                     <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
                     <div class="my-char-footer">
@@ -1964,7 +2376,9 @@ function renderBattle() {
             <!-- Minimalist Action Buttons right next to Characters -->
             <div class="my-buttons-cluster">
               ${
-                isDiscard
+                isDraw
+                  ? `<button class="btn btn-primary" id="btn-draw-now">${t("tapDeckDraw")}</button>`
+                  : isDiscard
                   ? `<button class="btn btn-danger" id="btn-confirm-discard" ${state.selectedCards.length !== needDiscard ? "disabled" : ""}>${t("confirmDiscard")} (${state.selectedCards.length}/${needDiscard})</button>`
                   : `
                     <button class="btn btn-primary" id="btn-play-card" ${!isPlay || !selectedCardObj ? "disabled" : ""}>${t("playCard")}</button>
@@ -1995,22 +2409,166 @@ function renderBattle() {
     </div>
   `;
 
-  // Physical Deck Stack manual draw!
+  // Physical Deck Stack + Draw Button manual draw!
+  const doNormalDraw = () => {
+    if (!isDraw) return;
+    if (window.SFX) window.SFX.drawCard();
+    sendAction({ action: "choose_draw", mode: "normal" });
+  };
   const deckStack = document.getElementById("physical-deck-stack");
-  if (deckStack && isDraw) {
-    deckStack.onclick = () => {
-      if (window.SFX) window.SFX.drawCard();
-      sendAction({ action: "choose_draw", mode: "normal" });
-    };
-  }
+  if (deckStack && isDraw) deckStack.onclick = doNormalDraw;
+  const btnDrawNow = document.getElementById("btn-draw-now");
+  if (btnDrawNow && isDraw) btnDrawNow.onclick = doNormalDraw;
   const btnDrawTuxi = document.getElementById("btn-draw-tuxi");
   if (btnDrawTuxi) {
     btnDrawTuxi.onclick = () => {
-      if (window.SFX) window.SFX.ability();
-      const tids = state.selectedTargetId ? [state.selectedTargetId] : [];
-      sendAction({ action: "choose_draw", mode: "tuxi", target_ids: tids });
+      const targets = opponents.filter((o) => o.alive && o.hand_count > 0);
+      if (!targets.length) return;
+      const picked = [];
+      const renderTuxiModal = () => {
+        const html = `
+          <p style="font-size:13px; color:var(--muted); margin:0 0 12px;">
+            ${
+              state.lang === "zh"
+                ? "选择最多 2 张手牌偷取（可分别选2名对手，或对同一对手点2次偷2张）："
+                : "Pick up to 2 cards to steal (1 each from 2 opponents, or click 1 opponent twice to steal 2):"
+            }
+          </p>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${targets
+              .map((op) => {
+                const cnt = picked.filter((x) => x === op.id).length;
+                const canAddMore = picked.length < 2 && cnt < op.hand_count;
+                return `
+                  <div class="friend-row" style="padding:10px; border:1px solid ${cnt > 0 ? "#eab308" : "var(--border)"}; border-radius:6px; background:rgba(255,255,255,0.04);">
+                    <div style="display:flex; align-items:center; gap:9px;">
+                      <div class="mini-person-wrap" style="width:32px; height:32px; border-color:${op.shirt_color};">
+                        ${renderMiniPersonSVG(op.gender, op.shirt_color, 26)}
+                      </div>
+                      <div>
+                        <div style="font-weight:800; font-size:14px;">${escapeHtml(op.name)}</div>
+                        <div style="font-size:12px; color:var(--muted);">🃏 ${op.hand_count} ${state.lang === "zh" ? "张手牌" : "cards"} · ${state.lang === "zh" ? `已选 ${cnt}` : `Picked ${cnt}`}</div>
+                      </div>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                      ${cnt > 0 ? `<button type="button" class="btn btn-sm btn-outline" data-tuxi-dec="${op.id}">−1</button>` : ""}
+                      <button type="button" class="btn btn-sm btn-primary" data-tuxi-inc="${op.id}" ${!canAddMore ? "disabled" : ""}>+1</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+          <button type="button" class="btn btn-primary btn-block" id="btn-tuxi-confirm" style="margin-top:14px;" ${picked.length === 0 ? "disabled" : ""}>
+            ${state.lang === "zh" ? `确认突袭偷取 (${picked.length}/2)` : `Confirm Sudden Strike (${picked.length}/2)`}
+          </button>
+        `;
+        openModal(state.lang === "zh" ? "张辽 · 突袭" : "Zhang Liao · Sudden Strike", html);
+        document.querySelectorAll("[data-tuxi-inc]").forEach((b) => {
+          b.onclick = () => {
+            if (picked.length < 2) {
+              picked.push(b.dataset.tuxiInc);
+              renderTuxiModal();
+            }
+          };
+        });
+        document.querySelectorAll("[data-tuxi-dec]").forEach((b) => {
+          b.onclick = () => {
+            const idx = picked.lastIndexOf(b.dataset.tuxiDec);
+            if (idx >= 0) {
+              picked.splice(idx, 1);
+              renderTuxiModal();
+            }
+          };
+        });
+        const confirmBtn = document.getElementById("btn-tuxi-confirm");
+        if (confirmBtn) {
+          confirmBtn.onclick = () => {
+            closeModal();
+            if (window.SFX) window.SFX.ability();
+            sendAction({ action: "choose_draw", mode: "tuxi", target_ids: picked });
+          };
+        }
+      };
+      renderTuxiModal();
     };
   }
+
+  // Open Full Card History Modal (click center pile OR History pill)
+  const openCardHistory = () => {
+    const hist = [...cardHistory].reverse();
+    const html = hist.length
+      ? `
+        <div class="history-list">
+          ${hist
+            .map(
+              (h) => `
+            <div class="history-row">
+              <div class="history-mini-card">
+                <div class="card-corner ${h.card.is_red ? "red" : "black"}" style="font-size:8px; padding:1px 2px;">${h.card.suit}${h.card.rank}</div>
+                <img src="/static/card_images/${h.card.id}.png" alt="${escapeHtml(localized(h.card, "name"))}" />
+                <span>${localized(h.card, "name")}</span>
+              </div>
+              <div style="flex:1; min-width:0;">
+                <div style="font-size:13px; font-weight:700; color:#f8fafc;">${escapeHtml(state.lang === "zh" ? h.zh : h.en)}</div>
+                <div style="font-size:11px; color:var(--muted); margin-top:2px;">${state.lang === "zh" ? `第 ${h.round || g.round_num} 轮` : `Round ${h.round || g.round_num}`} · ${h.card.suit}${h.card.rank}</div>
+              </div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      `
+      : `<p style="color:var(--muted); font-size:13px;">${state.lang === "zh" ? "还没有出牌记录。" : "No cards played yet."}</p>`;
+    openModal(state.lang === "zh" ? `全部出牌记录 (${hist.length})` : `Card History (${hist.length})`, html);
+  };
+  const btnPileHist = document.getElementById("btn-open-card-history");
+  if (btnPileHist) btnPileHist.onclick = openCardHistory;
+  const btnPillHist = document.getElementById("btn-card-history-pill");
+  if (btnPillHist) btnPillHist.onclick = openCardHistory;
+
+  // FC 27 / FIFA Bench toggle + Click-Two-To-Swap!
+  const btnBench = document.getElementById("btn-toggle-bench");
+  if (btnBench) {
+    btnBench.onclick = () => {
+      state.benchOpen = !state.benchOpen;
+      if (!state.benchOpen) state.subBenchId = null;
+      render();
+    };
+  }
+  document.querySelectorAll("[data-bench-id]").forEach((el) => {
+    el.onclick = () => {
+      const bid = el.dataset.benchId;
+      if (state.subBenchId === bid) {
+        state.subBenchId = null;
+        render();
+        return;
+      }
+      // If an active general is already selected and it's your Play phase -> instant 2-click swap!
+      if (isPlay && !me.sub_used && state.selectedGeneralId && me.squad.some((s) => s.id === state.selectedGeneralId)) {
+        sendAction({ action: "sub_player", bench_id: bid, active_id: state.selectedGeneralId });
+        state.subBenchId = null;
+        state.selectedGeneralId = null;
+        return;
+      }
+      state.subBenchId = bid;
+      state.benchOpen = true;
+      render();
+    };
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      const s = me.bench.find((x) => x.id === el.dataset.benchId);
+      if (s) {
+        showCtxPopover(
+          e.clientX,
+          e.clientY,
+          `${localized(s, "name")} · ${localized(s, "skill_name")}`,
+          s.skill_type === "active" ? t("activeSkill") : t("passiveSkill"),
+          localized(s, "skill_desc")
+        );
+      }
+    };
+  });
 
   // Full-Screen Response Overlay bindings (1-tap card play, Eight Trigrams flip, Xiahou Dun 2-card discard!)
   const btnFsBagua = document.getElementById("btn-fs-bagua");
@@ -2045,9 +2603,100 @@ function renderBattle() {
     };
   }
 
+  // Unified helper: play a card directly to its destination (drag-drop OR click-card -> click-destination!)
+  function playCardToDest(card, targetId = null) {
+    if (!isPlay || !card) return false;
+    if (card.category === "equip") {
+      sendAction({ action: "play_card", card_uid: card.uid });
+      state.selectedCards = [];
+      return true;
+    }
+    if (card.id === "steal" || card.id === "dismantle") {
+      const tgt = g.players.find((p) => p.id === targetId && p.alive);
+      if (!tgt) { showToast(t("tapTarget"), false); return false; }
+      openEquipPickerModal(tgt, card.id, (slot) => {
+        sendAction({ action: "play_card", card_uid: card.uid, target_id: targetId, equip_slot: slot });
+        state.selectedCards = [];
+      });
+      return true;
+    }
+    if (card.needs_target) {
+      if (!targetId) { showToast(t("tapTarget"), false); return false; }
+      sendAction({ action: "play_card", card_uid: card.uid, target_id: targetId });
+      state.selectedCards = [];
+      return true;
+    }
+    if (card.id === "dodge" || card.id === "nullification") return false;
+    sendAction({ action: "play_card", card_uid: card.uid });
+    state.selectedCards = [];
+    return true;
+  }
+
   // Right-click or tap physical equipment & opponent general cards for clear definitions!
+  // (If you're holding an equipment card selected during Play phase, clicking the equipment stack equips it!)
+  const rightEquipEl = document.getElementById("my-right-equip");
+  if (rightEquipEl) {
+    rightEquipEl.onclick = () => {
+      if (isPlay && selectedCardObj && selectedCardObj.category === "equip") {
+        playCardToDest(selectedCardObj, null);
+      }
+    };
+    rightEquipEl.ondragover = (e) => {
+      const dragCard = me.hand.find((c) => c.uid === state._dragCardUid);
+      if (isPlay && dragCard && dragCard.category === "equip") {
+        e.preventDefault();
+        rightEquipEl.classList.add("drop-zone-hover");
+      }
+    };
+    rightEquipEl.ondragleave = () => rightEquipEl.classList.remove("drop-zone-hover");
+    rightEquipEl.ondrop = (e) => {
+      e.preventDefault();
+      rightEquipEl.classList.remove("drop-zone-hover");
+      const uid = e.dataTransfer.getData("text/plain") || state._dragCardUid;
+      const dragCard = me.hand.find((c) => c.uid === uid);
+      if (isPlay && dragCard && dragCard.category === "equip") {
+        playCardToDest(dragCard, null);
+      }
+    };
+  }
+
+  // Center table drop zone & click-to-play for untargeted cards (Peach, Ex Nihilo, Peach Garden, Barbarian, Archery)
+  const centerDropEl = document.getElementById("board-center-drop");
+  if (centerDropEl) {
+    centerDropEl.onclick = (e) => {
+      if (e.target.closest("#physical-deck-stack") || e.target.closest("#btn-draw-tuxi") || e.target.closest("#btn-open-card-history") || e.target.closest("#btn-card-history-pill")) {
+        return;
+      }
+      if (canDropCenter && selectedCardObj) {
+        playCardToDest(selectedCardObj, null);
+      }
+    };
+    centerDropEl.ondragover = (e) => {
+      const dragCard = me.hand.find((c) => c.uid === state._dragCardUid);
+      const ok = isPlay && dragCard && !dragCard.needs_target && dragCard.category !== "equip" && dragCard.id !== "dodge" && dragCard.id !== "nullification";
+      if (ok) {
+        e.preventDefault();
+        centerDropEl.classList.add("drop-zone-hover");
+      }
+    };
+    centerDropEl.ondragleave = () => centerDropEl.classList.remove("drop-zone-hover");
+    centerDropEl.ondrop = (e) => {
+      e.preventDefault();
+      centerDropEl.classList.remove("drop-zone-hover");
+      const uid = e.dataTransfer.getData("text/plain") || state._dragCardUid;
+      const dragCard = me.hand.find((c) => c.uid === uid);
+      if (isPlay && dragCard && !dragCard.needs_target && dragCard.category !== "equip") {
+        playCardToDest(dragCard, null);
+      }
+    };
+  }
+
   document.querySelectorAll("[data-equip-inspect]").forEach((el) => {
     const showEq = (e) => {
+      if (e.type === "click" && isPlay && selectedCardObj && selectedCardObj.category === "equip") {
+        // Let click bubble to #my-right-equip to equip the selected gear!
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const eq = myEquips.find((x) => x.uid === el.dataset.equipInspect);
@@ -2089,15 +2738,37 @@ function renderBattle() {
     el.onclick = showOppEq;
   });
 
-  // Opponent target selection (ignore clicks on mini cards)
+  // Opponent target selection + Click-Card -> Click-Opponent instant play + Drag-and-Drop onto Opponent!
   document.querySelectorAll("[data-opp-id]").forEach((el) => {
+    const oid = el.dataset.oppId;
     el.onclick = (e) => {
       if (e.target.closest("[data-opp-gen]") || e.target.closest("[data-opp-eq]")) return;
-      const oid = el.dataset.oppId;
       const op = g.players.find((p) => p.id === oid);
       if (!op || !op.alive) return;
+      // Click-twice-to-play: if a targeted card is selected during Play phase, clicking an opponent immediately plays it!
+      if (isPlay && selectedCardObj && selectedCardObj.needs_target) {
+        playCardToDest(selectedCardObj, oid);
+        return;
+      }
       state.selectedTargetId = state.selectedTargetId === oid ? null : oid;
       render();
+    };
+    el.ondragover = (e) => {
+      const dragCard = me.hand.find((c) => c.uid === state._dragCardUid);
+      if (isPlay && dragCard && dragCard.needs_target) {
+        e.preventDefault();
+        el.classList.add("drop-zone-hover");
+      }
+    };
+    el.ondragleave = () => el.classList.remove("drop-zone-hover");
+    el.ondrop = (e) => {
+      e.preventDefault();
+      el.classList.remove("drop-zone-hover");
+      const uid = e.dataTransfer.getData("text/plain") || state._dragCardUid;
+      const dragCard = me.hand.find((c) => c.uid === uid);
+      if (isPlay && dragCard && dragCard.needs_target) {
+        playCardToDest(dragCard, oid);
+      }
     };
   });
 
@@ -2153,8 +2824,33 @@ function renderBattle() {
     };
   });
 
-  // Hand card selection + Right-click for card description
+  // Hand card selection + Drag-and-Drop + Right-click for card description
   document.querySelectorAll("[data-card-uid]").forEach((el) => {
+    const uid = el.dataset.cardUid;
+    el.ondragstart = (e) => {
+      if (!isPlay) { e.preventDefault(); return; }
+      const card = me.hand.find((c) => c.uid === uid);
+      if (!card) return;
+      state._dragCardUid = uid;
+      e.dataTransfer.setData("text/plain", uid);
+      e.dataTransfer.effectAllowed = "move";
+      el.classList.add("dragging");
+      // Highlight valid drop zones for this card!
+      if (card.category === "equip") {
+        document.getElementById("my-right-equip")?.classList.add("drop-zone-active");
+      } else if (card.needs_target) {
+        document.querySelectorAll("[data-opp-id]").forEach((oz) => oz.classList.add("drop-zone-active"));
+      } else if (card.id !== "dodge" && card.id !== "nullification") {
+        document.getElementById("board-center-drop")?.classList.add("drop-zone-active");
+      }
+    };
+    el.ondragend = () => {
+      state._dragCardUid = null;
+      el.classList.remove("dragging");
+      document.querySelectorAll(".drop-zone-active, .drop-zone-hover").forEach((z) => {
+        z.classList.remove("drop-zone-active", "drop-zone-hover");
+      });
+    };
     el.oncontextmenu = (e) => {
       e.preventDefault();
       const card = me.hand.find((c) => c.uid === el.dataset.cardUid);
@@ -2170,6 +2866,30 @@ function renderBattle() {
     };
     el.onclick = () => {
       const uid = el.dataset.cardUid;
+      const nowTs = Date.now();
+      const prevClick = state._lastCardClick;
+      const isDoubleClick = prevClick && prevClick.uid === uid && nowTs - prevClick.ts <= 380;
+      state._lastCardClick = { uid, ts: nowTs };
+
+      if (isPlay && isDoubleClick) {
+        const card = me.hand.find((c) => c.uid === uid);
+        if (card) {
+          if (card.category === "equip" || (!card.needs_target && card.id !== "dodge" && card.id !== "nullification")) {
+            state._lastCardClick = null;
+            playCardToDest(card, null);
+            return;
+          }
+          if (card.needs_target && state.selectedTargetId) {
+            const tgt = g.players.find((p) => p.id === state.selectedTargetId && p.alive);
+            if (tgt) {
+              state._lastCardClick = null;
+              playCardToDest(card, tgt.id);
+              return;
+            }
+          }
+        }
+      }
+
       if (isDiscard) {
         if (state.selectedCards.includes(uid)) {
           state.selectedCards = state.selectedCards.filter((x) => x !== uid);
@@ -2407,6 +3127,98 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+// Customizable Keyboard Shortcuts (rebindable via Topbar -> Keys!)
+document.addEventListener("keydown", (e) => {
+  // Capturing a new keybind inside the Keybinds modal
+  if (state.capturingKeybind) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      state.capturingKeybind = null;
+      openKeybindsModal();
+      return;
+    }
+    if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+    state.keybinds[state.capturingKeybind] = normalizeKey(e.key);
+    state.capturingKeybind = null;
+    saveKeybinds();
+    openKeybindsModal();
+    render();
+    return;
+  }
+
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+  const key = normalizeKey(e.key);
+  const kb = state.keybinds || DEFAULT_KEYBINDS;
+
+  // Escape closes any open modal
+  if (e.key === "Escape" && !$modalBackdrop.classList.contains("hidden")) {
+    closeModal();
+    return;
+  }
+
+  // Narrator History toggle (default: /) works anytime in a game (and toggles closed if already open!)
+  if (key === kb.narratorHistory && state.game) {
+    e.preventDefault();
+    openNarratorHistoryModal();
+    return;
+  }
+
+  if (!$modalBackdrop.classList.contains("hidden")) return;
+  const g = state.game;
+  if (!g || g.phase !== "battle") return;
+  const me = getMe();
+  if (!me || !me.alive) return;
+
+  for (let i = 1; i <= 5; i++) {
+    if (key === kb["char" + i]) {
+      if (i - 1 < me.squad.length) {
+        state.selectedGeneralId = me.squad[i - 1].id;
+        if (window.SFX) window.SFX.click();
+        render();
+      }
+      return;
+    }
+  }
+
+  if (key === kb.ability) {
+    const btnActive = document.getElementById("btn-universal-ability");
+    if (btnActive && !btnActive.disabled) { btnActive.click(); return; }
+    const btnPassive = document.getElementById("btn-passive-ability");
+    if (btnPassive && !btnPassive.disabled) { btnPassive.click(); return; }
+    return;
+  }
+
+  if (key === kb.drawCards) {
+    const btnDraw = document.getElementById("btn-draw-now") || document.getElementById("physical-deck-stack");
+    if (btnDraw && g.turn_player_id === me.id && g.turn_phase === "draw" && !g.pending) {
+      e.preventDefault();
+      btnDraw.click();
+    }
+    return;
+  }
+
+  if (key === kb.endTurn) {
+    const btnEnd = document.getElementById("btn-end-turn");
+    if (btnEnd && !btnEnd.disabled) btnEnd.click();
+    return;
+  }
+
+  if (key === kb.cardHistory) {
+    const btnHist = document.getElementById("btn-card-history-pill") || document.getElementById("btn-open-card-history");
+    if (btnHist) btnHist.click();
+    return;
+  }
+
+  if (key === kb.toggleBench) {
+    const btnBench = document.getElementById("btn-toggle-bench");
+    if (btnBench) btnBench.click();
+    return;
+  }
+});
 
 updateTopbar();
 refreshMeAndFriends();
