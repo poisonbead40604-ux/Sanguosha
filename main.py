@@ -453,6 +453,40 @@ async def ws_endpoint(ws: WebSocket):
                         str(data.get("active_id", "")),
                     )
 
+                elif action == "undo_sub":
+                    err = room.undo_sub(player_id)
+
+                elif action == "reorder_squad":
+                    err = room.reorder_squad(player_id, data.get("order_ids") or [])
+
+                elif action == "toggle_transfer_list":
+                    ap = data.get("asking_price")
+                    err = room.toggle_transfer_list(
+                        player_id,
+                        str(data.get("roster_id", "")),
+                        int(ap) if ap is not None and str(ap).strip() != "" else None,
+                    )
+
+                elif action == "propose_trade":
+                    err = room.propose_trade(
+                        player_id,
+                        str(data.get("to_pid", "")),
+                        str(data.get("want_general_id", "")),
+                        int(data.get("offer_cash") or 0),
+                        data.get("offer_general_id") or None,
+                        int(data.get("request_cash") or 0),
+                    )
+
+                elif action == "respond_trade":
+                    err = room.respond_trade(
+                        player_id,
+                        str(data.get("trade_id", "")),
+                        str(data.get("decision", "decline")),
+                        int(data["offer_cash"]) if data.get("offer_cash") is not None else None,
+                        int(data["request_cash"]) if data.get("request_cash") is not None else None,
+                        data.get("offer_general_id") if "offer_general_id" in data else None,
+                    )
+
                 elif action == "respond":
                     err = room.respond(
                         player_id,

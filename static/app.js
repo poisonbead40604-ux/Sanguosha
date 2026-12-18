@@ -65,8 +65,9 @@ const DEFAULT_KEYBINDS = {
   char4: "4",
   char5: "5",
   ability: "r",
-  endTurn: "e",
+  swapBench: "e",
   drawCards: " ",
+  endTurn: "",
   narratorHistory: "/",
   cardHistory: "h",
   toggleBench: "b",
@@ -75,7 +76,13 @@ const DEFAULT_KEYBINDS = {
 function loadKeybinds() {
   try {
     const saved = JSON.parse(localStorage.getItem("pk_keybinds") || "{}");
-    return { ...DEFAULT_KEYBINDS, ...(saved && typeof saved === "object" ? saved : {}) };
+    const merged = { ...DEFAULT_KEYBINDS, ...(saved && typeof saved === "object" ? saved : {}) };
+    // Migrate old default where E was End Turn -> E is now Swap Bench!
+    if (saved && saved.endTurn === "e" && !saved.swapBench) {
+      merged.endTurn = "";
+      merged.swapBench = "e";
+    }
+    return merged;
   } catch (_) {
     return { ...DEFAULT_KEYBINDS };
   }
@@ -263,6 +270,7 @@ function openKeybindsModal() {
     ["char4", "Character 4", "选择武将 4"],
     ["char5", "Character 5", "选择武将 5"],
     ["ability", "Use Ability", "发动技能"],
+    ["swapBench", "Swap Bench", "替补换人"],
     ["drawCards", "Draw Cards", "摸牌"],
     ["endTurn", "End Turn", "结束回合"],
     ["narratorHistory", "Narrator History", "旁白历史"],
@@ -1576,7 +1584,10 @@ function renderCornerCard(p, auc, isMe) {
             ${escapeHtml(p.name)}
             ${isBidding ? `<span class="badge badge-host" style="margin-left:4px;">${t("biddingNow")}</span>` : ""}
           </div>
-          <div class="corner-money">${p.budget} · ${p.squad.length} ${t("generalsOwned")}</div>
+          <div class="corner-money" style="display:flex; align-items:center; gap:6px; margin-top:2px;">
+            <span style="background:rgba(234,179,8,0.22); border:1px solid rgba(234,179,8,0.65); color:#fde047; font-weight:900; padding:1px 7px; border-radius:3px; font-size:12.5px;">${p.budget}</span>
+            <span>${p.squad.length + p.bench.length}/9 ${t("generalsOwned")}</span>
+          </div>
         </div>
       </div>
 
@@ -1608,6 +1619,7 @@ function renderOpenBidChip(p, auc) {
       <div style="display:flex; align-items:center; gap:4px; max-width:100%;">
         ${renderMiniPersonSVG(p.gender, p.shirt_color, 18)}
         <span class="open-bid-name">${escapeHtml(p.name)}</span>
+        <span style="font-size:10.5px; font-weight:900; color:#fde047; background:rgba(234,179,8,0.18); border:1px solid rgba(234,179,8,0.45); padding:0 5px; border-radius:3px;">${p.budget}</span>
       </div>
       <div class="open-bid-val">${valText}</div>
     </div>
@@ -2128,10 +2140,34 @@ function renderBattle() {
     </div>
   `;
 
+  // Active live Transfer Negotiations involving you (shown cleanly at top of board)
+  const myTrades = (g.trades || []).filter((tr) => tr.from_id === me.id || tr.to_id === me.id);
+  const tradeBannerHtml = myTrades.length
+    ? `
+      <div class="trade-banner-strip">
+        ${myTrades
+          .map((tr) => {
+            const awaitingMe = tr.awaiting_id === me.id;
+            const latestLine = (tr.history && tr.history[tr.history.length - 1]) || "Transfer Offer";
+            return `
+              <div class="trade-alert-bar ${awaitingMe ? "" : "waiting"}">
+                <span>${awaitingMe ? "⚡" : "⏳"} ${escapeHtml(latestLine)}</span>
+                <button type="button" class="btn btn-sm ${awaitingMe ? "btn-primary" : "btn-outline"}" data-open-trade="${tr.id}">
+                  ${awaitingMe ? (state.lang === "zh" ? "回应谈判" : "Respond") : (state.lang === "zh" ? "查看" : "View")}
+                </button>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `
+    : "";
+
   $app.innerHTML = `
     ${responseHtml}
 
     <div class="board-shell">
+      ${tradeBannerHtml}
       <!-- TOP: Auto-Adjusting Alive Opponents -->
       <div class="board-opponents opp-count-${Math.max(1, Math.min(3, aliveOpponents.length))}">
         ${aliveOpponents
@@ -2185,15 +2221,22 @@ function renderBattle() {
                 <div class="opp-chars-row">
                   ${op.squad
                     .map(
-                      (s) => `
-                    <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" style="border-color:${s.color};">
+                      (s, oidx) => {
+                        const listedPrice = op.listed_generals ? op.listed_generals[s.id] : null;
+                        const curHp = s.cur_hp != null ? s.cur_hp : s.hp;
+                        return `
+                    <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" style="border-color:${listedPrice ? "#eab308" : s.color};">
+                      ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
+                      ${oidx === 0 ? `<span class="char-front-tag">FRONT</span>` : ""}
+                      <span class="char-hp-badge">${curHp}/${s.hp}</span>
                       <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
                       <div class="opp-char-footer">
                         <div class="opp-char-name">${localized(s, "name")}</div>
                         <div class="opp-char-skill">${localized(s, "skill_name")}</div>
                       </div>
                     </div>
-                  `
+                  `;
+                      }
                     )
                     .join("")}
                 </div>
@@ -2286,6 +2329,22 @@ function renderBattle() {
             `
                 : ""
             }
+            ${
+              me.can_undo_sub && isPlay
+                ? `<button type="button" class="btn btn-sm btn-outline" id="btn-undo-sub">${state.lang === "zh" ? "撤销换人" : "Undo Swap"}</button>`
+                : ""
+            }
+            ${
+              selGen || state.subBenchId
+                ? (() => {
+                    const targetGenId = state.subBenchId || selGen.id;
+                    const isListed = Boolean(me.listed_generals && me.listed_generals[targetGenId]);
+                    return `<button type="button" class="btn btn-sm ${isListed ? "btn-danger" : "btn-outline"}" id="btn-toggle-list-gen" data-list-gen="${targetGenId}">
+                      ${isListed ? (state.lang === "zh" ? "撤出转会" : "Unlist") : (state.lang === "zh" ? "挂牌转会" : "Transfer List")}
+                    </button>`;
+                  })()
+                : ""
+            }
           </div>
 
           ${
@@ -2293,24 +2352,29 @@ function renderBattle() {
               ? `
             <div class="bench-drawer">
               <div style="font-size:11px; font-weight:800; color:#93c5fd; margin-right:4px;">
-                ${
-                  state.subBenchId
-                    ? (state.lang === "zh" ? "点击上场武将换人:" : "Click an active general to swap:")
-                    : (state.lang === "zh" ? "点击两名武将互换:" : "Click 2 generals to swap:")
-                }
+                ${state.lang === "zh" ? "选1名替补 + 1名场上点换人，或直接拖到场上:" : "Select 1 bench + 1 active & press Swap (E), or drag to slot:"}
               </div>
               ${me.bench
                 .map(
-                  (b) => `
-                <div class="bench-card ${state.subBenchId === b.id ? "sub-selected" : ""}" data-bench-id="${b.id}" style="border-color:${b.color};">
+                  (b) => {
+                    const curHp = b.cur_hp != null ? b.cur_hp : b.hp;
+                    const listedPrice = me.listed_generals ? me.listed_generals[b.id] : null;
+                    return `
+                <div class="bench-card ${state.subBenchId === b.id ? "sub-selected" : ""}" data-bench-id="${b.id}" draggable="true" style="border-color:${listedPrice ? "#eab308" : b.color};">
+                  ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
+                  <span class="char-hp-badge" style="bottom:22px;">${curHp}/${b.hp}</span>
                   <img src="/api/player-photo/${b.id}" alt="${escapeHtml(localized(b, "name"))}" />
                   <div class="my-char-footer">
                     <div class="my-char-name">${localized(b, "name")}</div>
                   </div>
                 </div>
-              `
+              `;
+                  }
                 )
                 .join("")}
+              <button type="button" class="btn btn-sm btn-primary" id="btn-do-swap" ${!(isPlay && !me.sub_used && state.subBenchId && state.selectedGeneralId) ? "disabled" : ""}>
+                ${state.lang === "zh" ? "换人" : "Swap"} (${formatKeyLabel(state.keybinds.swapBench)})
+              </button>
               ${state.subBenchId ? `<button type="button" class="btn btn-sm btn-outline" id="btn-cancel-sub">${state.lang === "zh" ? "取消" : "Cancel"}</button>` : ""}
             </div>
           `
@@ -2343,12 +2407,14 @@ function renderBattle() {
                 .join("")}
             </div>
 
-            <!-- Your Characters (right beside Cards!) -->
-            <div class="my-chars-strip">
+            <!-- Your Characters (right beside Cards! Drag to reorder left-to-right; leftmost dies first!) -->
+            <div class="my-chars-strip chars-count-${Math.max(1, Math.min(5, me.squad.length))}">
               ${me.squad
                 .map((s, idx) => {
                   const used = s.skill_type === "active" && s.skill_id !== "kurou" && me.skills_used.includes(s.id);
                   const isSel = state.selectedGeneralId === s.id;
+                  const curHp = s.cur_hp != null ? s.cur_hp : s.hp;
+                  const listedPrice = me.listed_generals ? me.listed_generals[s.id] : null;
                   const typeLbl = used
                     ? t("used")
                     : s.skill_id === "kurou"
@@ -2359,9 +2425,12 @@ function renderBattle() {
                     ? "∞"
                     : "";
                   return `
-                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" style="border-color:${isSel ? "#f59e0b" : s.color};">
+                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" draggable="true" style="border-color:${isSel ? "#f59e0b" : listedPrice ? "#eab308" : s.color};">
                     <span class="my-char-hotkey">${escapeHtml(formatKeyLabel(state.keybinds["char" + (idx + 1)]))}</span>
                     ${typeLbl ? `<span class="my-char-tag badge-${s.skill_type}">${typeLbl}</span>` : ""}
+                    ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
+                    ${idx === 0 ? `<span class="char-front-tag">FRONT</span>` : ""}
+                    <span class="char-hp-badge">${curHp}/${s.hp}</span>
                     <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
                     <div class="my-char-footer">
                       <div class="my-char-name">${localized(s, "name")}</div>
@@ -2527,7 +2596,7 @@ function renderBattle() {
   const btnPillHist = document.getElementById("btn-card-history-pill");
   if (btnPillHist) btnPillHist.onclick = openCardHistory;
 
-  // FC 27 / FIFA Bench toggle + Click-Two-To-Swap!
+  // Clean Bench toggle, explicit Swap (E), Undo Swap, Drag-from-Bench, and Transfer List!
   const btnBench = document.getElementById("btn-toggle-bench");
   if (btnBench) {
     btnBench.onclick = () => {
@@ -2536,28 +2605,46 @@ function renderBattle() {
       render();
     };
   }
+  const btnDoSwap = document.getElementById("btn-do-swap");
+  if (btnDoSwap) {
+    btnDoSwap.onclick = () => {
+      if (!isPlay || me.sub_used || !state.subBenchId || !state.selectedGeneralId) return;
+      sendAction({ action: "sub_player", bench_id: state.subBenchId, active_id: state.selectedGeneralId });
+      state.subBenchId = null;
+    };
+  }
+  const btnUndoSub = document.getElementById("btn-undo-sub");
+  if (btnUndoSub) {
+    btnUndoSub.onclick = () => sendAction({ action: "undo_sub" });
+  }
+  const btnListGen = document.getElementById("btn-toggle-list-gen");
+  if (btnListGen) {
+    btnListGen.onclick = () => {
+      const rid = btnListGen.dataset.listGen;
+      if (!rid) return;
+      sendAction({ action: "toggle_transfer_list", roster_id: rid });
+    };
+  }
   document.querySelectorAll("[data-bench-id]").forEach((el) => {
+    const bid = el.dataset.benchId;
     el.onclick = () => {
-      const bid = el.dataset.benchId;
-      if (state.subBenchId === bid) {
-        state.subBenchId = null;
-        render();
-        return;
-      }
-      // If an active general is already selected and it's your Play phase -> instant 2-click swap!
-      if (isPlay && !me.sub_used && state.selectedGeneralId && me.squad.some((s) => s.id === state.selectedGeneralId)) {
-        sendAction({ action: "sub_player", bench_id: bid, active_id: state.selectedGeneralId });
-        state.subBenchId = null;
-        state.selectedGeneralId = null;
-        return;
-      }
-      state.subBenchId = bid;
+      state.subBenchId = state.subBenchId === bid ? null : bid;
       state.benchOpen = true;
       render();
     };
+    el.ondragstart = (e) => {
+      state._dragBenchId = bid;
+      state._dragActiveId = null;
+      e.dataTransfer.setData("text/plain", "bench:" + bid);
+      e.dataTransfer.effectAllowed = "move";
+    };
+    el.ondragend = () => {
+      state._dragBenchId = null;
+      document.querySelectorAll(".reorder-over").forEach((x) => x.classList.remove("reorder-over"));
+    };
     el.oncontextmenu = (e) => {
       e.preventDefault();
-      const s = me.bench.find((x) => x.id === el.dataset.benchId);
+      const s = me.bench.find((x) => x.id === bid);
       if (s) {
         showCtxPopover(
           e.clientX,
@@ -2567,6 +2654,175 @@ function renderBattle() {
           localized(s, "skill_desc")
         );
       }
+    };
+  });
+
+  // Live Transfer Market Modals (Propose Buy/Swap & Negotiate Counter/Accept/Decline)
+  function openProposeTradeModal(targetPlayer, wantStar) {
+    const myOwned = [...me.squad, ...me.bench];
+    const askPrice = targetPlayer.listed_generals?.[wantStar.id] || wantStar.bought_price || 5;
+    const html = `
+      <div class="trade-box">
+        <div class="trade-sides">
+          <div class="trade-gen-preview">
+            <img src="/api/player-photo/${wantStar.id}" alt="" />
+            <div>
+              <div style="font-weight:800; font-size:14px;">${localized(wantStar, "name")}</div>
+              <div style="font-size:11.5px; color:var(--muted);">${escapeHtml(targetPlayer.name)} · ❤️ ${wantStar.cur_hp ?? wantStar.hp}/${wantStar.hp}</div>
+            </div>
+          </div>
+          <div style="font-weight:900; color:#eab308; font-size:16px;">⇄</div>
+          <div style="font-size:12px; color:var(--muted); text-align:right;">
+            <div>${state.lang === "zh" ? "你的预算" : "Your Budget"}: <strong style="color:#fde047;">${me.budget}</strong></div>
+            <div>${escapeHtml(targetPlayer.name)}: <strong style="color:#fde047;">${targetPlayer.budget}</strong></div>
+          </div>
+        </div>
+
+        <div>
+          <label style="font-size:11.5px; color:var(--muted); font-weight:700; display:block; margin-bottom:4px;">
+            ${state.lang === "zh" ? "可选：用你的一名武将互换" : "Optional: Include 1 of your generals (Swap Deal)"}
+          </label>
+          <select id="tr-offer-gen" class="trade-select">
+            <option value="">${state.lang === "zh" ? "— 纯现金购买 —" : "— Cash Only (No Swap) —"}</option>
+            ${myOwned.map((s) => `<option value="${s.id}">${localized(s, "name")} (❤️ ${s.cur_hp ?? s.hp}/${s.hp})</option>`).join("")}
+          </select>
+        </div>
+
+        <div class="trade-field-row">
+          <div>
+            <label style="font-size:11.5px; color:var(--muted); font-weight:700; display:block; margin-bottom:4px;">
+              ${state.lang === "zh" ? "你出多少钱" : "Cash You Offer"}
+            </label>
+            <input id="tr-offer-cash" type="number" min="0" max="${me.budget}" value="${Math.min(me.budget, askPrice)}" class="trade-num-inp" />
+          </div>
+          <div>
+            <label style="font-size:11.5px; color:var(--muted); font-weight:700; display:block; margin-bottom:4px;">
+              ${state.lang === "zh" ? "要求对方补钱 (互换时)" : "Cash You Request"}
+            </label>
+            <input id="tr-req-cash" type="number" min="0" max="${targetPlayer.budget}" value="0" class="trade-num-inp" />
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-block" id="btn-send-trade">
+          ${state.lang === "zh" ? "发送转会报价" : "Send Transfer Offer"}
+        </button>
+      </div>
+    `;
+    openModal(state.lang === "zh" ? `向 ${targetPlayer.name} 发起谈判` : `Negotiate with ${targetPlayer.name}`, html);
+    const sendBtn = document.getElementById("btn-send-trade");
+    if (sendBtn) {
+      sendBtn.onclick = () => {
+        const og = document.getElementById("tr-offer-gen").value || null;
+        const oc = Math.max(0, parseInt(document.getElementById("tr-offer-cash").value || "0", 10) || 0);
+        const rc = Math.max(0, parseInt(document.getElementById("tr-req-cash").value || "0", 10) || 0);
+        closeModal();
+        sendAction({
+          action: "propose_trade",
+          to_pid: targetPlayer.id,
+          want_general_id: wantStar.id,
+          offer_general_id: og,
+          offer_cash: oc,
+          request_cash: rc,
+        });
+      };
+    }
+  }
+
+  function openNegotiateTradeModal(tr) {
+    const src = g.players.find((p) => p.id === tr.from_id);
+    const dst = g.players.find((p) => p.id === tr.to_id);
+    if (!src || !dst) return;
+    const findGen = (pl, gid) => [...pl.squad, ...pl.bench].find((s) => s.id === gid) || null;
+    const wantStar = findGen(dst, tr.want_general_id);
+    const offerStar = tr.offer_general_id ? findGen(src, tr.offer_general_id) : null;
+    const myTurnToRespond = tr.awaiting_id === me.id;
+    const srcOwned = [...src.squad, ...src.bench];
+
+    const html = `
+      <div class="trade-box">
+        <div class="trade-sides">
+          <div>
+            <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">${escapeHtml(src.name)} ${state.lang === "zh" ? "给出" : "gives"}:</div>
+            <div style="font-weight:800; font-size:13.5px;">
+              ${offerStar ? localized(offerStar, "name") : ""}
+              ${offerStar && tr.offer_cash > 0 ? " + " : ""}
+              ${tr.offer_cash > 0 ? `<span style="color:#fde047;">${tr.offer_cash}</span>` : (!offerStar ? "0" : "")}
+            </div>
+          </div>
+          <div style="font-weight:900; color:#eab308; font-size:16px;">⇄</div>
+          <div style="text-align:right;">
+            <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">${escapeHtml(dst.name)} ${state.lang === "zh" ? "给出" : "gives"}:</div>
+            <div style="font-weight:800; font-size:13.5px;">
+              ${wantStar ? localized(wantStar, "name") : "?"}
+              ${tr.request_cash > 0 ? ` + <span style="color:#fde047;">${tr.request_cash}</span>` : ""}
+            </div>
+          </div>
+        </div>
+
+        <div class="trade-history-list">
+          ${(tr.history || []).map((line) => `<div>• ${escapeHtml(line)}</div>`).join("")}
+        </div>
+
+        ${
+          myTurnToRespond
+            ? `
+          <div style="border-top:1px solid rgba(255,255,255,0.1); padding-top:10px;">
+            <div style="font-size:11.5px; color:#93c5fd; font-weight:800; margin-bottom:6px;">
+              ${state.lang === "zh" ? "调整报价并还价：" : "Adjust terms to Counter-Offer:"}
+            </div>
+            <div style="margin-bottom:8px;">
+              <select id="tr-c-gen" class="trade-select">
+                <option value="">${state.lang === "zh" ? "— 纯现金 —" : "— Cash Only —"}</option>
+                ${srcOwned.map((s) => `<option value="${s.id}" ${s.id === tr.offer_general_id ? "selected" : ""}>${localized(s, "name")} (${escapeHtml(src.name)})</option>`).join("")}
+              </select>
+            </div>
+            <div class="trade-field-row">
+              <div>
+                <label style="font-size:11px; color:var(--muted);">${escapeHtml(src.name)} ${state.lang === "zh" ? "出钱" : "pays"}</label>
+                <input id="tr-c-oc" type="number" min="0" max="${src.budget}" value="${tr.offer_cash}" class="trade-num-inp" />
+              </div>
+              <div>
+                <label style="font-size:11px; color:var(--muted);">${escapeHtml(dst.name)} ${state.lang === "zh" ? "出钱" : "pays"}</label>
+                <input id="tr-c-rc" type="number" min="0" max="${dst.budget}" value="${tr.request_cash}" class="trade-num-inp" />
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn btn-primary" style="flex:1;" id="btn-tr-accept">${state.lang === "zh" ? "接受成交" : "Accept"}</button>
+            <button type="button" class="btn btn-accent" style="flex:1;" id="btn-tr-counter">${state.lang === "zh" ? "还价" : "Counter"}</button>
+            <button type="button" class="btn btn-danger" id="btn-tr-decline">${state.lang === "zh" ? "拒绝" : "Decline"}</button>
+          </div>
+        `
+            : `
+          <div style="font-size:12.5px; color:var(--muted); text-align:center;">
+            ${state.lang === "zh" ? "等待对方回应..." : "Waiting for the other player to respond..."}
+          </div>
+          <button type="button" class="btn btn-outline btn-block" id="btn-tr-decline">${state.lang === "zh" ? "撤回报价" : "Cancel Offer"}</button>
+        `
+        }
+      </div>
+    `;
+    openModal(state.lang === "zh" ? "转会谈判" : "Transfer Negotiation", html);
+    const bAcc = document.getElementById("btn-tr-accept");
+    if (bAcc) bAcc.onclick = () => { closeModal(); sendAction({ action: "respond_trade", trade_id: tr.id, decision: "accept" }); };
+    const bDec = document.getElementById("btn-tr-decline");
+    if (bDec) bDec.onclick = () => { closeModal(); sendAction({ action: "respond_trade", trade_id: tr.id, decision: "decline" }); };
+    const bCnt = document.getElementById("btn-tr-counter");
+    if (bCnt) {
+      bCnt.onclick = () => {
+        const og = document.getElementById("tr-c-gen").value || "";
+        const oc = Math.max(0, parseInt(document.getElementById("tr-c-oc").value || "0", 10) || 0);
+        const rc = Math.max(0, parseInt(document.getElementById("tr-c-rc").value || "0", 10) || 0);
+        closeModal();
+        sendAction({ action: "respond_trade", trade_id: tr.id, decision: "counter", offer_general_id: og, offer_cash: oc, request_cash: rc });
+      };
+    }
+  }
+
+  document.querySelectorAll("[data-open-trade]").forEach((btn) => {
+    btn.onclick = () => {
+      const tr = (g.trades || []).find((x) => x.id === btn.dataset.openTrade);
+      if (tr) openNegotiateTradeModal(tr);
     };
   });
 
@@ -2712,7 +2968,30 @@ function renderBattle() {
       const [oid, sid] = el.dataset.oppGen.split(":");
       const op = g.players.find((p) => p.id === oid);
       const s = op?.squad.find((x) => x.id === sid);
-      if (s) {
+      if (s && op) {
+        if (e.type === "click") {
+          const listedPrice = op.listed_generals ? op.listed_generals[s.id] : null;
+          const html = `
+            <div style="display:flex; gap:12px; align-items:flex-start; margin-bottom:12px;">
+              <img src="/api/player-photo/${s.id}" style="width:62px; height:84px; object-fit:cover; object-position:top; border-radius:4px; border:1.5px solid ${s.color};" />
+              <div style="flex:1;">
+                <div style="font-weight:800; font-size:15px;">${localized(s, "name")} · ❤️ ${s.cur_hp ?? s.hp}/${s.hp}</div>
+                <div style="color:#fde047; font-size:12.5px; font-weight:700; margin-top:2px;">${localized(s, "skill_name")}</div>
+                <div style="color:#cbd5e1; font-size:12.5px; margin-top:4px; line-height:1.4;">${localized(s, "skill_desc")}</div>
+                ${listedPrice ? `<div style="margin-top:6px; font-size:12px; color:#fde047; font-weight:800;">${state.lang === "zh" ? `转会挂牌价：${listedPrice}` : `Transfer Listed: ${listedPrice}`}</div>` : ""}
+              </div>
+            </div>
+            ${
+              me.alive && op.alive
+                ? `<button type="button" class="btn btn-primary btn-block" id="btn-req-buy-gen">${state.lang === "zh" ? "求购 / 发起互换谈判" : "Request Buy / Swap"}</button>`
+                : ""
+            }
+          `;
+          openModal(`${escapeHtml(op.name)} — ${localized(s, "name")}`, html);
+          const reqBtn = document.getElementById("btn-req-buy-gen");
+          if (reqBtn) reqBtn.onclick = () => openProposeTradeModal(op, s);
+          return;
+        }
         showCtxPopover(
           e.clientX,
           e.clientY,
@@ -2797,21 +3076,56 @@ function renderBattle() {
     };
   });
 
-  // Select general (or swap if subbing) + Right-click for full skill description
+  // Select active general + Drag-to-Reorder (FREE!) + Drop-from-Bench to Swap!
   document.querySelectorAll("[data-active-id]").forEach((cardEl) => {
+    const aid = cardEl.dataset.activeId;
     cardEl.onclick = () => {
-      const aid = cardEl.dataset.activeId;
-      if (state.subBenchId) {
-        sendAction({ action: "sub_player", bench_id: state.subBenchId, active_id: aid });
-        state.subBenchId = null;
-      } else {
-        state.selectedGeneralId = aid;
-        render();
+      state.selectedGeneralId = aid;
+      render();
+    };
+    cardEl.ondragstart = (e) => {
+      state._dragActiveId = aid;
+      state._dragBenchId = null;
+      e.dataTransfer.setData("text/plain", "active:" + aid);
+      e.dataTransfer.effectAllowed = "move";
+    };
+    cardEl.ondragover = (e) => {
+      if (state._dragBenchId || (state._dragActiveId && state._dragActiveId !== aid)) {
+        e.preventDefault();
+        cardEl.classList.add("reorder-over");
       }
+    };
+    cardEl.ondragleave = () => cardEl.classList.remove("reorder-over");
+    cardEl.ondrop = (e) => {
+      e.preventDefault();
+      cardEl.classList.remove("reorder-over");
+      if (state._dragBenchId) {
+        const bid = state._dragBenchId;
+        state._dragBenchId = null;
+        sendAction({ action: "sub_player", bench_id: bid, active_id: aid });
+        state.subBenchId = null;
+        return;
+      }
+      if (state._dragActiveId && state._dragActiveId !== aid) {
+        const fromId = state._dragActiveId;
+        state._dragActiveId = null;
+        const ids = me.squad.map((s) => s.id);
+        const fi = ids.indexOf(fromId);
+        const ti = ids.indexOf(aid);
+        if (fi >= 0 && ti >= 0) {
+          ids.splice(fi, 1);
+          ids.splice(ti, 0, fromId);
+          sendAction({ action: "reorder_squad", order_ids: ids });
+        }
+      }
+    };
+    cardEl.ondragend = () => {
+      state._dragActiveId = null;
+      document.querySelectorAll(".reorder-over").forEach((x) => x.classList.remove("reorder-over"));
     };
     cardEl.oncontextmenu = (e) => {
       e.preventDefault();
-      const s = me.squad.find((x) => x.id === cardEl.dataset.activeId);
+      const s = me.squad.find((x) => x.id === aid);
       if (s) {
         showCtxPopover(
           e.clientX,
@@ -2854,15 +3168,25 @@ function renderBattle() {
     el.oncontextmenu = (e) => {
       e.preventDefault();
       const card = me.hand.find((c) => c.uid === el.dataset.cardUid);
-      if (card) {
-        showCtxPopover(
-          e.clientX,
-          e.clientY,
-          `${localized(card, "name")} (${card.suit}${card.rank})`,
-          card.category,
-          localized(card, "desc")
-        );
+      if (!card) return;
+      // Right-click a card during Play phase to play it immediately! (Shift + Right-click inspects card description)
+      if (isPlay && !e.shiftKey) {
+        if (card.category === "equip" || (!card.needs_target && card.id !== "dodge" && card.id !== "nullification")) {
+          playCardToDest(card, null);
+          return;
+        }
+        if (card.needs_target) {
+          playCardToDest(card, state.selectedTargetId);
+          return;
+        }
       }
+      showCtxPopover(
+        e.clientX,
+        e.clientY,
+        `${localized(card, "name")} (${card.suit}${card.rank})`,
+        card.category,
+        localized(card, "desc")
+      );
     };
     el.onclick = () => {
       const uid = el.dataset.cardUid;
@@ -3201,7 +3525,18 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (key === kb.endTurn) {
+  if (key === kb.swapBench && kb.swapBench) {
+    const btnSwap = document.getElementById("btn-do-swap");
+    if (btnSwap && !btnSwap.disabled) {
+      btnSwap.click();
+    } else {
+      const btnBench = document.getElementById("btn-toggle-bench");
+      if (btnBench) btnBench.click();
+    }
+    return;
+  }
+
+  if (key === kb.endTurn && kb.endTurn) {
     const btnEnd = document.getElementById("btn-end-turn");
     if (btnEnd && !btnEnd.disabled) btnEnd.click();
     return;

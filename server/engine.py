@@ -16,7 +16,7 @@ from server import db
 MAX_PLAYERS = 4
 STARTING_BUDGET = 30
 SQUAD_SIZE = 5
-MAX_BENCH = 2
+MAX_BENCH = 4
 TRANSFER_INTERVAL_ROUNDS = 3
 AUCTION_TURN_SECONDS = 25
 RESPONSE_TIMEOUT_SECONDS = 25
@@ -82,22 +82,38 @@ class Player:
         self.luoyi_active = False
         self.skills_used: set[str] = set()  # roster ids used this turn
         self.sub_used = False
+        self.last_sub: dict | None = None
+        self.listed_generals: dict[str, int] = {}  # {roster_id: asking_price}
         self.ready_transfer = False
 
     def has_skill(self, skill_id: str) -> bool:
         return any(p["skill_id"] == skill_id for p in self.squad)
 
+    def ensure_general_hps(self):
+        for s in self.squad:
+            if "cur_hp" not in s:
+                s["cur_hp"] = s["hp"]
+        for s in self.bench:
+            if "cur_hp" not in s:
+                s["cur_hp"] = s["hp"]
+
     def recalc_max_hp(self, heal_delta: bool = False):
-        new_max = max(1, sum(p["hp"] for p in self.squad))
-        diff = new_max - self.max_hp
-        self.max_hp = new_max
-        if self.hp == 0 and self.alive:
-            self.hp = new_max
-        else:
-            if heal_delta and diff > 0:
-                self.hp = min(self.max_hp, self.hp + diff)
-            else:
-                self.hp = min(self.max_hp, self.hp)
+        self.ensure_general_hps()
+        self.max_hp = sum(p["hp"] for p in self.squad)
+        self.hp = sum(p["cur_hp"] for p in self.squad)
+
+    def heal_hp(self, amount: int = 1):
+        self.ensure_general_hps()
+        rem = amount
+        for s in self.squad:
+            if rem <= 0:
+                break
+            missing = s["hp"] - s["cur_hp"]
+            if missing > 0:
+                add = min(missing, rem)
+                s["cur_hp"] += add
+                rem -= add
+        self.recalc_max_hp()
 
     def hand_limit(self) -> int:
         # Classic 4-card max hand limit (or current HP if below 4)
@@ -121,6 +137,7 @@ class Player:
         self.luoyi_active = False
         self.skills_used = set()
         self.sub_used = False
+        self.last_sub = None
 
     def max_allowed_bid(self) -> int:
         total_club = len(self.squad) + len(self.bench)
@@ -158,6 +175,8 @@ class Player:
             "luoyi_active": self.luoyi_active,
             "skills_used": list(self.skills_used),
             "sub_used": self.sub_used,
+            "can_undo_sub": bool(self.last_sub),
+            "listed_generals": dict(self.listed_generals),
             "max_bid": self.max_allowed_bid(),
             "ready_transfer": self.ready_transfer,
             "has_longdan": self.has_skill("longdan"),
@@ -176,6 +195,9 @@ class Room:
         self.deck: list[dict] = []
         self.discard_pile: list[dict] = []
         self.free_agents: list[dict] = []
+        self.dead_generals: set[str] = set()
+        self.trades: list[dict[str, Any]] = []
+        self._trade_seq: int = 0
         self.logs: list[dict] = []
         self.winner_id: str | None = None
 
@@ -627,6 +649,7 @@ class Room:
                 winner.budget -= final_price
                 signed = copy.deepcopy(star)
                 signed["bought_price"] = final_price
+                signed["cur_hp"] = signed["hp"]
                 if len(winner.squad) < SQUAD_SIZE:
                     winner.squad.append(signed)
                     if mode == "transfer":
@@ -688,9 +711,13 @@ class Room:
                 p.budget -= cost
                 signed = copy.deepcopy(star)
                 signed["bought_price"] = cost
+                signed["cur_hp"] = signed["hp"]
                 p.squad.append(signed)
-            p.max_hp = sum(s["hp"] for s in p.squad)
-            p.hp = p.max_hp
+            for s in p.squad:
+                s["cur_hp"] = s["hp"]
+            for s in p.bench:
+                s["cur_hp"] = s["hp"]
+            p.recalc_max_hp()
             p.alive = True
             self.draw_cards(p, 4)
 
@@ -1018,6 +1045,19 @@ class Room:
         self._finish_turn_end(p)
         return None
 
+    def reorder_squad(self, pid: str, order_ids: list[str]) -> str | None:
+        if self.phase not in ("battle", "transfer"):
+            return "Cannot reorder right now."
+        p = self.get_player(pid)
+        if not p or not p.alive:
+            return "Invalid player."
+        cur_ids = [s["id"] for s in p.squad]
+        if len(order_ids) != len(cur_ids) or set(order_ids) != set(cur_ids):
+            return "Invalid squad order."
+        by_id = {s["id"]: s for s in p.squad}
+        p.squad = [by_id[i] for i in order_ids]
+        return None
+
     def sub_player(self, pid: str, bench_id: str, active_id: str) -> str | None:
         if self.phase != "battle" or self.turn_phase != "play":
             return "You can only swap during your Play phase."
@@ -1025,7 +1065,7 @@ class Room:
         if not p or p.id != pid:
             return "Not your turn."
         if p.sub_used:
-            return "Already swapped a general this turn."
+            return "Already swapped a general this turn (use Undo Swap first if you want to change it)."
         b_idx = next((i for i, s in enumerate(p.bench) if s["id"] == bench_id), None)
         a_idx = next((i for i, s in enumerate(p.squad) if s["id"] == active_id), None)
         if b_idx is None or a_idx is None:
@@ -1036,13 +1076,283 @@ class Room:
         p.squad[a_idx] = sub_in
         p.bench[b_idx] = sub_out
         p.sub_used = True
-        p.recalc_max_hp(heal_delta=True)
+        p.last_sub = {"active_id": sub_in["id"], "bench_id": sub_out["id"]}
+        p.recalc_max_hp()
         self.log(
             f"{p.name} swapped in {sub_in['name_en']} for {sub_out['name_en']}.",
             f"{p.name} 换上 {sub_in['name_zh']}，换下 {sub_out['name_zh']}。",
             "skill",
         )
         return None
+
+    def undo_sub(self, pid: str) -> str | None:
+        if self.phase != "battle" or self.turn_phase != "play":
+            return "Can only undo swap during your Play phase."
+        p = self.current_player()
+        if not p or p.id != pid:
+            return "Not your turn."
+        if not p.last_sub:
+            return "No swap to undo this turn."
+        a_idx = next((i for i, s in enumerate(p.squad) if s["id"] == p.last_sub["active_id"]), None)
+        b_idx = next((i for i, s in enumerate(p.bench) if s["id"] == p.last_sub["bench_id"]), None)
+        if a_idx is None or b_idx is None:
+            p.last_sub = None
+            return "Cannot undo swap."
+        prev_in = p.squad[a_idx]
+        prev_out = p.bench[b_idx]
+        p.squad[a_idx] = prev_out
+        p.bench[b_idx] = prev_in
+        p.sub_used = False
+        p.last_sub = None
+        p.recalc_max_hp()
+        self.log(
+            f"{p.name} undid swap ({prev_out['name_en']} returned to squad).",
+            f"{p.name} 撤销换人（{prev_out['name_zh']} 回到场上）。",
+            "info",
+        )
+        return None
+
+    # ================= LIVE TRANSFER LIST & PLAYER-TO-PLAYER NEGOTIATIONS =================
+
+    def _find_owned_general(self, p: Player, roster_id: str) -> tuple[str | None, int, dict | None]:
+        for i, s in enumerate(p.squad):
+            if s["id"] == roster_id:
+                return "squad", i, s
+        for i, s in enumerate(p.bench):
+            if s["id"] == roster_id:
+                return "bench", i, s
+        return None, -1, None
+
+    def toggle_transfer_list(self, pid: str, roster_id: str, asking_price: int | None = None) -> str | None:
+        if self.phase not in ("battle", "transfer"):
+            return "Transfers are only open during Battle or Transfer Window."
+        p = self.get_player(pid)
+        if not p or not p.alive:
+            return "Invalid player."
+        loc, _, star = self._find_owned_general(p, roster_id)
+        if not star:
+            return "You do not own this general."
+        if roster_id in p.listed_generals and asking_price is None:
+            p.listed_generals.pop(roster_id, None)
+            self.log(
+                f"{p.name} removed {star['name_en']} from the Transfer List.",
+                f"{p.name} 将 {star['name_zh']} 撤出转会名单。",
+                "info",
+            )
+            return None
+        price = max(1, int(asking_price)) if asking_price is not None else max(1, int(star.get("bought_price", star.get("hidden_reserve", 5))))
+        p.listed_generals[roster_id] = price
+        en_m = f"{p.name} listed {star['name_en']} on the Transfer Market (asking {price})!"
+        zh_m = f"{p.name} 将 {star['name_zh']} 挂牌转会市场（标价 {price}）！"
+        self.log(en_m, zh_m, "auction")
+        return None
+
+    def propose_trade(
+        self,
+        pid: str,
+        to_pid: str,
+        want_general_id: str,
+        offer_cash: int = 0,
+        offer_general_id: str | None = None,
+        request_cash: int = 0,
+    ) -> str | None:
+        if self.phase not in ("battle", "transfer"):
+            return "Transfers are only available during Battle or Transfer Window."
+        src = self.get_player(pid)
+        dst = self.get_player(to_pid)
+        if not src or not dst or not src.alive or not dst.alive or src.id == dst.id:
+            return "Invalid trade partner."
+        _, _, want_star = self._find_owned_general(dst, want_general_id)
+        if not want_star:
+            return "That player does not own that general."
+        offer_cash = max(0, int(offer_cash or 0))
+        request_cash = max(0, int(request_cash or 0))
+        if offer_cash > src.budget:
+            return f"You only have {src.budget}."
+        if request_cash > dst.budget:
+            return f"{dst.name} only has {dst.budget}."
+
+        offer_star = None
+        if offer_general_id:
+            _, _, offer_star = self._find_owned_general(src, offer_general_id)
+            if not offer_star:
+                return "You do not own the general you offered to swap."
+        else:
+            if len(dst.squad) + len(dst.bench) <= 1:
+                return f"{dst.name} only has 1 general left (must be a swap deal!)."
+            if len(src.squad) + len(src.bench) >= SQUAD_SIZE + MAX_BENCH:
+                return f"Your club is full (max {SQUAD_SIZE + MAX_BENCH} generals — offer a swap deal instead!)."
+
+        self._trade_seq += 1
+        tid = f"tr_{self._trade_seq}"
+        summary = self._trade_summary_text(src.name, offer_star, offer_cash, want_star, request_cash)
+        trade = {
+            "id": tid,
+            "from_id": src.id,
+            "to_id": dst.id,
+            "awaiting_id": dst.id,
+            "want_general_id": want_general_id,
+            "offer_general_id": offer_general_id or None,
+            "offer_cash": offer_cash,
+            "request_cash": request_cash,
+            "history": [summary],
+            "created_at": time.time(),
+        }
+        self.trades.append(trade)
+        if len(self.trades) > 12:
+            self.trades = self.trades[-12:]
+        self.log(f"Transfer Offer: {summary}", f"转会报价：{summary}", "auction")
+
+        # Smart instant bot negotiation response!
+        if dst.is_bot:
+            self._bot_evaluate_trade(trade)
+        return None
+
+    def _trade_summary_text(self, actor_name: str, offer_star: dict | None, offer_cash: int, want_star: dict, request_cash: int) -> str:
+        give_parts = []
+        if offer_star:
+            give_parts.append(offer_star["name_en"])
+        if offer_cash > 0:
+            give_parts.append(str(offer_cash))
+        give_txt = " + ".join(give_parts) if give_parts else "0"
+        get_parts = [want_star["name_en"]]
+        if request_cash > 0:
+            get_parts.append(str(request_cash))
+        get_txt = " + ".join(get_parts)
+        return f"{actor_name}: {give_txt} ⇄ {get_txt}"
+
+    def _bot_evaluate_trade(self, trade: dict):
+        src = self.get_player(trade["from_id"])
+        dst = self.get_player(trade["to_id"])
+        if not src or not dst:
+            return
+        _, _, want_star = self._find_owned_general(dst, trade["want_general_id"])
+        if not want_star:
+            return
+        offer_star = self._find_owned_general(src, trade["offer_general_id"])[2] if trade["offer_general_id"] else None
+        want_val = want_star.get("hidden_reserve", 5) + 1
+        offer_val = (offer_star.get("hidden_reserve", 5) if offer_star else 0) + trade["offer_cash"] - trade["request_cash"]
+
+        if offer_val >= want_val:
+            self.respond_trade(dst.id, trade["id"], "accept")
+        elif offer_val >= want_val - 2 and len(trade["history"]) < 3:
+            need_more = want_val - offer_val
+            new_cash = min(src.budget, trade["offer_cash"] + need_more)
+            if new_cash > trade["offer_cash"]:
+                self.respond_trade(dst.id, trade["id"], "counter", offer_cash=new_cash, request_cash=trade["request_cash"], offer_general_id=trade["offer_general_id"])
+            else:
+                self.respond_trade(dst.id, trade["id"], "decline")
+        else:
+            self.respond_trade(dst.id, trade["id"], "decline")
+
+    def respond_trade(
+        self,
+        pid: str,
+        trade_id: str,
+        decision: str,
+        offer_cash: int | None = None,
+        request_cash: int | None = None,
+        offer_general_id: str | None = None,
+    ) -> str | None:
+        trade = next((tr for tr in self.trades if tr["id"] == trade_id), None)
+        if not trade:
+            return "Trade offer no longer exists."
+        if pid not in (trade["from_id"], trade["to_id"]):
+            return "Not your negotiation."
+
+        src = self.get_player(trade["from_id"])
+        dst = self.get_player(trade["to_id"])
+        actor = self.get_player(pid)
+        if not src or not dst or not actor:
+            self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+            return "Player not found."
+
+        if decision in ("decline", "cancel"):
+            self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+            self.log(f"{actor.name} declined the transfer offer.", f"{actor.name} 拒绝了转会报价。", "info")
+            return None
+
+        if trade["awaiting_id"] != pid:
+            return "Waiting for the other player to respond."
+
+        if decision == "counter":
+            oc = max(0, int(offer_cash if offer_cash is not None else trade["offer_cash"]))
+            rc = max(0, int(request_cash if request_cash is not None else trade["request_cash"]))
+            og = offer_general_id if offer_general_id is not None else trade["offer_general_id"]
+            if og == "":
+                og = None
+            if oc > src.budget:
+                return f"{src.name} only has {src.budget}."
+            if rc > dst.budget:
+                return f"{dst.name} only has {dst.budget}."
+            if og and not self._find_owned_general(src, og)[2]:
+                return f"{src.name} no longer owns that general."
+            _, _, want_star = self._find_owned_general(dst, trade["want_general_id"])
+            if not want_star:
+                self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+                return "General is no longer available."
+            offer_star = self._find_owned_general(src, og)[2] if og else None
+
+            trade["offer_cash"] = oc
+            trade["request_cash"] = rc
+            trade["offer_general_id"] = og
+            trade["awaiting_id"] = dst.id if pid == src.id else src.id
+            summary = self._trade_summary_text(f"{actor.name} countered", offer_star, oc, want_star, rc)
+            trade["history"].append(summary)
+            self.log(f"Counter-Offer — {summary}", f"还价 — {summary}", "auction")
+            other = self.get_player(trade["awaiting_id"])
+            if other and other.is_bot:
+                self._bot_evaluate_trade(trade)
+            return None
+
+        if decision == "accept":
+            loc_w, idx_w, want_star = self._find_owned_general(dst, trade["want_general_id"])
+            if not want_star:
+                self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+                return "General is no longer available."
+            oc = trade["offer_cash"]
+            rc = trade["request_cash"]
+            if oc > src.budget or rc > dst.budget:
+                return "Insufficient funds to complete transfer."
+
+            og = trade["offer_general_id"]
+            if og:
+                loc_o, idx_o, offer_star = self._find_owned_general(src, og)
+                if not offer_star:
+                    self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+                    return "Offered general is no longer available."
+                # Direct in-place swap!
+                (src.squad if loc_o == "squad" else src.bench)[idx_o] = want_star
+                (dst.squad if loc_w == "squad" else dst.bench)[idx_w] = offer_star
+                src.listed_generals.pop(og, None)
+                dst.listed_generals.pop(trade["want_general_id"], None)
+            else:
+                if len(dst.squad) + len(dst.bench) <= 1:
+                    return f"{dst.name} cannot sell their last general."
+                if len(src.squad) + len(src.bench) >= SQUAD_SIZE + MAX_BENCH:
+                    return f"{src.name}'s club is full."
+                (dst.squad if loc_w == "squad" else dst.bench).pop(idx_w)
+                if loc_w == "squad" and not dst.squad and dst.bench:
+                    dst.squad.append(dst.bench.pop(0))
+                if len(src.squad) < SQUAD_SIZE:
+                    src.squad.append(want_star)
+                else:
+                    src.bench.append(want_star)
+                dst.listed_generals.pop(trade["want_general_id"], None)
+
+            src.budget = src.budget - oc + rc
+            dst.budget = dst.budget + oc - rc
+            src.recalc_max_hp()
+            dst.recalc_max_hp()
+            self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+
+            en_done = f"TRANSFER COMPLETE! {src.name} signed {want_star['name_en']} from {dst.name}!"
+            zh_done = f"转会达成！{src.name} 从 {dst.name} 签下了 {want_star['name_zh']}！"
+            self.log(en_done, zh_done, "highlight")
+            self.emit_event("sold", en_done, zh_done)
+            return None
+
+        return "Invalid trade action."
 
     def _try_bagua_dodge(self, defender: Player, attacker: Player | None, resume_aoe: dict | None = None) -> bool:
         """Unified Eight Trigrams (八卦阵) judgment for Strike and Archery Attack."""
@@ -1133,16 +1443,21 @@ class Room:
         self.log(en_m, zh_m, "action")
         self.emit_event("card", en_m, zh_m, card=card)
 
-        # Ma Chao Iron Cavalry (铁骑): Red judgment = undodgeable!
+        # Ma Chao Iron Cavalry (铁骑): Always flip judgment! Red = undodgeable, Black = may Dodge!
         if p.has_skill("tieqi"):
             flipped = self.flip_judgment()
             if flipped["is_red"]:
-                en_t = f"{p.name}'s Ma Chao [Iron Cavalry] flipped Red — Undodgeable!"
-                zh_t = f"{p.name} 的马超【铁骑】判定红色，不可【闪】避！"
+                en_t = f"{p.name}'s Ma Chao [Iron Cavalry] flipped {flipped['suit']}{flipped['rank']} Red — Undodgeable!"
+                zh_t = f"{p.name} 的马超【铁骑】判定 {flipped['suit']}{flipped['rank']}（红），不可【闪】避！"
                 self.log(en_t, zh_t, "skill")
-                self.emit_event("skill", en_t, zh_t, card=flipped)
+                self.emit_event("judgment", en_t, zh_t, card=flipped)
                 self._apply_damage(target, p, dmg)
                 return None
+            else:
+                en_t = f"{p.name}'s Ma Chao [Iron Cavalry] flipped {flipped['suit']}{flipped['rank']} Black — {target.name} may Dodge."
+                zh_t = f"{p.name} 的马超【铁骑】判定 {flipped['suit']}{flipped['rank']}（黑），{target.name} 可以出【闪】。"
+                self.log(en_t, zh_t, "info")
+                self.emit_event("judgment", en_t, zh_t, card=flipped)
 
         # Present Dodge prompt (with interactive Eight Trigrams choice if defender has Bagua!)
         has_bagua = bool(target.equipment["armor"] and target.equipment["armor"]["id"] == "bagua")
@@ -1202,7 +1517,7 @@ class Room:
                 return "HP is already full."
             self.remove_card_from_hand(p, card_uid)
             self.discard_pile.append(card)
-            p.hp = min(p.max_hp, p.hp + 1)
+            p.heal_hp(1)
             en_m = f"{p.name} used Peach (+1 HP)"
             zh_m = f"{p.name} 使用了【桃】（+1 体力）"
             self.log(en_m, zh_m, "heal")
@@ -1275,7 +1590,7 @@ class Room:
             if cid == "peach_garden":
                 for pl in self.alive_players():
                     if pl.hp < pl.max_hp:
-                        pl.hp += 1
+                        pl.heal_hp(1)
                 self.log(f"{p.name} plays Peach Garden! All injured heal +1 HP.", f"{p.name} 使用【桃园结义】！所有受伤玩家回1血。", "heal")
                 return None
 
@@ -1425,7 +1740,7 @@ class Room:
                 return "Select 2 cards in your hand for Benevolence."
             p.skills_used.add(roster_id)
             discard_cards_list(chosen)
-            p.hp = min(p.max_hp, p.hp + 1)
+            p.heal_hp(1)
             self.draw_cards(p, 1)
             self.log(f"{p.name}'s Liu Bei [Benevolence]: +1 HP & drew 1 card.", f"{p.name} 的刘备发动【仁德】：回1血并摸1张牌。", "skill")
             return None
@@ -1530,7 +1845,7 @@ class Room:
         if effect == "kurou":
             if p.hp <= 1:
                 return "Need more than 1 HP to use Bitter Flesh."
-            p.hp -= 1
+            self._deduct_hp_left_to_right(p, 1)
             self.draw_cards(p, 2)
             en_k = f"{p.name}'s Huang Gai used Bitter Flesh (-1 HP, drew 2 cards)!"
             zh_k = f"{p.name} 的黄盖发动【苦肉】，失去1血并摸2张牌！"
@@ -1580,7 +1895,7 @@ class Room:
                 return "Select 2 cards to discard for Marriage."
             p.skills_used.add(roster_id)
             discard_cards_list(chosen)
-            p.hp = min(p.max_hp, p.hp + 1)
+            p.heal_hp(1)
             self.log(f"{p.name}'s Sun Shangxiang [Marriage]: healed +1 HP!", f"{p.name} 的孙尚香发动【结姻】：回复1点体力！", "skill")
             return None
 
@@ -1593,7 +1908,7 @@ class Room:
                 return "Select 1 card to discard for Green Bag."
             p.skills_used.add(roster_id)
             discard_cards_list(chosen)
-            p.hp = min(p.max_hp, p.hp + 1)
+            p.heal_hp(1)
             self.log(f"{p.name}'s Hua Tuo [Green Bag]: healed +1 HP!", f"{p.name} 的华佗发动【青囊】：回复1点体力！", "skill")
             return None
 
@@ -1857,7 +2172,7 @@ class Room:
                     return "Must play Peach (or any Red card with Hua Tuo)!"
                 self.remove_card_from_hand(responder, card_uid)
                 self.discard_pile.append(card)
-                responder.hp += 1
+                responder.heal_hp(1)
                 en_s = f"{responder.name} saved themselves with Peach!"
                 zh_s = f"{responder.name} 使用【桃】自救成功！"
                 self.log(f"{responder.name} saved themselves! (HP → {responder.hp})", f"{responder.name} 自救成功！（体力 → {responder.hp}）", "heal")
@@ -1965,6 +2280,45 @@ class Room:
                     self.turn_phase = "play"
                     self._bot_next_action_at = time.time() + 0.9
 
+    def _deduct_hp_left_to_right(self, target: Player, amount: int):
+        """Deduct HP starting from the leftmost general. Dead generals leave permanently (never return to market)."""
+        target.ensure_general_hps()
+        if not target.squad:
+            target.hp -= amount
+            return
+        # If this damage kills ALL remaining active generals, keep the final general at <= 0 so Dying/Peach can save them!
+        total_after = target.hp - amount
+        if total_after <= 0:
+            while len(target.squad) > 1:
+                fallen = target.squad.pop(0)
+                self.dead_generals.add(fallen["id"])
+                target.listed_generals.pop(fallen["id"], None)
+                en_f = f"💀 {target.name}'s {fallen['name_en']} has fallen permanently!"
+                zh_f = f"💀 {target.name} 的 {fallen['name_zh']} 阵亡退场！"
+                self.log(en_f, zh_f, "damage")
+                self.emit_event("kill", en_f, zh_f)
+            target.squad[0]["cur_hp"] = total_after
+            target.recalc_max_hp()
+            return
+
+        rem = amount
+        while rem > 0 and target.squad:
+            front = target.squad[0]
+            if rem >= front["cur_hp"]:
+                rem -= front["cur_hp"]
+                front["cur_hp"] = 0
+                fallen = target.squad.pop(0)
+                self.dead_generals.add(fallen["id"])
+                target.listed_generals.pop(fallen["id"], None)
+                en_f = f"💀 {target.name}'s {fallen['name_en']} has fallen permanently!"
+                zh_f = f"💀 {target.name} 的 {fallen['name_zh']} 阵亡退场！"
+                self.log(en_f, zh_f, "damage")
+                self.emit_event("kill", en_f, zh_f)
+            else:
+                front["cur_hp"] -= rem
+                rem = 0
+        target.recalc_max_hp()
+
     def _apply_damage(
         self,
         target: Player,
@@ -1973,7 +2327,7 @@ class Room:
         resume_aoe: dict | None = None,
         is_recoil: bool = False,
     ) -> bool:
-        target.hp -= amount
+        self._deduct_hp_left_to_right(target, amount)
         en_dmg = f"{target.name} lost {amount} HP! ({max(0, target.hp)} left)"
         zh_dmg = f"{target.name} 失去了 {amount} 点体力（剩余 {max(0, target.hp)}）！"
         self.log(en_dmg, zh_dmg, "damage")
@@ -2162,6 +2516,7 @@ class Room:
             "last_played": self.last_played,
             "card_history": self.card_history[-40:],
             "chat": self.chat_messages[-50:],
+            "trades": self.trades,
             "events": self.events,
             "distances": distances,
             "logs": self.logs[-30:],

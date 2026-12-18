@@ -208,7 +208,7 @@ def build_deck() -> list[dict]:
     composition = [
         ("strike", 30),
         ("dodge", 16),
-        ("peach", 10),
+        ("peach", 8),
         ("duel", 4),
         ("draw_two", 5),
         ("dismantle", 6),
@@ -217,7 +217,7 @@ def build_deck() -> list[dict]:
         ("archery", 2),
         ("peach_garden", 2),
         ("nullification", 4),
-        ("indulgence", 3),
+        ("indulgence", 1),
         ("crossbow", 2),
         ("blade", 2),
         ("halberd", 1),

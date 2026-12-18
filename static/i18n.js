@@ -190,10 +190,11 @@ window.I18N = {
     testVoiceSample: "Sanguosha! Your turn to play.",
     rulesBody: `
       <ul>
-        <li><b>500G Auction:</b> Bid on the 27 classic Base Sanguosha generals (Shu, Wei, Wu, Qun) to recruit a 5-general lineup. All 5 generals' HP combine into your team HP bar, and all 5 abilities are active.</li>
-        <li><b>Universal Ability Button:</b> Tap any general in your lineup to select them, select any required cards or target, and press <b>Use Ability</b>. Passive abilities trigger automatically.</li>
-        <li><b>Classic Sanguosha Deck:</b> Strike (杀), Dodge (闪), Peach (桃), Wine (酒), Duel (决斗), Ex Nihilo (无中生有), Dismantle (过河拆桥), Steal (顺手牵羊), Barbarian Invasion (南蛮入侵), Archery Attack (万箭齐发), Peach Garden (桃园结义), Nullification (无懈可击), Indulgence (乐不思蜀), Weapons, Armor, and +1/-1 Horses.</li>
-        <li><b>Reinforcement Auctions:</b> Earn +50G per round and +30G per damage dealt. Every 3 rounds, dismiss generals (70% refund) and bid on 3 more from the remaining pool.</li>
+        <li><b>30-Budget Auction:</b> Bid in turn order on the 27 classic Standard Sanguosha generals (hidden reserve prices prevent hoarding). Build a club of up to <b>9 generals</b> (5 active + 4 on the bench).</li>
+        <li><b>Left-to-Right Health &amp; Permanent Death:</b> Your active generals' HP combine into your team HP, and damage hits from <b>left to right</b>. Drag your active generals to set the order (free!). When the leftmost general's HP hits 0, they <b>die permanently</b> (never returning to the market) and their max HP is lost until you recruit or sub in another general.</li>
+        <li><b>Bench Swap &amp; Undo (E):</b> Open <b>Bench</b>, select 1 active general + 1 bench general and press <b>Swap (E)</b> — or drag straight from the bench onto a slot. Made a mistake? Hit <b>Undo Swap</b>.</li>
+        <li><b>Live Transfer Market:</b> Select your own general to put them on the <b>Transfer List</b>, or click any opponent's general to <b>Request Buy / Swap</b> — negotiate live with cash, swap deals + extra money, counter-offers, accept, or decline!</li>
+        <li><b>Pure Standard Deck &amp; Controls:</b> Strike, Dodge, Peach, Duel, Ex Nihilo, Dismantle, Steal, Barbarian Invasion, Archery Attack, Peach Garden, Nullification, Indulgence, Weapons, Armor, and Horses. <b>Right-click</b>, <b>double-click</b>, or <b>drag</b> cards to play; press <b>1–5</b> to select generals, <b>R</b> for abilities, <b>E</b> to swap bench, <b>/</b> for Narrator History, or click <b>Keys</b> to customize.</li>
       </ul>
     `,
   },
@@ -387,10 +388,11 @@ window.I18N = {
     testVoiceSample: "三国杀！轮到你的回合。",
     rulesBody: `
       <ul>
-        <li><b>500金拍卖：</b>竞拍 27 位经典标准版三国杀武将（蜀、魏、吴、群），组建 5 人阵容。5 将体力合体，全部技能同时生效。</li>
-        <li><b>通用技能键：</b>点击任意上阵武将选中他，选好所需手牌或目标后，点击 <b>发动技能</b> 即可触发；锁定技自动触发。</li>
-        <li><b>标准牌堆：</b>【杀】【闪】【桃】【酒】、【决斗】【无中生有】【过河拆桥】【顺手牵羊】【南蛮入侵】【万箭齐发】【桃园结义】【无懈可击】【乐不思蜀】及武器、防具、+1/-1 坐骑。</li>
-        <li><b>增援拍卖：</b>每轮存活 +50金，每造成1点伤害 +30金。每 3 轮开启增援拍卖，可 7 折遣散并竞拍新武将。</li>
+        <li><b>30 预算轮流拍卖：</b>按顺序竞拍 27 位标准版三国杀武将（含隐藏底价），最多可拥有 <b>9 名武将</b>（5 名上阵 + 4 名替补）。</li>
+        <li><b>从左到右承伤与永久阵亡：</b>上阵武将体力合并显示，伤害按<b>从左到右</b>顺序扣除。可自由拖动调整站位（不消耗换人次数）。最左侧武将血量归零即<b>永久阵亡</b>（不再回到市场），失去其体力上限直到补进新武将。</li>
+        <li><b>替补换人与撤销 (E)：</b>打开<b>替补席</b>，选中 1 名场上武将 + 1 名替补后按 <b>换人 (E)</b>，或直接从替补席拖到场上。换错了可点 <b>撤销换人</b>。</li>
+        <li><b>实时转会谈判：</b>选中己方武将可<b>挂牌转会</b>；点击对手武将可发起<b>求购 / 互换</b>，支持纯现金或球员互换加钱，实时还价、接受或拒绝！</li>
+        <li><b>标准牌堆与操作：</b>支持<b>右键出牌</b>、<b>双击出牌</b>、<b>拖拽出牌</b>；快捷键 <b>1–5</b> 切将、<b>R</b> 发动技能、<b>E</b> 换人、<b>/</b> 旁白历史，点击顶部 <b>Keys</b> 可自定义所有按键。</li>
       </ul>
     `,
   },
