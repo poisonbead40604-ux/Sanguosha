@@ -2578,7 +2578,7 @@ class Room:
                     distances[p.id] = self.distance(viewer, p)
 
         return {
-            "app_version": "v36",
+            "app_version": "v37",
             "code": self.code,
             "host_id": self.host_id,
             "phase": self.phase,

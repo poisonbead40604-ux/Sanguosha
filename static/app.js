@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v36";
+const CLIENT_VERSION = "v37";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
@@ -65,7 +65,102 @@ const state = {
   capturingKeybind: null,
   activeModalType: "",
   prevHpByPlayer: {},
+  uiMoveMode: false,
+  uiOffsets: (() => {
+    try {
+      const s = JSON.parse(localStorage.getItem("pk_ui_offsets") || "{}");
+      return s && typeof s === "object" ? s : {};
+    } catch (_) {
+      return {};
+    }
+  })(),
 };
+
+function saveUiOffsets() {
+  try { localStorage.setItem("pk_ui_offsets", JSON.stringify(state.uiOffsets)); } catch (_) {}
+}
+
+function applyUiOffsets() {
+  document.querySelectorAll("[data-move-id]").forEach((el) => {
+    const id = el.dataset.moveId;
+    const off = state.uiOffsets[id];
+    if (off && (off.x || off.y)) {
+      el.style.translate = `${off.x}px ${off.y}px`;
+    } else {
+      el.style.translate = "";
+    }
+  });
+}
+
+function setUiMoveMode(on) {
+  state.uiMoveMode = Boolean(on);
+  document.body.classList.toggle("ui-move-mode", state.uiMoveMode);
+  const btn = document.getElementById("btn-move-ui");
+  if (btn) {
+    btn.classList.toggle("move-active", state.uiMoveMode);
+    btn.textContent = state.uiMoveMode
+      ? (state.lang === "zh" ? "锁定界面" : "Lock UI")
+      : (state.lang === "zh" ? "移动界面" : "Move UI");
+  }
+}
+
+function resetUiLayout() {
+  state.uiOffsets = {};
+  try { localStorage.removeItem("pk_ui_offsets"); } catch (_) {}
+  applyUiOffsets();
+  showToast(state.lang === "zh" ? "界面位置已重置！" : "UI layout reset!", true);
+}
+
+// Smooth zero-snap free-dragging for EVERY singular [data-move-id] element when Move UI is enabled!
+(() => {
+  let activeDrag = null;
+  document.addEventListener("pointerdown", (e) => {
+    if (!state.uiMoveMode) return;
+    if (e.target.closest(".topbar") || e.target.closest(".modal-backdrop")) return;
+    const el = e.target.closest("[data-move-id]");
+    if (!el) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = el.dataset.moveId;
+    const cur = state.uiOffsets[id] || { x: 0, y: 0 };
+    activeDrag = {
+      el,
+      id,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseX: cur.x || 0,
+      baseY: cur.y || 0,
+    };
+    el.classList.add("ui-dragging-now");
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+  }, true);
+
+  document.addEventListener("pointermove", (e) => {
+    if (!activeDrag) return;
+    const nx = Math.round(activeDrag.baseX + (e.clientX - activeDrag.startX));
+    const ny = Math.round(activeDrag.baseY + (e.clientY - activeDrag.startY));
+    state.uiOffsets[activeDrag.id] = { x: nx, y: ny };
+    activeDrag.el.style.translate = `${nx}px ${ny}px`;
+  }, true);
+
+  const endDrag = () => {
+    if (!activeDrag) return;
+    activeDrag.el.classList.remove("ui-dragging-now");
+    saveUiOffsets();
+    activeDrag = null;
+  };
+  document.addEventListener("pointerup", endDrag, true);
+  document.addEventListener("pointercancel", endDrag, true);
+  document.addEventListener("dragstart", (e) => {
+    if (state.uiMoveMode && e.target.closest("[data-move-id]")) e.preventDefault();
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (state.uiMoveMode && !e.target.closest(".topbar") && !e.target.closest(".modal-backdrop") && e.target.closest("[data-move-id]")) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+})();
 
 const DEFAULT_KEYBINDS = {
   char1: "1",
@@ -237,6 +332,14 @@ document.getElementById("btn-sfx").onclick = () => {
 const btnKeybindsTop = document.getElementById("btn-keybinds");
 if (btnKeybindsTop) {
   btnKeybindsTop.onclick = () => openKeybindsModal();
+}
+const btnMoveUi = document.getElementById("btn-move-ui");
+if (btnMoveUi) {
+  btnMoveUi.onclick = () => setUiMoveMode(!state.uiMoveMode);
+}
+const btnResetUi = document.getElementById("btn-reset-ui");
+if (btnResetUi) {
+  btnResetUi.onclick = () => resetUiLayout();
 }
 
 function openNarratorHistoryModal() {
@@ -1172,6 +1275,7 @@ function render() {
     else renderAuction();
   } else if (phase === "battle") renderBattle();
   else if (phase === "gameover") renderGameOver();
+  applyUiOffsets();
 }
 
 function renderAvatarPickerHtml(gender, shirtColor) {
@@ -2200,14 +2304,14 @@ function renderBattle() {
           const eq = me.equipment[slot];
           if (eq) {
             return `
-              <div class="equip-slot-card filled" data-equip-inspect="${eq.uid}">
+              <div class="equip-slot-card filled" data-equip-inspect="${eq.uid}" data-move-id="my_eq_${slot}">
                 <div class="card-corner ${eq.is_red ? "red" : "black"}" style="font-size:9px; padding:1px 3px;">${eq.suit}${eq.rank}</div>
                 <img src="/static/card_images/${eq.id}.png" alt="${escapeHtml(localized(eq, "name"))}" />
                 <div class="equip-slot-name">${localized(eq, "name")}</div>
               </div>
             `;
           }
-          return `<div class="equip-slot-card"><span class="equip-slot-empty-lbl">${lbl}</span></div>`;
+          return `<div class="equip-slot-card" data-move-id="my_eq_${slot}"><span class="equip-slot-empty-lbl">${lbl}</span></div>`;
         })
         .join("")}
     </div>
@@ -2266,8 +2370,8 @@ function renderBattle() {
             const eqs = Object.values(op.equipment).filter(Boolean);
             const manyChars = op.squad.length >= 4;
             return `
-            <div class="opp-zone ${manyChars ? "opp-many-chars" : ""} ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}">
-              <div class="opp-zone-head">
+            <div class="opp-zone ${manyChars ? "opp-many-chars" : ""} ${isTurn ? "active-turn" : ""} ${isValidTarget && !isTgt ? "valid-target" : ""} ${isTgt ? "selected-target" : ""}" data-opp-id="${op.id}" data-move-id="opp_zone_${op.id}">
+              <div class="opp-zone-head" data-move-id="opp_head_${op.id}">
                 <div style="display:flex; align-items:center; gap:7px; min-width:0;">
                   <div class="mini-person-wrap" style="width:30px; height:30px; border-color:${op.shirt_color};">
                     ${renderMiniPersonSVG(op.gender, op.shirt_color, 26)}
@@ -2298,7 +2402,7 @@ function renderBattle() {
                         const listedPrice = op.listed_generals ? op.listed_generals[s.id] : null;
                         const curHp = s.cur_hp != null ? s.cur_hp : s.hp;
                         return `
-                    <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" style="border-color:${listedPrice ? "#eab308" : s.color};">
+                    <div class="opp-char-card" data-opp-gen="${op.id}:${s.id}" data-move-id="opp_gen_${op.id}_${s.id}" style="border-color:${listedPrice ? "#eab308" : s.color};">
                       ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
                       ${oidx === 0 ? `<span class="char-front-tag">FRONT</span>` : ""}
                       <span class="char-hp-badge">${curHp}/${s.hp}</span>
@@ -2322,7 +2426,7 @@ function renderBattle() {
                     ${eqs
                       .map(
                         (e) => `
-                      <div class="opp-eq-card" data-opp-eq="${op.id}:${e.uid}">
+                      <div class="opp-eq-card" data-opp-eq="${op.id}:${e.uid}" data-move-id="opp_eq_${op.id}_${e.slot || e.id}">
                         <div class="card-corner ${e.is_red ? "red" : "black"}" style="font-size:9px; padding:1px 3px;">${e.suit}${e.rank}</div>
                         <img src="/static/card_images/${e.id}.png" alt="${escapeHtml(localized(e, "name"))}" />
                         <div class="opp-eq-name">${localized(e, "name")}</div>
@@ -2349,7 +2453,7 @@ function renderBattle() {
       <!-- CENTER: Open Wooden Table ("Where cards go") -->
       <div class="board-center ${canDropCenter ? "drop-zone-active" : ""}" id="board-center-drop">
         <div class="center-play-row">
-          <div class="deck-stack-wrap">
+          <div class="deck-stack-wrap" data-move-id="center_deck">
             <div class="deck-stack-physical ${isDraw ? "can-draw" : ""}" id="physical-deck-stack">
               <div class="deck-seal">杀</div>
               <div class="deck-count-lbl">${g.deck_count}</div>
@@ -2357,9 +2461,9 @@ function renderBattle() {
             </div>
             ${hasZhangLiaoSteal ? `<button class="btn btn-sm btn-accent" id="btn-draw-tuxi">${t("drawTuxiBtn")}</button>` : ""}
           </div>
-          ${playedCardHtml}
+          <div data-move-id="center_pile">${playedCardHtml}</div>
         </div>
-        ${guidePillHtml}
+        <div data-move-id="center_callout">${guidePillHtml}</div>
       </div>
 
       <!-- BOTTOM: YOUR SIDE (Exact Wireframe: HP+Judgement above Cards, Characters next to Cards, Buttons next to Characters, Weapons/Horses vertically on Right!) -->
@@ -2367,7 +2471,7 @@ function renderBattle() {
         <div class="my-left-main">
           <!-- Right ABOVE Cards: Health Left + Judgement -->
           <div class="my-above-cards">
-            <div class="my-hp-pill">
+            <div class="my-hp-pill" data-move-id="my_hp_pill">
               <div class="mini-person-wrap" style="width:26px; height:26px; border-color:${me.shirt_color};">
                 ${renderMiniPersonSVG(me.gender, me.shirt_color, 22)}
               </div>
@@ -2383,7 +2487,7 @@ function renderBattle() {
                 ? me.judgments
                     .map(
                       (j) => `
-                <div class="my-judgement-card" title="${escapeHtml(localized(j, "desc"))}">
+                <div class="my-judgement-card" data-move-id="my_judg_${j.id}" title="${escapeHtml(localized(j, "desc"))}">
                   <img src="/static/card_images/${j.id}.png" alt="${escapeHtml(localized(j, "name"))}" />
                   <span>${localized(j, "name")}</span>
                 </div>
@@ -2454,7 +2558,7 @@ function renderBattle() {
                     const curHp = b.cur_hp != null ? b.cur_hp : b.hp;
                     const listedPrice = me.listed_generals ? me.listed_generals[b.id] : null;
                     return `
-                <div class="bench-card ${state.subBenchId === b.id ? "sub-selected" : ""}" data-bench-id="${b.id}" draggable="true" style="border-color:${listedPrice ? "#eab308" : b.color};">
+                <div class="bench-card ${state.subBenchId === b.id ? "sub-selected" : ""}" data-bench-id="${b.id}" data-move-id="my_bench_${b.id}" draggable="true" style="border-color:${listedPrice ? "#eab308" : b.color};">
                   ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
                   <span class="char-hp-badge" style="bottom:22px;">${curHp}/${b.hp}</span>
                   <img src="/api/player-photo/${b.id}" alt="${escapeHtml(localized(b, "name"))}" />
@@ -2480,14 +2584,14 @@ function renderBattle() {
             <!-- Hand Cards -->
             <div class="my-hand-strip">
               ${me.hand
-                .map((c) => {
+                .map((c, cidx) => {
                   const isSel = state.selectedCards.includes(c.uid);
                   const hlResp = isResponder && isValidResponseCard(c, g.pending.type, me);
                   const dimCard = isResponder && !hlResp;
                   const svg = (window.CARD_ART && window.CARD_ART[c.id]) || "";
                   const selCls = isSel ? (isDiscard ? "selected-discard" : "selected") : "";
                   return `
-                  <div class="sgs-card ${c.category} ${selCls} ${hlResp ? "highlight-resp" : ""} ${dimCard ? "dimmed" : ""}" data-card-uid="${c.uid}" draggable="${isPlay ? "true" : "false"}">
+                  <div class="sgs-card ${c.category} ${selCls} ${hlResp ? "highlight-resp" : ""} ${dimCard ? "dimmed" : ""}" data-card-uid="${c.uid}" data-move-id="my_hand_${cidx}" draggable="${isPlay ? "true" : "false"}">
                     <div class="card-corner ${c.is_red ? "red" : "black"}">${c.suit}${c.rank}</div>
                     ${isSel ? `<div class="card-sel-badge ${isDiscard ? "discard" : ""}">${isDiscard ? "✕" : "✓"}</div>` : ""}
                     <div class="card-art-box">
@@ -2519,7 +2623,7 @@ function renderBattle() {
                     ? "∞"
                     : "";
                   return `
-                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" draggable="true" style="border-color:${isSel ? "#f59e0b" : listedPrice ? "#eab308" : s.color};">
+                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" data-move-id="my_char_${s.id}" draggable="true" style="border-color:${isSel ? "#f59e0b" : listedPrice ? "#eab308" : s.color};">
                     <span class="my-char-hotkey">${escapeHtml(formatKeyLabel(state.keybinds["char" + (idx + 1)]))}</span>
                     ${typeLbl ? `<span class="my-char-tag badge-${s.skill_type}">${typeLbl}</span>` : ""}
                     ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
@@ -2537,7 +2641,7 @@ function renderBattle() {
             </div>
 
             <!-- Minimalist Action Buttons right next to Characters -->
-            <div class="my-buttons-cluster">
+            <div class="my-buttons-cluster" data-move-id="my_buttons">
               ${
                 isDraw
                   ? `<button class="btn btn-primary" id="btn-draw-now">${t("tapDeckDraw")}</button>`
@@ -3640,10 +3744,16 @@ document.addEventListener("keydown", (e) => {
   const key = normalizeKey(e.key);
   const kb = state.keybinds || DEFAULT_KEYBINDS;
 
-  // Escape closes any open modal
-  if (e.key === "Escape" && !$modalBackdrop.classList.contains("hidden")) {
-    closeModal();
-    return;
+  // Escape exits Move UI mode or closes any open modal
+  if (e.key === "Escape") {
+    if (state.uiMoveMode) {
+      setUiMoveMode(false);
+      return;
+    }
+    if (!$modalBackdrop.classList.contains("hidden")) {
+      closeModal();
+      return;
+    }
   }
 
   // Narrator History toggle (default: /) works anytime in a game (and toggles closed if already open!)

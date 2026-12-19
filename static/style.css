@@ -2203,3 +2203,25 @@ html, body {
   cursor: default;
 }
 
+/* ================= FREE-MOVE UI LAYOUT MODE (ZERO SNAPPING) ================= */
+body.ui-move-mode [data-move-id] {
+  cursor: move !important;
+  touch-action: none !important;
+  user-select: none !important;
+  outline: 1px dashed rgba(250, 204, 21, 0.42);
+  outline-offset: 1px;
+}
+body.ui-move-mode [data-move-id]:hover {
+  outline: 1.5px solid rgba(250, 204, 21, 0.85);
+}
+body.ui-move-mode [data-move-id].ui-dragging-now {
+  z-index: 250 !important;
+  outline: 2px solid #4ade80 !important;
+}
+.pill-btn.move-active {
+  background: #eab308;
+  color: #090b10;
+  border-color: #fef08a;
+  font-weight: 800;
+}
+
