@@ -1058,7 +1058,7 @@ class Room:
         p.squad = [by_id[i] for i in order_ids]
         return None
 
-    def sub_player(self, pid: str, bench_id: str, active_id: str) -> str | None:
+    def sub_player(self, pid: str, bench_id: str, active_id: str | None = None) -> str | None:
         if self.phase != "battle" or self.turn_phase != "play":
             return "You can only swap during your Play phase."
         p = self.current_player()
@@ -1067,8 +1067,27 @@ class Room:
         if p.sub_used:
             return "Already swapped a general this turn (use Undo Swap first if you want to change it)."
         b_idx = next((i for i, s in enumerate(p.bench) if s["id"] == bench_id), None)
+        if b_idx is None:
+            return "Invalid bench general selection."
+
+        # Bring bench general into an EMPTY active slot (up to SQUAD_SIZE = 5)!
+        if not active_id or active_id == "__empty__":
+            if len(p.squad) >= SQUAD_SIZE:
+                return "Active squad is full (5/5) — pick an active general to swap with."
+            sub_in = p.bench.pop(b_idx)
+            p.squad.append(sub_in)
+            p.sub_used = True
+            p.last_sub = {"active_id": sub_in["id"], "bench_id": None}
+            p.recalc_max_hp()
+            self.log(
+                f"{p.name} brought {sub_in['name_en']} off the bench into an empty slot!",
+                f"{p.name} 从替补席派上了 {sub_in['name_zh']}！",
+                "skill",
+            )
+            return None
+
         a_idx = next((i for i, s in enumerate(p.squad) if s["id"] == active_id), None)
-        if b_idx is None or a_idx is None:
+        if a_idx is None:
             return "Invalid swap selection."
 
         sub_in = p.bench[b_idx]
@@ -1094,8 +1113,26 @@ class Room:
         if not p.last_sub:
             return "No swap to undo this turn."
         a_idx = next((i for i, s in enumerate(p.squad) if s["id"] == p.last_sub["active_id"]), None)
+        if a_idx is None:
+            p.last_sub = None
+            return "Cannot undo swap."
+
+        # Undo bringing someone into an empty slot -> send them back to bench
+        if p.last_sub["bench_id"] is None:
+            prev_in = p.squad.pop(a_idx)
+            p.bench.append(prev_in)
+            p.sub_used = False
+            p.last_sub = None
+            p.recalc_max_hp()
+            self.log(
+                f"{p.name} undid sub ({prev_in['name_en']} returned to bench).",
+                f"{p.name} 撤销换人（{prev_in['name_zh']} 回到替补席）。",
+                "info",
+            )
+            return None
+
         b_idx = next((i for i, s in enumerate(p.bench) if s["id"] == p.last_sub["bench_id"]), None)
-        if a_idx is None or b_idx is None:
+        if b_idx is None:
             p.last_sub = None
             return "Cannot undo swap."
         prev_in = p.squad[a_idx]
@@ -2578,7 +2615,7 @@ class Room:
                     distances[p.id] = self.distance(viewer, p)
 
         return {
-            "app_version": "v38",
+            "app_version": "v39",
             "code": self.code,
             "host_id": self.host_id,
             "phase": self.phase,

@@ -2244,4 +2244,32 @@ body.ui-move-mode [data-move-id].ui-dragging-now {
   border-color: #fef08a;
   font-weight: 800;
 }
+.empty-squad-slot {
+  width: 92px;
+  min-width: 92px;
+  height: 134px;
+  border-radius: 4px;
+  border: 1.5px dashed rgba(96, 165, 250, 0.55);
+  background: rgba(15, 23, 42, 0.34);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: #93c5fd;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+  padding: 6px;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, transform 0.12s;
+}
+.empty-squad-slot:hover,
+.empty-squad-slot.reorder-over,
+.empty-squad-slot.selected-general {
+  border-color: #4ade80;
+  background: rgba(21, 128, 61, 0.24);
+  color: #dcfce7;
+  transform: translateY(-3px);
+}
 

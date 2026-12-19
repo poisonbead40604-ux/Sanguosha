@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v38";
+const CLIENT_VERSION = "v39";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
@@ -2570,9 +2570,18 @@ function renderBattle() {
                   }
                 )
                 .join("")}
-              <button type="button" class="btn btn-sm btn-primary" id="btn-do-swap" ${!(isPlay && !me.sub_used && state.subBenchId && state.selectedGeneralId) ? "disabled" : ""}>
-                ${state.lang === "zh" ? "换人" : "Swap"} (${formatKeyLabel(state.keybinds.swapBench)})
+              <button type="button" class="btn btn-sm btn-primary" id="btn-do-swap" ${!(isPlay && !me.sub_used && state.subBenchId && (state.selectedGeneralId || me.squad.length < 5)) ? "disabled" : ""}>
+                ${
+                  state.selectedGeneralId === "__empty__" || (!state.selectedGeneralId && me.squad.length < 5)
+                    ? (state.lang === "zh" ? "补位上场" : "Bring In")
+                    : (state.lang === "zh" ? "换人" : "Swap")
+                } (${formatKeyLabel(state.keybinds.swapBench)})
               </button>
+              ${
+                me.squad.length < 5 && state.subBenchId && isPlay && !me.sub_used
+                  ? `<button type="button" class="btn btn-sm btn-accent" id="btn-sub-empty">${state.lang === "zh" ? "直接补空位" : "Fill Empty Slot"}</button>`
+                  : ""
+              }
               ${state.subBenchId ? `<button type="button" class="btn btn-sm btn-outline" id="btn-cancel-sub">${state.lang === "zh" ? "取消" : "Cancel"}</button>` : ""}
             </div>
           `
@@ -2638,6 +2647,17 @@ function renderBattle() {
                 `;
                 })
                 .join("")}
+              ${
+                me.squad.length < 5 && me.bench.length > 0
+                  ? `
+                <div class="empty-squad-slot ${state.selectedGeneralId === "__empty__" ? "selected-general" : ""}" id="empty-squad-slot" data-move-id="my_empty_slot">
+                  <div style="font-size:20px; line-height:1;">+</div>
+                  <div>${state.lang === "zh" ? "空位上场" : "Empty Slot"}</div>
+                  <div style="font-size:9.5px; opacity:0.8;">${state.lang === "zh" ? "拖入或点击" : "Drop / Click"}</div>
+                </div>
+              `
+                  : ""
+              }
             </div>
 
             <!-- Minimalist Action Buttons right next to Characters -->
@@ -2806,9 +2826,51 @@ function renderBattle() {
   const btnDoSwap = document.getElementById("btn-do-swap");
   if (btnDoSwap) {
     btnDoSwap.onclick = () => {
-      if (!isPlay || me.sub_used || !state.subBenchId || !state.selectedGeneralId) return;
-      sendAction({ action: "sub_player", bench_id: state.subBenchId, active_id: state.selectedGeneralId });
+      if (!isPlay || me.sub_used || !state.subBenchId) return;
+      const targetActive = state.selectedGeneralId || (me.squad.length < 5 ? "__empty__" : null);
+      if (!targetActive) return;
+      sendAction({ action: "sub_player", bench_id: state.subBenchId, active_id: targetActive });
       state.subBenchId = null;
+      if (state.selectedGeneralId === "__empty__") state.selectedGeneralId = null;
+    };
+  }
+  const btnSubEmpty = document.getElementById("btn-sub-empty");
+  if (btnSubEmpty) {
+    btnSubEmpty.onclick = () => {
+      if (!isPlay || me.sub_used || !state.subBenchId || me.squad.length >= 5) return;
+      sendAction({ action: "sub_player", bench_id: state.subBenchId, active_id: "__empty__" });
+      state.subBenchId = null;
+      if (state.selectedGeneralId === "__empty__") state.selectedGeneralId = null;
+    };
+  }
+  const emptySlotEl = document.getElementById("empty-squad-slot");
+  if (emptySlotEl) {
+    emptySlotEl.onclick = () => {
+      if (isPlay && !me.sub_used && state.subBenchId) {
+        sendAction({ action: "sub_player", bench_id: state.subBenchId, active_id: "__empty__" });
+        state.subBenchId = null;
+        return;
+      }
+      state.selectedGeneralId = "__empty__";
+      state.benchOpen = true;
+      render();
+    };
+    emptySlotEl.ondragover = (e) => {
+      if (state._dragBenchId) {
+        e.preventDefault();
+        emptySlotEl.classList.add("reorder-over");
+      }
+    };
+    emptySlotEl.ondragleave = () => emptySlotEl.classList.remove("reorder-over");
+    emptySlotEl.ondrop = (e) => {
+      e.preventDefault();
+      emptySlotEl.classList.remove("reorder-over");
+      if (state._dragBenchId) {
+        const bid = state._dragBenchId;
+        state._dragBenchId = null;
+        sendAction({ action: "sub_player", bench_id: bid, active_id: "__empty__" });
+        state.subBenchId = null;
+      }
     };
   }
   const btnUndoSub = document.getElementById("btn-undo-sub");
