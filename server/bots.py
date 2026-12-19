@@ -71,6 +71,10 @@ def _bot_respond(room: Room, bot: Player) -> bool:
     pend = room.pending
     ptype = pend["type"]
 
+    if ptype == "kill_capture":
+        room.respond(bot.id, None)
+        return True
+
     if ptype == "ganglie_choice":
         if len(bot.hand) >= 3 and bot.hp <= 4:
             room.respond(bot.id, discard_uids=[bot.hand[0]["uid"], bot.hand[1]["uid"]])

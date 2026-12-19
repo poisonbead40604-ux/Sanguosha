@@ -2031,6 +2031,51 @@ class Room:
             self._resolve_decline()
             return None
 
+        # Kill-Capture (Recruit/Replace defeated general for FREE!)
+        if ptype == "kill_capture":
+            captured = pend.get("captured_general")
+            after_aoe = pend.get("resume_aoe")
+            if captured and card_uid:
+                recruited = copy.deepcopy(captured)
+                recruited["cur_hp"] = recruited["hp"]
+                recruited["bought_price"] = 0
+                if card_uid == "__direct_recruit__":
+                    if len(responder.squad) + len(responder.bench) >= SQUAD_SIZE + MAX_BENCH:
+                        return "Your club is full — pick a general to sell & replace instead."
+                    if len(responder.squad) < SQUAD_SIZE:
+                        responder.squad.append(recruited)
+                    else:
+                        responder.bench.append(recruited)
+                    responder.recalc_max_hp()
+                    en_c = f"{responder.name} captured & recruited {recruited['name_en']} for FREE!"
+                    zh_c = f"{responder.name} 免费收降了 {recruited['name_zh']}！"
+                    self.log(en_c, zh_c, "highlight")
+                    self.emit_event("sold", en_c, zh_c)
+                else:
+                    loc, idx, sold = self._find_owned_general(responder, card_uid)
+                    if not sold:
+                        return "Select one of your generals to sell and replace."
+                    refund = max(1, round(sold.get("bought_price", sold.get("hidden_reserve", 4)) * 0.7))
+                    responder.budget += refund
+                    responder.listed_generals.pop(sold["id"], None)
+                    (responder.squad if loc == "squad" else responder.bench)[idx] = recruited
+                    self.free_agents.append(copy.deepcopy(ROSTER_BY_ID[sold["id"]]))
+                    responder.recalc_max_hp()
+                    en_c = f"{responder.name} sold {sold['name_en']} (+{refund}) and replaced them with {recruited['name_en']} for FREE!"
+                    zh_c = f"{responder.name} 卖掉 {sold['name_zh']}（+{refund}），免费换上了 {recruited['name_zh']}！"
+                    self.log(en_c, zh_c, "highlight")
+                    self.emit_event("sold", en_c, zh_c)
+                self.pending = None
+                if after_aoe:
+                    self._start_aoe_next(after_aoe["source_id"], after_aoe["card"], after_aoe["queue"])
+                else:
+                    self.turn_phase = "play"
+                    self._bot_next_action_at = time.time() + 1.2
+                return None
+            # Declined capture -> permanent death!
+            self._resolve_decline()
+            return None
+
         # Green Dragon Blade FREE follow-up Strike (no card spent from hand, repeatable!)
         if ptype == "blade_followup" and card_uid == "__free_blade_strike__":
             tgt = self.get_player(pend.get("target_id"))
@@ -2200,6 +2245,19 @@ class Room:
         responder = self.get_player(pend["responder_id"])
         source = self.get_player(pend.get("source_id"))
 
+        if ptype == "kill_capture":
+            captured = pend.get("captured_general")
+            after_aoe = pend.get("resume_aoe")
+            if captured:
+                self.dead_generals.add(captured["id"])
+            self.pending = None
+            if after_aoe:
+                self._start_aoe_next(after_aoe["source_id"], after_aoe["card"], after_aoe["queue"])
+            else:
+                self.turn_phase = "play"
+                self._bot_next_action_at = time.time() + 1.2
+            return
+
         if ptype == "ganglie_choice":
             after_aoe = pend.get("resume_aoe")
             self.pending = None
@@ -2280,26 +2338,27 @@ class Room:
                     self.turn_phase = "play"
                     self._bot_next_action_at = time.time() + 0.9
 
-    def _deduct_hp_left_to_right(self, target: Player, amount: int):
-        """Deduct HP starting from the leftmost general. Dead generals leave permanently (never return to market)."""
+    def _deduct_hp_left_to_right(self, target: Player, amount: int) -> list[dict]:
+        """Deduct HP starting from the leftmost general. Returns list of fallen generals."""
         target.ensure_general_hps()
+        fallen_list: list[dict] = []
         if not target.squad:
             target.hp -= amount
-            return
+            return fallen_list
         # If this damage kills ALL remaining active generals, keep the final general at <= 0 so Dying/Peach can save them!
         total_after = target.hp - amount
         if total_after <= 0:
             while len(target.squad) > 1:
                 fallen = target.squad.pop(0)
-                self.dead_generals.add(fallen["id"])
+                fallen_list.append(fallen)
                 target.listed_generals.pop(fallen["id"], None)
-                en_f = f"💀 {target.name}'s {fallen['name_en']} has fallen permanently!"
-                zh_f = f"💀 {target.name} 的 {fallen['name_zh']} 阵亡退场！"
+                en_f = f"💀 {target.name}'s {fallen['name_en']} has fallen!"
+                zh_f = f"💀 {target.name} 的 {fallen['name_zh']} 阵亡！"
                 self.log(en_f, zh_f, "damage")
                 self.emit_event("kill", en_f, zh_f)
             target.squad[0]["cur_hp"] = total_after
             target.recalc_max_hp()
-            return
+            return fallen_list
 
         rem = amount
         while rem > 0 and target.squad:
@@ -2308,16 +2367,17 @@ class Room:
                 rem -= front["cur_hp"]
                 front["cur_hp"] = 0
                 fallen = target.squad.pop(0)
-                self.dead_generals.add(fallen["id"])
+                fallen_list.append(fallen)
                 target.listed_generals.pop(fallen["id"], None)
-                en_f = f"💀 {target.name}'s {fallen['name_en']} has fallen permanently!"
-                zh_f = f"💀 {target.name} 的 {fallen['name_zh']} 阵亡退场！"
+                en_f = f"💀 {target.name}'s {fallen['name_en']} has fallen!"
+                zh_f = f"💀 {target.name} 的 {fallen['name_zh']} 阵亡！"
                 self.log(en_f, zh_f, "damage")
                 self.emit_event("kill", en_f, zh_f)
             else:
                 front["cur_hp"] -= rem
                 rem = 0
         target.recalc_max_hp()
+        return fallen_list
 
     def _apply_damage(
         self,
@@ -2327,7 +2387,7 @@ class Room:
         resume_aoe: dict | None = None,
         is_recoil: bool = False,
     ) -> bool:
-        self._deduct_hp_left_to_right(target, amount)
+        fallen_list = self._deduct_hp_left_to_right(target, amount)
         en_dmg = f"{target.name} lost {amount} HP! ({max(0, target.hp)} left)"
         zh_dmg = f"{target.name} 失去了 {amount} 点体力（剩余 {max(0, target.hp)}）！"
         self.log(en_dmg, zh_dmg, "damage")
@@ -2411,6 +2471,25 @@ class Room:
                 self._resolve_decline()
                 return True
 
+        # If an enemy killed one of target's generals (and no other prompt is active), offer full-screen Kill-Capture!
+        if fallen_list:
+            if source and source.alive and source.id != target.id and not source.is_bot and self.pending is None:
+                # Offer the last fallen general for free capture/replace; any earlier ones die permanently
+                for prev_f in fallen_list[:-1]:
+                    self.dead_generals.add(prev_f["id"])
+                cap = fallen_list[-1]
+                self._set_pending({
+                    "type": "kill_capture",
+                    "responder_id": source.id,
+                    "source_id": target.id,
+                    "captured_general": cap,
+                    "resume_aoe": resume_aoe,
+                })
+                return True
+            else:
+                for f in fallen_list:
+                    self.dead_generals.add(f["id"])
+
         self._bot_next_action_at = time.time() + 0.9
         return False
 
@@ -2485,6 +2564,7 @@ class Room:
                 "source_id": self.pending.get("source_id"),
                 "target_id": self.pending.get("target_id"),
                 "card": self.pending.get("card"),
+                "captured_general": self.pending.get("captured_general"),
                 "damage": self.pending.get("damage", 1),
                 "can_bagua": bool(self.pending.get("can_bagua")),
                 "seconds_left": max(0, round(self.pending["expires_at"] - now, 1)),

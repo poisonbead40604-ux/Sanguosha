@@ -1955,9 +1955,70 @@ function renderBattle() {
         ganglie_choice: "respGanglie",
       }[ptype];
       const validCards = me.hand.filter((c) => isValidResponseCard(c, ptype, me));
-      const isAmber = ptype === "blade_followup" || ptype === "trick_nullify";
+      const isAmber = ptype === "blade_followup" || ptype === "trick_nullify" || ptype === "kill_capture";
 
-      responseHtml = `
+      if (ptype === "kill_capture" && g.pending.captured_general) {
+        const cap = g.pending.captured_general;
+        const myOwned = [...me.squad, ...me.bench];
+        const hasOpenSlot = myOwned.length < 9;
+        responseHtml = `
+          <div class="fullscreen-prompt">
+            <div class="fullscreen-prompt-box amber">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <span class="badge badge-host">${state.lang === "zh" ? "击杀收降 · 免费替换" : "KILL CAPTURE · FREE REPLACE"}</span>
+                <span id="live-timer-txt" style="font-weight:800; color:#fde047; font-size:15px;">${Math.ceil(g.pending.seconds_left)}s</span>
+              </div>
+              <div class="timer-bar-wrap" style="margin-bottom:12px;">
+                <div id="live-timer-bar" class="timer-bar-fill" style="width:${Math.min(100, (g.pending.seconds_left / 25) * 100)}%"></div>
+              </div>
+
+              <div class="fs-title">
+                ${state.lang === "zh" ? `你击败了 ${localized(cap, "name")}！卖掉己方1名武将并免费替换他？` : `You defeated ${localized(cap, "name")}! Sell 1 of your generals to replace them for FREE?`}
+              </div>
+
+              <div style="display:flex; justify-content:center; align-items:center; gap:12px; margin:10px 0; padding:10px; border-radius:4px; background:rgba(255,255,255,0.05); border:1px solid rgba(234,179,8,0.45); text-align:left;">
+                <img src="/api/player-photo/${cap.id}" style="width:66px; height:90px; object-fit:cover; object-position:top; border-radius:4px; border:2px solid #eab308;" />
+                <div>
+                  <div style="font-weight:900; font-size:16px; color:#fde047;">${localized(cap, "name")} · ❤️ ${cap.hp}/${cap.hp}</div>
+                  <div style="font-weight:700; font-size:12.5px; color:#fff; margin-top:2px;">${localized(cap, "skill_name")}</div>
+                  <div style="font-size:12px; color:#cbd5e1; margin-top:3px; line-height:1.35;">${localized(cap, "skill_desc")}</div>
+                </div>
+              </div>
+
+              <div style="font-size:12px; color:var(--muted); margin:8px 0 6px;">
+                ${state.lang === "zh" ? "点击下方任意一名己方武将，立即卖掉（返还70%）并免费换上他：" : "Click any of your generals below to sell them (70% refund) & replace for FREE:"}
+              </div>
+
+              <div class="fs-cards-row" style="margin:8px 0 12px;">
+                ${myOwned
+                  .map(
+                    (s) => `
+                  <div class="my-char-card" data-fs-card="${s.id}" style="width:88px; height:124px; border-color:${s.color}; cursor:pointer;">
+                    <span class="char-hp-badge">${s.cur_hp ?? s.hp}/${s.hp}</span>
+                    <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
+                    <div class="my-char-footer">
+                      <div class="my-char-name">${localized(s, "name")}</div>
+                      <div class="my-char-skill">${state.lang === "zh" ? "卖掉替换" : "Sell & Swap"}</div>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+
+              <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:8px;">
+                ${
+                  hasOpenSlot
+                    ? `<button class="btn btn-primary" data-fs-card="__direct_recruit__">${state.lang === "zh" ? "直接免费招募（不卖人）" : "Recruit Directly (Free)"}</button>`
+                    : ""
+                }
+                <button class="btn btn-outline" id="btn-resp-decline">${state.lang === "zh" ? "放弃（让他阵亡）" : "Pass (Let Fall)"}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        responseHtml = `
         <div class="fullscreen-prompt">
           <div class="fullscreen-prompt-box ${isAmber ? "amber" : ""}">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -2028,6 +2089,7 @@ function renderBattle() {
           </div>
         </div>
       `;
+      }
     } else {
       responseHtml = `
         <div class="panel" style="padding:9px; font-size:13px; text-align:center;">
@@ -2335,6 +2397,27 @@ function renderBattle() {
                 : ""
             }
             ${
+              selGen && me.squad.length > 1
+                ? (() => {
+                    const sIdx = me.squad.findIndex((s) => s.id === selGen.id);
+                    return `
+                      <div class="reorder-arrows-bar">
+                        <button type="button" class="reorder-arrow-btn" id="btn-move-left" ${sIdx <= 0 ? "disabled" : ""} title="${state.lang === "zh" ? "向左移（更靠前）" : "Move Left (closer to FRONT)"}">◀</button>
+                        <button type="button" class="reorder-arrow-btn" id="btn-move-right" ${sIdx < 0 || sIdx >= me.squad.length - 1 ? "disabled" : ""} title="${state.lang === "zh" ? "向右移（更靠后）" : "Move Right"}">▶</button>
+                      </div>
+                    `;
+                  })()
+                : ""
+            }
+            ${
+              (() => {
+                const listedCount = g.players.reduce((acc, pl) => acc + (pl.alive && pl.listed_generals ? Object.keys(pl.listed_generals).length : 0), 0);
+                return `<button type="button" class="btn btn-sm ${listedCount > 0 ? "btn-accent" : "btn-outline"}" id="btn-open-market">
+                  ${state.lang === "zh" ? `转会市场 (${listedCount})` : `Market (${listedCount})`}
+                </button>`;
+              })()
+            }
+            ${
               selGen || state.subBenchId
                 ? (() => {
                     const targetGenId = state.subBenchId || selGen.id;
@@ -2623,6 +2706,74 @@ function renderBattle() {
       const rid = btnListGen.dataset.listGen;
       if (!rid) return;
       sendAction({ action: "toggle_transfer_list", roster_id: rid });
+    };
+  }
+  const moveSelectedSquad = (dir) => {
+    if (!selGen) return;
+    const ids = me.squad.map((s) => s.id);
+    const i = ids.indexOf(selGen.id);
+    const ni = i + dir;
+    if (i < 0 || ni < 0 || ni >= ids.length) return;
+    [ids[i], ids[ni]] = [ids[ni], ids[i]];
+    sendAction({ action: "reorder_squad", order_ids: ids });
+  };
+  const btnMoveL = document.getElementById("btn-move-left");
+  if (btnMoveL) btnMoveL.onclick = () => moveSelectedSquad(-1);
+  const btnMoveR = document.getElementById("btn-move-right");
+  if (btnMoveR) btnMoveR.onclick = () => moveSelectedSquad(1);
+
+  const btnMarket = document.getElementById("btn-open-market");
+  if (btnMarket) {
+    btnMarket.onclick = () => {
+      const listings = [];
+      for (const pl of g.players) {
+        if (!pl.alive || !pl.listed_generals) continue;
+        for (const [gid, price] of Object.entries(pl.listed_generals)) {
+          const st = [...pl.squad, ...pl.bench].find((x) => x.id === gid);
+          if (st) listings.push({ owner: pl, star: st, price });
+        }
+      }
+      const html = listings.length
+        ? `
+          <div style="display:flex; flex-direction:column; gap:8px; max-height:58dvh; overflow-y:auto;">
+            ${listings
+              .map(
+                ({ owner, star, price }) => `
+              <div class="friend-row" style="padding:8px 10px; border:1px solid rgba(234,179,8,0.4); border-radius:4px; background:rgba(255,255,255,0.04);">
+                <div class="trade-gen-preview">
+                  <img src="/api/player-photo/${star.id}" alt="" />
+                  <div>
+                    <div style="font-weight:800; font-size:13.5px;">${localized(star, "name")} · ❤️ ${star.cur_hp ?? star.hp}/${star.hp}</div>
+                    <div style="font-size:11.5px; color:var(--muted);">${escapeHtml(owner.name)} · ${state.lang === "zh" ? "标价" : "Asking"} <strong style="color:#fde047;">${price}</strong></div>
+                  </div>
+                </div>
+                ${
+                  owner.id === me.id
+                    ? `<button type="button" class="btn btn-sm btn-outline" data-mkt-unlist="${star.id}">${state.lang === "zh" ? "撤回" : "Unlist"}</button>`
+                    : `<button type="button" class="btn btn-sm btn-primary" data-mkt-buy="${owner.id}:${star.id}">${state.lang === "zh" ? "谈判" : "Offer"}</button>`
+                }
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        `
+        : `<p style="font-size:13px; color:var(--muted); margin:4px 0;">${state.lang === "zh" ? "暂无挂牌武将。你可以选中己方武将点【挂牌转会】，或直接点击任意对手武将发起求购！" : "No generals listed yet. Select any of your generals to Transfer List them, or tap any opponent's general card directly to make an offer!"}</p>`;
+      openModal(state.lang === "zh" ? "实时转会市场" : "Live Transfer Market", html);
+      document.querySelectorAll("[data-mkt-unlist]").forEach((b) => {
+        b.onclick = () => {
+          closeModal();
+          sendAction({ action: "toggle_transfer_list", roster_id: b.dataset.mktUnlist });
+        };
+      });
+      document.querySelectorAll("[data-mkt-buy]").forEach((b) => {
+        b.onclick = () => {
+          const [oid, sid] = b.dataset.mktBuy.split(":");
+          const op = g.players.find((p) => p.id === oid);
+          const st = op ? [...op.squad, ...op.bench].find((x) => x.id === sid) : null;
+          if (op && st) openProposeTradeModal(op, st);
+        };
+      });
     };
   }
   document.querySelectorAll("[data-bench-id]").forEach((el) => {
