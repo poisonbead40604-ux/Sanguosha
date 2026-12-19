@@ -23,6 +23,7 @@ from server.roster import ROSTER_BY_ID
 
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
+APP_VERSION = "v35"
 
 ROOMS: dict[str, Room] = {}
 CONNECTIONS: dict[str, dict[str, WebSocket]] = {}
@@ -270,7 +271,7 @@ async def index(request):
 
 async def server_info(request):
     port = int(os.environ.get("PORT", "8000"))
-    return JSONResponse({"lan_ip": get_lan_ip(), "port": port})
+    return JSONResponse({"lan_ip": get_lan_ip(), "port": port, "app_version": APP_VERSION})
 
 
 async def ws_endpoint(ws: WebSocket):
@@ -541,7 +542,9 @@ class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
         if request.url.path == "/" or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
-            response.headers["Cache-Control"] = "no-store, must-revalidate"
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
         return response
 
 

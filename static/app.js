@@ -1,4 +1,13 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
+const CLIENT_VERSION = "v35";
+
+function checkVersionAndReload(serverVer) {
+  if (!serverVer || serverVer === CLIENT_VERSION) return;
+  const u = new URL(location.href);
+  if (u.searchParams.get("_v") === serverVer) return;
+  u.searchParams.set("_v", serverVer);
+  location.replace(u.toString());
+}
 
 const SHIRT_COLORS = [
   "#dc2626",
@@ -391,7 +400,7 @@ document.getElementById("btn-lang").onclick = () => {
 
 function updateTopbar() {
   document.getElementById("brand-title").textContent = t("title");
-  document.getElementById("brand-sub").textContent = t("subtitle");
+  document.getElementById("brand-sub").textContent = `${t("subtitle")} · ${CLIENT_VERSION}`;
   document.getElementById("btn-rules").textContent = t("rulesBtn");
   document.getElementById("btn-leaderboard").textContent = t("leaderboard");
   document.getElementById("btn-sfx").textContent = t("audioBtn");
@@ -717,9 +726,10 @@ function renderMiniPersonSVG(gender = "male", shirtColor = "#2563eb", size = 38)
   `;
 }
 
-fetch("/api/server-info")
+fetch("/api/server-info", { cache: "no-store" })
   .then((r) => r.json())
   .then((info) => {
+    if (info && info.app_version) checkVersionAndReload(info.app_version);
     state.serverInfo = info;
     if (!state.game) render();
   })
@@ -802,6 +812,7 @@ function connectWS(onOpenAction = null) {
       return;
     }
     if (msg.type === "state") {
+      if (msg.state && msg.state.app_version) checkVersionAndReload(msg.state.app_version);
       if (state.roomCode) localStorage.setItem("pk_room_ts", String(Date.now()));
       const activeEl = document.activeElement;
       const wasBidInput = activeEl && activeEl.id === "inp-bid-amount";

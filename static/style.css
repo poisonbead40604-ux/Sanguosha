@@ -1553,11 +1553,12 @@ html, body {
 .my-char-tag {
   position: absolute;
   top: 4px;
-  left: 4px;
+  right: 4px;
   font-size: 9px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 2px;
+  z-index: 3;
 }
 .my-char-footer {
   background: rgba(9, 11, 16, 0.92);
