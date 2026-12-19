@@ -863,7 +863,7 @@ class Room:
             self._enter_discard_phase(p)
         else:
             self.turn_phase = "play"
-            self._bot_next_action_at = time.time() + 1.4
+            self._bot_next_action_at = time.time() + 0.85
 
     def choose_draw(self, pid: str, mode: str, target_ids: list[str] | None = None) -> str | None:
         if self.phase != "battle" or self.turn_phase != "draw":
@@ -939,7 +939,7 @@ class Room:
 
         if len(p.hand) > p.hand_limit():
             self.turn_phase = "discard"
-            self._bot_next_action_at = time.time() + 2.2
+            self._bot_next_action_at = time.time() + 0.95
         else:
             self._finish_turn_end(p)
 
@@ -1954,7 +1954,7 @@ class Room:
         pending["expires_at"] = time.time() + RESPONSE_TIMEOUT_SECONDS
         self.pending = pending
         self.turn_phase = "waiting_response"
-        self._bot_next_action_at = time.time() + 1.4
+        self._bot_next_action_at = time.time() + 0.75
 
     def _can_play_as_dodge(self, responder: Player, card: dict) -> bool:
         if card["id"] == "dodge":
@@ -2500,7 +2500,7 @@ class Room:
 
         try:
             while self.phase != "gameover":
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.2)
                 changed = False
                 async with self._lock:
                     now = time.time()
@@ -2533,7 +2533,7 @@ class Room:
                         elif now >= self._bot_next_action_at:
                             if run_bot_step(self):
                                 changed = True
-                            self._bot_next_action_at = now + 1.4
+                            self._bot_next_action_at = now + 0.85
 
                 if changed:
                     await self.on_state_change(self)
@@ -2578,7 +2578,7 @@ class Room:
                     distances[p.id] = self.distance(viewer, p)
 
         return {
-            "app_version": "v35",
+            "app_version": "v36",
             "code": self.code,
             "host_id": self.host_id,
             "phase": self.phase,

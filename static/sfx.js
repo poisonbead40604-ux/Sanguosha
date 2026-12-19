@@ -65,23 +65,28 @@ window.SFX = (() => {
     return list[0] || null;
   }
 
+  let _speakTimer = null;
   function speak(text, lang = "en", interrupt = true) {
     if (voiceVol <= 0.001 || !text || typeof window.speechSynthesis === "undefined") return;
-    try {
-      if (interrupt) window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      const picked = pickVoiceByGender(lang, voiceGender);
-      if (picked) {
-        u.voice = picked;
-        u.lang = picked.lang;
-      } else {
-        u.lang = lang === "zh" ? "zh-CN" : "en-US";
-      }
-      u.rate = lang === "zh" ? 1.32 : 1.28;
-      u.pitch = voiceGender === "male" ? 0.88 : voiceGender === "female" ? 1.12 : 1.0;
-      u.volume = Math.max(0, Math.min(1, voiceVol));
-      window.speechSynthesis.speak(u);
-    } catch (_) {}
+    // Defer + debounce speech off the main render frame so Chrome's speechSynthesis.cancel() NEVER freezes popups!
+    clearTimeout(_speakTimer);
+    _speakTimer = setTimeout(() => {
+      try {
+        if (interrupt) window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        const picked = pickVoiceByGender(lang, voiceGender);
+        if (picked) {
+          u.voice = picked;
+          u.lang = picked.lang;
+        } else {
+          u.lang = lang === "zh" ? "zh-CN" : "en-US";
+        }
+        u.rate = lang === "zh" ? 1.38 : 1.32;
+        u.pitch = voiceGender === "male" ? 0.88 : voiceGender === "female" ? 1.12 : 1.0;
+        u.volume = Math.max(0, Math.min(1, voiceVol));
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }, 35);
   }
 
   return {

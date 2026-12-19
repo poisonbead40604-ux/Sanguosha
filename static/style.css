@@ -1651,23 +1651,27 @@ html, body {
   position: fixed;
   inset: 0;
   z-index: 220;
-  background: rgba(8, 10, 16, 0.84);
-  backdrop-filter: blur(10px);
+  background: rgba(8, 10, 16, 0.86);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
 }
+@keyframes promptPop {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
 .fullscreen-prompt-box {
   width: min(96vw, 620px);
   max-height: 92dvh;
   overflow-y: auto;
-  background: rgba(18, 20, 28, 0.96);
+  background: rgba(18, 20, 28, 0.98);
   border: 2px solid #ef4444;
   border-radius: 6px;
   padding: 20px 18px;
   text-align: center;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72);
+  animation: promptPop 0.09s ease-out;
 }
 .fullscreen-prompt-box.amber { border-color: #eab308; }
 .fs-title {
@@ -1977,27 +1981,26 @@ html, body {
 /* ================= REAL-TIME FLOATING DAMAGE / HEAL POPUPS ================= */
 @keyframes floatHpUp {
   0% {
-    opacity: 0;
-    transform: translate(-50%, 6px) scale(0.72);
-  }
-  18% {
     opacity: 1;
-    transform: translate(-50%, -8px) scale(1.16);
+    transform: translate(-50%, 0px) scale(0.88);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -10px) scale(1.18);
   }
   75% {
     opacity: 1;
-    transform: translate(-50%, -44px) scale(1.0);
+    transform: translate(-50%, -42px) scale(1.0);
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -68px) scale(0.92);
+    transform: translate(-50%, -62px) scale(0.92);
   }
 }
 @keyframes hitShake {
   0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-6px); }
-  45% { transform: translateX(6px); }
-  70% { transform: translateX(-4px); }
+  25% { transform: translateX(-5px); }
+  55% { transform: translateX(5px); }
 }
 .hp-float-popup {
   position: fixed;
@@ -2010,7 +2013,8 @@ html, body {
   font-size: 22px;
   letter-spacing: -0.5px;
   text-shadow: 0 3px 10px rgba(0, 0, 0, 0.92), 0 0 14px rgba(0, 0, 0, 0.75);
-  animation: floatHpUp 1.35s cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
+  animation: floatHpUp 0.92s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+  will-change: transform, opacity;
 }
 .hp-float-popup.dmg {
   color: #f87171;

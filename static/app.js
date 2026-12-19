@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v35";
+const CLIENT_VERSION = "v36";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
@@ -130,7 +130,7 @@ function spawnHpFloat(playerId, delta) {
   const hearts = isDmg ? "💔".repeat(Math.min(4, absVal)) : "💚";
   el.innerHTML = `<span>${hearts}</span><span>${isDmg ? `-${absVal}` : `+${absVal}`}</span>`;
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 1400);
+  setTimeout(() => el.remove(), 960);
 
   if (isDmg) {
     anchor.classList.remove("hp-hit-flash");
@@ -198,7 +198,7 @@ function showToast(msg, ok = false) {
   $toast.textContent = msg;
   $toast.className = "toast" + (ok ? " ok" : "");
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => $toast.classList.add("hidden"), 2600);
+  showToast._timer = setTimeout(() => $toast.classList.add("hidden"), 1850);
 }
 
 function openModal(title, html) {
