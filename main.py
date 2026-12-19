@@ -23,7 +23,7 @@ from server.roster import ROSTER_BY_ID
 
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v37"
+APP_VERSION = "v38"
 
 ROOMS: dict[str, Room] = {}
 CONNECTIONS: dict[str, dict[str, WebSocket]] = {}

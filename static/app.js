@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v37";
+const CLIENT_VERSION = "v38";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
