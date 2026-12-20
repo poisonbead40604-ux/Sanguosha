@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v40";
+const CLIENT_VERSION = "v41";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
@@ -3497,11 +3497,16 @@ function renderBattle() {
     };
   });
 
-  // Universal Pointer-Based Drag-to-Reorder for Active Squad (works on MacBook, Windows & Touch!)
+  // Universal Pointer-Based Drag-to-Reorder for Active Squad (unlimited on YOUR turn when not under attack!)
   document.querySelectorAll("[data-active-id]").forEach((cardEl) => {
     const aid = cardEl.dataset.activeId;
     cardEl.onpointerdown = (e) => {
       if (state.uiMoveMode || e.button === 2) return;
+      if (!isMyTurn) {
+        state.selectedGeneralId = aid;
+        render();
+        return;
+      }
       const sx = e.clientX, sy = e.clientY;
       let dragging = false;
       const onMove = (mev) => {

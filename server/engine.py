@@ -1118,6 +1118,12 @@ class Room:
         p = self.get_player(pid)
         if not p or not p.alive:
             return "Invalid player."
+        if self.phase == "battle":
+            if self.pending is not None:
+                return "Cannot reorder while an attack or response is in progress."
+            cur = self.current_player()
+            if not cur or cur.id != pid:
+                return "You can only reorder your lineup during your own turn."
         cur_ids = [s["id"] for s in p.squad]
         if len(order_ids) != len(cur_ids) or set(order_ids) != set(cur_ids):
             return "Invalid squad order."
@@ -2700,7 +2706,7 @@ class Room:
                     distances[p.id] = self.distance(viewer, p)
 
         return {
-            "app_version": "v40",
+            "app_version": "v41",
             "code": self.code,
             "host_id": self.host_id,
             "phase": self.phase,
