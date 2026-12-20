@@ -18,6 +18,7 @@ STARTING_BUDGET = 30
 SQUAD_SIZE = 5
 MAX_BENCH = 4
 TRANSFER_INTERVAL_ROUNDS = 3
+AUCTION_CHANCE_CURVE = [1.0, 1.0, 1.0, 0.9, 0.7, 0.5, 0.4, 0.3, 0.1, 0.1, 0.1, 0.0]
 AUCTION_TURN_SECONDS = 25
 RESPONSE_TIMEOUT_SECONDS = 25
 
@@ -197,7 +198,11 @@ class Room:
         self.free_agents: list[dict] = []
         self.dead_generals: set[str] = set()
         self.trades: list[dict[str, Any]] = []
+        self.pending_transfers: list[dict[str, Any]] = []  # agreed deals that settle at the next Transfer Window!
+        self._trade_cooldowns: dict[tuple[str, str], float] = {}
         self._trade_seq: int = 0
+        self._queued_capture: dict[str, Any] | None = None
+        self.transfer_checks: int = 0
         self.logs: list[dict] = []
         self.winner_id: str | None = None
 
@@ -735,10 +740,64 @@ class Room:
 
     # ================= REINFORCEMENT / TRANSFER WINDOW =================
 
+    def _settle_agreed_transfers(self):
+        """Execute all agreed player-to-player transfer deals as the Transfer Window closes (new signings go to bench!)."""
+        if not self.pending_transfers:
+            return
+        settled = []
+        for deal in self.pending_transfers:
+            src = self.get_player(deal["from_id"])
+            dst = self.get_player(deal["to_id"])
+            if not src or not dst or not src.alive or not dst.alive:
+                continue
+            loc_w, idx_w, want_star = self._find_owned_general(dst, deal["want_general_id"])
+            if not want_star:
+                continue
+            oc = deal["offer_cash"]
+            rc = deal["request_cash"]
+            if oc > src.budget or rc > dst.budget:
+                continue
+            og = deal.get("offer_general_id")
+            if og:
+                loc_o, idx_o, offer_star = self._find_owned_general(src, og)
+                if not offer_star:
+                    continue
+                (src.squad if loc_o == "squad" else src.bench).pop(idx_o)
+                (dst.squad if loc_w == "squad" else dst.bench).pop(idx_w)
+                src.bench.append(want_star)
+                dst.bench.append(offer_star)
+                if not src.squad and src.bench:
+                    src.squad.append(src.bench.pop(0))
+                if not dst.squad and dst.bench:
+                    dst.squad.append(dst.bench.pop(0))
+                src.listed_generals.pop(og, None)
+                dst.listed_generals.pop(deal["want_general_id"], None)
+            else:
+                if len(dst.squad) + len(dst.bench) <= 1 or len(src.squad) + len(src.bench) >= SQUAD_SIZE + MAX_BENCH:
+                    continue
+                (dst.squad if loc_w == "squad" else dst.bench).pop(idx_w)
+                if loc_w == "squad" and not dst.squad and dst.bench:
+                    dst.squad.append(dst.bench.pop(0))
+                src.bench.append(want_star)
+                dst.listed_generals.pop(deal["want_general_id"], None)
+            src.budget = src.budget - oc + rc
+            dst.budget = dst.budget + oc - rc
+            src.recalc_max_hp()
+            dst.recalc_max_hp()
+            settled.append((src.name, dst.name, want_star))
+        self.pending_transfers.clear()
+        for s_name, d_name, star in settled:
+            en_m = f"TRANSFER WINDOW ARRIVAL! {s_name} signed {star['name_en']} from {d_name} (now on bench)!"
+            zh_m = f"转会窗口到队！{s_name} 签下 {d_name} 的 {star['name_zh']}（已加入替补席）！"
+            self.log(en_m, zh_m, "highlight")
+            self.emit_event("sold", en_m, zh_m)
+
     def _start_transfer_window(self):
         self.phase = "transfer"
         self.transfer_stage = "sell"
         self.transfer_ends_at = time.time() + 25
+        # Clear open mid-battle negotiations so the Transfer Window stays clean & uncluttered!
+        self.trades.clear()
         for p in self.players:
             p.ready_transfer = p.is_bot or not p.alive
         self.log(
@@ -791,6 +850,7 @@ class Room:
 
     def _finish_transfer_window(self):
         self.auction = {}
+        self._settle_agreed_transfers()
         self.phase = "battle"
         self.log(
             f"Reinforcement Auction closed! Round {self.round_num} begins!",
@@ -978,9 +1038,16 @@ class Room:
             )
             finished_round = self.round_num
             self.round_num += 1
-            if finished_round % TRANSFER_INTERVAL_ROUNDS == 0 and len(self.free_agents) >= 3:
-                self._start_transfer_window()
-                return
+            if finished_round % TRANSFER_INTERVAL_ROUNDS == 0:
+                idx = min(self.transfer_checks, len(AUCTION_CHANCE_CURVE) - 1)
+                chance = AUCTION_CHANCE_CURVE[idx]
+                self.transfer_checks += 1
+                if len(self.free_agents) >= 1 and random.random() < chance:
+                    self._start_transfer_window()
+                    return
+                elif self.pending_transfers:
+                    # Even if no auction triggers late-game, still settle agreed transfers at the window boundary!
+                    self._settle_agreed_transfers()
 
         self._start_turn()
 
@@ -1193,12 +1260,19 @@ class Room:
         offer_general_id: str | None = None,
         request_cash: int = 0,
     ) -> str | None:
-        if self.phase not in ("battle", "transfer"):
-            return "Transfers are only available during Battle or Transfer Window."
+        if self.phase != "battle":
+            return "Negotiations happen during Battle (not inside the Transfer Window) — agreed deals arrive after the next Transfer Window!"
         src = self.get_player(pid)
         dst = self.get_player(to_pid)
         if not src or not dst or not src.alive or not dst.alive or src.id == dst.id:
             return "Invalid trade partner."
+        # Anti-spam: cannot have multiple simultaneous open offers to the same player, nor spam right after a decline
+        if any(tr["from_id"] == src.id and tr["to_id"] == dst.id for tr in self.trades):
+            return f"Wait for {dst.name} to respond to your current offer first."
+        cd_until = self._trade_cooldowns.get((src.id, dst.id), 0)
+        if time.time() < cd_until:
+            wait_s = max(1, math.ceil(cd_until - time.time()))
+            return f"Wait {wait_s}s before sending another offer to {dst.name}."
         _, _, want_star = self._find_owned_general(dst, want_general_id)
         if not want_star:
             return "That player does not own that general."
@@ -1306,6 +1380,8 @@ class Room:
 
         if decision in ("decline", "cancel"):
             self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
+            if decision == "decline" and pid == trade["to_id"]:
+                self._trade_cooldowns[(trade["from_id"], trade["to_id"])] = time.time() + 10
             self.log(f"{actor.name} declined the transfer offer.", f"{actor.name} 拒绝了转会报价。", "info")
             return None
 
@@ -1351,40 +1427,32 @@ class Room:
             rc = trade["request_cash"]
             if oc > src.budget or rc > dst.budget:
                 return "Insufficient funds to complete transfer."
-
             og = trade["offer_general_id"]
             if og:
-                loc_o, idx_o, offer_star = self._find_owned_general(src, og)
-                if not offer_star:
+                if not self._find_owned_general(src, og)[2]:
                     self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
                     return "Offered general is no longer available."
-                # Direct in-place swap!
-                (src.squad if loc_o == "squad" else src.bench)[idx_o] = want_star
-                (dst.squad if loc_w == "squad" else dst.bench)[idx_w] = offer_star
-                src.listed_generals.pop(og, None)
-                dst.listed_generals.pop(trade["want_general_id"], None)
             else:
                 if len(dst.squad) + len(dst.bench) <= 1:
                     return f"{dst.name} cannot sell their last general."
                 if len(src.squad) + len(src.bench) >= SQUAD_SIZE + MAX_BENCH:
                     return f"{src.name}'s club is full."
-                (dst.squad if loc_w == "squad" else dst.bench).pop(idx_w)
-                if loc_w == "squad" and not dst.squad and dst.bench:
-                    dst.squad.append(dst.bench.pop(0))
-                if len(src.squad) < SQUAD_SIZE:
-                    src.squad.append(want_star)
-                else:
-                    src.bench.append(want_star)
-                dst.listed_generals.pop(trade["want_general_id"], None)
 
-            src.budget = src.budget - oc + rc
-            dst.budget = dst.budget + oc - rc
-            src.recalc_max_hp()
-            dst.recalc_max_hp()
+            # Queue agreed transfer to arrive on the bench right after the next Transfer Window!
+            self.pending_transfers.append({
+                "from_id": src.id,
+                "to_id": dst.id,
+                "want_general_id": trade["want_general_id"],
+                "offer_general_id": og,
+                "offer_cash": oc,
+                "request_cash": rc,
+                "want_name_en": want_star["name_en"],
+                "want_name_zh": want_star["name_zh"],
+            })
             self.trades = [tr for tr in self.trades if tr["id"] != trade_id]
 
-            en_done = f"TRANSFER COMPLETE! {src.name} signed {want_star['name_en']} from {dst.name}!"
-            zh_done = f"转会达成！{src.name} 从 {dst.name} 签下了 {want_star['name_zh']}！"
+            en_done = f"DEAL AGREED! {src.name} will sign {want_star['name_en']} from {dst.name} after the next Transfer Window!"
+            zh_done = f"转会达成！{src.name} 将在下个转会窗口后签下 {dst.name} 的 {want_star['name_zh']}（进入替补席）！"
             self.log(en_done, zh_done, "highlight")
             self.emit_event("sold", en_done, zh_done)
             return None
@@ -2350,6 +2418,7 @@ class Room:
             resume_aoe = pend.get("resume_aoe")
             self.pending = None
             if responder:
+                last_gen = responder.squad[0] if responder.squad else None
                 responder.alive = False
                 self.discard_pile.extend(responder.hand)
                 responder.hand.clear()
@@ -2364,6 +2433,15 @@ class Room:
             alive = self.alive_players()
             if len(alive) <= 1:
                 self._end_game(alive[0] if alive else None)
+                return
+            if responder and last_gen and source and source.alive and source.id != responder.id and not source.is_bot:
+                self._set_pending({
+                    "type": "kill_capture",
+                    "responder_id": source.id,
+                    "source_id": responder.id,
+                    "captured_general": last_gen,
+                    "resume_aoe": resume_aoe,
+                })
                 return
             if resume_aoe:
                 self._start_aoe_next(resume_aoe["source_id"], resume_aoe["card"], resume_aoe["queue"])
@@ -2508,21 +2586,24 @@ class Room:
                 self._resolve_decline()
                 return True
 
-        # If an enemy killed one of target's generals (and no other prompt is active), offer full-screen Kill-Capture!
+        # If an enemy killed one of target's generals, offer full-screen Kill-Capture (or queue if another prompt is open)!
         if fallen_list:
-            if source and source.alive and source.id != target.id and not source.is_bot and self.pending is None:
-                # Offer the last fallen general for free capture/replace; any earlier ones die permanently
+            if source and source.alive and source.id != target.id and not source.is_bot:
                 for prev_f in fallen_list[:-1]:
                     self.dead_generals.add(prev_f["id"])
                 cap = fallen_list[-1]
-                self._set_pending({
+                cap_pend = {
                     "type": "kill_capture",
                     "responder_id": source.id,
                     "source_id": target.id,
                     "captured_general": cap,
                     "resume_aoe": resume_aoe,
-                })
-                return True
+                }
+                if self.pending is None:
+                    self._set_pending(cap_pend)
+                    return True
+                else:
+                    self._queued_capture = cap_pend
             else:
                 for f in fallen_list:
                     self.dead_generals.add(f["id"])
@@ -2561,7 +2642,11 @@ class Room:
                             self._bot_next_action_at = now + 1.5
 
                     elif self.phase == "battle":
-                        if self.turn_phase == "waiting_response" and self.pending is None:
+                        if self.pending is None and self._queued_capture is not None:
+                            self._set_pending(self._queued_capture)
+                            self._queued_capture = None
+                            changed = True
+                        elif self.turn_phase == "waiting_response" and self.pending is None:
                             self.turn_phase = "play"
                             changed = True
                         elif self.pending and now >= self.pending["expires_at"]:
@@ -2615,7 +2700,7 @@ class Room:
                     distances[p.id] = self.distance(viewer, p)
 
         return {
-            "app_version": "v39",
+            "app_version": "v40",
             "code": self.code,
             "host_id": self.host_id,
             "phase": self.phase,
@@ -2635,6 +2720,7 @@ class Room:
             "card_history": self.card_history[-40:],
             "chat": self.chat_messages[-50:],
             "trades": self.trades,
+            "pending_transfers": self.pending_transfers,
             "events": self.events,
             "distances": distances,
             "logs": self.logs[-30:],

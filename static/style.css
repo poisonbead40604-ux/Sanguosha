@@ -2179,28 +2179,18 @@ html, body {
   background: #14161e;
   color: #fff;
 }
-.reorder-arrows-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.my-char-card img,
+.bench-card img,
+.opp-char-card img {
+  -webkit-user-drag: none;
+  user-select: none;
+  pointer-events: none;
 }
-.reorder-arrow-btn {
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: rgba(15, 23, 42, 0.8);
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  color: #f8fafc;
-  font-size: 11px;
-  font-weight: 800;
-  cursor: pointer;
-}
-.reorder-arrow-btn:hover:not(:disabled) {
-  border-color: #60a5fa;
-  background: rgba(30, 58, 138, 0.85);
-}
-.reorder-arrow-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
+.ptr-drag-active {
+  opacity: 0.72;
+  transform: scale(1.05);
+  z-index: 260 !important;
+  outline: 2px solid #60a5fa !important;
 }
 
 /* ================= FREE-MOVE UI LAYOUT MODE (ZERO SNAPPING) ================= */

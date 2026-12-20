@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v39";
+const CLIENT_VERSION = "v40";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
@@ -2317,12 +2317,84 @@ function renderBattle() {
     </div>
   `;
 
-  // Active live Transfer Negotiations involving you (shown cleanly at top of board)
+  // Active live Transfer Negotiations involving you:
+  // If someone sent YOU an offer/counter-offer (awaiting_id === me.id), pop it up in the CENTER of your screen!
   const myTrades = (g.trades || []).filter((tr) => tr.from_id === me.id || tr.to_id === me.id);
-  const tradeBannerHtml = myTrades.length
+  const incomingTrade = !isResponder ? myTrades.find((tr) => tr.awaiting_id === me.id && state._minimizedTradeId !== tr.id) : null;
+  let incomingTradeModalHtml = "";
+  if (incomingTrade) {
+    const src = g.players.find((p) => p.id === incomingTrade.from_id);
+    const dst = g.players.find((p) => p.id === incomingTrade.to_id);
+    if (src && dst) {
+      const findGen = (pl, gid) => [...pl.squad, ...pl.bench].find((s) => s.id === gid) || null;
+      const wantStar = findGen(dst, incomingTrade.want_general_id);
+      const offerStar = incomingTrade.offer_general_id ? findGen(src, incomingTrade.offer_general_id) : null;
+      const srcOwned = [...src.squad, ...src.bench];
+      incomingTradeModalHtml = `
+        <div class="fullscreen-prompt" style="z-index:210;">
+          <div class="fullscreen-prompt-box amber" style="max-width:460px; text-align:left;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <span class="badge badge-host">${state.lang === "zh" ? "收到转会报价" : "INCOMING TRANSFER OFFER"}</span>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-center-tr-min" style="padding:2px 8px;">—</button>
+            </div>
+            <div class="trade-box">
+              <div class="trade-sides">
+                <div>
+                  <div style="font-size:11px; color:var(--muted); margin-bottom:3px;">${escapeHtml(src.name)} ${state.lang === "zh" ? "给出" : "offers"}:</div>
+                  <div style="font-weight:800; font-size:14px;">
+                    ${offerStar ? localized(offerStar, "name") : ""}
+                    ${offerStar && incomingTrade.offer_cash > 0 ? " + " : ""}
+                    ${incomingTrade.offer_cash > 0 ? `<span style="color:#fde047;">${incomingTrade.offer_cash}</span>` : (!offerStar ? "0" : "")}
+                  </div>
+                </div>
+                <div style="font-weight:900; color:#eab308; font-size:16px;">⇄</div>
+                <div style="text-align:right;">
+                  <div style="font-size:11px; color:var(--muted); margin-bottom:3px;">${escapeHtml(dst.name)} ${state.lang === "zh" ? "给出" : "gives"}:</div>
+                  <div style="font-weight:800; font-size:14px;">
+                    ${wantStar ? localized(wantStar, "name") : "?"}
+                    ${incomingTrade.request_cash > 0 ? ` + <span style="color:#fde047;">${incomingTrade.request_cash}</span>` : ""}
+                  </div>
+                </div>
+              </div>
+              <div class="trade-history-list">
+                ${(incomingTrade.history || []).map((line) => `<div>• ${escapeHtml(line)}</div>`).join("")}
+              </div>
+              <div style="font-size:11px; color:var(--muted);">
+                ${state.lang === "zh" ? "成交后新武将将在下个转会窗口后进入替补席。" : "Agreed signings arrive on your bench after the next Transfer Window."}
+              </div>
+              <div>
+                <select id="ctr-c-gen" class="trade-select" style="margin-bottom:8px;">
+                  <option value="">${state.lang === "zh" ? "— 纯现金 —" : "— Cash Only —"}</option>
+                  ${srcOwned.map((s) => `<option value="${s.id}" ${s.id === incomingTrade.offer_general_id ? "selected" : ""}>${localized(s, "name")} (${escapeHtml(src.name)})</option>`).join("")}
+                </select>
+                <div class="trade-field-row">
+                  <div>
+                    <label style="font-size:11px; color:var(--muted);">${escapeHtml(src.name)} ${state.lang === "zh" ? "出钱" : "pays"}</label>
+                    <input id="ctr-c-oc" type="number" min="0" max="${src.budget}" value="${incomingTrade.offer_cash}" class="trade-num-inp" />
+                  </div>
+                  <div>
+                    <label style="font-size:11px; color:var(--muted);">${escapeHtml(dst.name)} ${state.lang === "zh" ? "出钱" : "pays"}</label>
+                    <input id="ctr-c-rc" type="number" min="0" max="${dst.budget}" value="${incomingTrade.request_cash}" class="trade-num-inp" />
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn btn-primary" style="flex:1;" id="btn-ctr-accept">${state.lang === "zh" ? "接受" : "Accept"}</button>
+                <button type="button" class="btn btn-accent" style="flex:1;" id="btn-ctr-counter">${state.lang === "zh" ? "还价" : "Counter"}</button>
+                <button type="button" class="btn btn-danger" id="btn-ctr-decline">${state.lang === "zh" ? "拒绝" : "Decline"}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  const barTrades = myTrades.filter((tr) => !incomingTrade || tr.id !== incomingTrade.id);
+  const tradeBannerHtml = barTrades.length
     ? `
       <div class="trade-banner-strip">
-        ${myTrades
+        ${barTrades
           .map((tr) => {
             const awaitingMe = tr.awaiting_id === me.id;
             const latestLine = (tr.history && tr.history[tr.history.length - 1]) || "Transfer Offer";
@@ -2330,7 +2402,7 @@ function renderBattle() {
               <div class="trade-alert-bar ${awaitingMe ? "" : "waiting"}">
                 <span>${awaitingMe ? "⚡" : "⏳"} ${escapeHtml(latestLine)}</span>
                 <button type="button" class="btn btn-sm ${awaitingMe ? "btn-primary" : "btn-outline"}" data-open-trade="${tr.id}">
-                  ${awaitingMe ? (state.lang === "zh" ? "回应谈判" : "Respond") : (state.lang === "zh" ? "查看" : "View")}
+                  ${awaitingMe ? (state.lang === "zh" ? "回应" : "Respond") : (state.lang === "zh" ? "查看" : "View")}
                 </button>
               </div>
             `;
@@ -2342,6 +2414,7 @@ function renderBattle() {
 
   $app.innerHTML = `
     ${responseHtml}
+    ${incomingTradeModalHtml}
 
     <div class="board-shell">
       ${tradeBannerHtml}
@@ -2511,38 +2584,6 @@ function renderBattle() {
                 ? `<button type="button" class="btn btn-sm btn-outline" id="btn-undo-sub">${state.lang === "zh" ? "撤销换人" : "Undo Swap"}</button>`
                 : ""
             }
-            ${
-              selGen && me.squad.length > 1
-                ? (() => {
-                    const sIdx = me.squad.findIndex((s) => s.id === selGen.id);
-                    return `
-                      <div class="reorder-arrows-bar">
-                        <button type="button" class="reorder-arrow-btn" id="btn-move-left" ${sIdx <= 0 ? "disabled" : ""} title="${state.lang === "zh" ? "向左移（更靠前）" : "Move Left (closer to FRONT)"}">◀</button>
-                        <button type="button" class="reorder-arrow-btn" id="btn-move-right" ${sIdx < 0 || sIdx >= me.squad.length - 1 ? "disabled" : ""} title="${state.lang === "zh" ? "向右移（更靠后）" : "Move Right"}">▶</button>
-                      </div>
-                    `;
-                  })()
-                : ""
-            }
-            ${
-              (() => {
-                const listedCount = g.players.reduce((acc, pl) => acc + (pl.alive && pl.listed_generals ? Object.keys(pl.listed_generals).length : 0), 0);
-                return `<button type="button" class="btn btn-sm ${listedCount > 0 ? "btn-accent" : "btn-outline"}" id="btn-open-market">
-                  ${state.lang === "zh" ? `转会市场 (${listedCount})` : `Market (${listedCount})`}
-                </button>`;
-              })()
-            }
-            ${
-              selGen || state.subBenchId
-                ? (() => {
-                    const targetGenId = state.subBenchId || selGen.id;
-                    const isListed = Boolean(me.listed_generals && me.listed_generals[targetGenId]);
-                    return `<button type="button" class="btn btn-sm ${isListed ? "btn-danger" : "btn-outline"}" id="btn-toggle-list-gen" data-list-gen="${targetGenId}">
-                      ${isListed ? (state.lang === "zh" ? "撤出转会" : "Unlist") : (state.lang === "zh" ? "挂牌转会" : "Transfer List")}
-                    </button>`;
-                  })()
-                : ""
-            }
           </div>
 
           ${
@@ -2632,13 +2673,13 @@ function renderBattle() {
                     ? "∞"
                     : "";
                   return `
-                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" data-move-id="my_char_${s.id}" draggable="true" style="border-color:${isSel ? "#f59e0b" : listedPrice ? "#eab308" : s.color};">
+                  <div class="my-char-card ${isSel ? "selected-general" : ""} ${state.subBenchId ? "sub-pick" : ""} ${used ? "used-general" : ""}" data-active-id="${s.id}" data-move-id="my_char_${s.id}" style="border-color:${isSel ? "#f59e0b" : listedPrice ? "#eab308" : s.color};">
                     <span class="my-char-hotkey">${escapeHtml(formatKeyLabel(state.keybinds["char" + (idx + 1)]))}</span>
                     ${typeLbl ? `<span class="my-char-tag badge-${s.skill_type}">${typeLbl}</span>` : ""}
                     ${listedPrice ? `<span class="char-listed-tag">${listedPrice}</span>` : ""}
                     ${idx === 0 ? `<span class="char-front-tag">FRONT</span>` : ""}
                     <span class="char-hp-badge">${curHp}/${s.hp}</span>
-                    <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" />
+                    <img src="/api/player-photo/${s.id}" alt="${escapeHtml(localized(s, "name"))}" draggable="false" />
                     <div class="my-char-footer">
                       <div class="my-char-name">${localized(s, "name")}</div>
                       <div class="my-char-skill">${localized(s, "skill_name")}</div>
@@ -2660,7 +2701,7 @@ function renderBattle() {
               }
             </div>
 
-            <!-- Minimalist Action Buttons right next to Characters -->
+            <!-- Minimalist Action Buttons right next to Characters (only show what's usable!) -->
             <div class="my-buttons-cluster" data-move-id="my_buttons">
               ${
                 isDraw
@@ -2668,22 +2709,22 @@ function renderBattle() {
                   : isDiscard
                   ? `<button class="btn btn-danger" id="btn-confirm-discard" ${state.selectedCards.length !== needDiscard ? "disabled" : ""}>${t("confirmDiscard")} (${state.selectedCards.length}/${needDiscard})</button>`
                   : `
-                    <button class="btn btn-primary" id="btn-play-card" ${!isPlay || !selectedCardObj ? "disabled" : ""}>${t("playCard")}</button>
+                    ${isPlay && selectedCardObj ? `<button class="btn btn-primary" id="btn-play-card">${t("playCard")}</button>` : ""}
                     ${
-                      me.squad.some((s) => s.skill_type === "passive_use")
-                        ? `<button class="btn btn-sm btn-passive" id="btn-passive-ability" ${!detectedPassive ? "disabled" : ""}>
-                            ${detectedPassive ? `${t("passiveAbilityBtn")}: ${localized(detectedPassive.general, "skill_name")}` : t("passiveAbilityBtn")}
+                      detectedPassive
+                        ? `<button class="btn btn-sm btn-passive" id="btn-passive-ability">
+                            ${t("passiveAbilityBtn")}: ${localized(detectedPassive.general, "skill_name")}
                           </button>`
                         : ""
                     }
                     ${
-                      me.squad.some((s) => s.skill_type === "active")
-                        ? `<button class="btn btn-sm btn-accent" id="btn-universal-ability" ${!canUseActiveAbility ? "disabled" : ""}>
-                            ${selGen && selGen.skill_type === "active" ? `${localized(selGen, "skill_name")}` : t("activateAbility")}
+                      canUseActiveAbility
+                        ? `<button class="btn btn-sm btn-accent" id="btn-universal-ability">
+                            ${localized(selGen, "skill_name")}
                           </button>`
                         : ""
                     }
-                    <button class="btn btn-sm btn-outline" id="btn-end-turn" ${!isPlay ? "disabled" : ""}>${t("endTurn")}</button>
+                    ${isPlay ? `<button class="btn btn-sm btn-outline" id="btn-end-turn">${t("endTurn")}</button>` : ""}
                   `
               }
             </div>
@@ -2953,34 +2994,86 @@ function renderBattle() {
       });
     };
   }
+  // Center-screen incoming transfer offer popup bindings
+  if (incomingTrade) {
+    const bMin = document.getElementById("btn-center-tr-min");
+    if (bMin) bMin.onclick = () => { state._minimizedTradeId = incomingTrade.id; render(); };
+    const bAcc = document.getElementById("btn-ctr-accept");
+    if (bAcc) bAcc.onclick = () => { state._minimizedTradeId = null; sendAction({ action: "respond_trade", trade_id: incomingTrade.id, decision: "accept" }); };
+    const bDec = document.getElementById("btn-ctr-decline");
+    if (bDec) bDec.onclick = () => { state._minimizedTradeId = null; sendAction({ action: "respond_trade", trade_id: incomingTrade.id, decision: "decline" }); };
+    const bCnt = document.getElementById("btn-ctr-counter");
+    if (bCnt) {
+      bCnt.onclick = () => {
+        const og = document.getElementById("ctr-c-gen").value || "";
+        const oc = Math.max(0, parseInt(document.getElementById("ctr-c-oc").value || "0", 10) || 0);
+        const rc = Math.max(0, parseInt(document.getElementById("ctr-c-rc").value || "0", 10) || 0);
+        state._minimizedTradeId = null;
+        sendAction({ action: "respond_trade", trade_id: incomingTrade.id, decision: "counter", offer_general_id: og, offer_cash: oc, request_cash: rc });
+      };
+    }
+  }
+
+  // Universal Pointer-Based Drag for Bench -> Active/Empty Slot (works on MacBook, Windows & Touch!)
   document.querySelectorAll("[data-bench-id]").forEach((el) => {
     const bid = el.dataset.benchId;
-    el.onclick = () => {
-      state.subBenchId = state.subBenchId === bid ? null : bid;
-      state.benchOpen = true;
-      render();
-    };
-    el.ondragstart = (e) => {
-      state._dragBenchId = bid;
-      state._dragActiveId = null;
-      e.dataTransfer.setData("text/plain", "bench:" + bid);
-      e.dataTransfer.effectAllowed = "move";
-    };
-    el.ondragend = () => {
-      state._dragBenchId = null;
-      document.querySelectorAll(".reorder-over").forEach((x) => x.classList.remove("reorder-over"));
+    el.onpointerdown = (e) => {
+      if (state.uiMoveMode || e.button === 2) return;
+      const sx = e.clientX, sy = e.clientY;
+      let dragging = false;
+      const onMove = (mev) => {
+        if (!dragging && Math.hypot(mev.clientX - sx, mev.clientY - sy) > 14) {
+          dragging = true;
+          el.classList.add("ptr-drag-active");
+        }
+        if (dragging) {
+          el.style.transform = `translate(${mev.clientX - sx}px, ${mev.clientY - sy}px)`;
+        }
+      };
+      const onUp = (uev) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        el.classList.remove("ptr-drag-active");
+        el.style.transform = "";
+        if (!dragging) {
+          state.subBenchId = state.subBenchId === bid ? null : bid;
+          state.benchOpen = true;
+          render();
+          return;
+        }
+        el.style.visibility = "hidden";
+        const under = document.elementFromPoint(uev.clientX, uev.clientY);
+        el.style.visibility = "";
+        const activeTarget = under?.closest("[data-active-id]");
+        const emptyTarget = under?.closest("#empty-squad-slot");
+        if (activeTarget) {
+          sendAction({ action: "sub_player", bench_id: bid, active_id: activeTarget.dataset.activeId });
+          state.subBenchId = null;
+        } else if (emptyTarget) {
+          sendAction({ action: "sub_player", bench_id: bid, active_id: "__empty__" });
+          state.subBenchId = null;
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
     };
     el.oncontextmenu = (e) => {
       e.preventDefault();
       const s = me.bench.find((x) => x.id === bid);
       if (s) {
-        showCtxPopover(
-          e.clientX,
-          e.clientY,
-          `${localized(s, "name")} · ${localized(s, "skill_name")}`,
-          s.skill_type === "active" ? t("activeSkill") : t("passiveSkill"),
-          localized(s, "skill_desc")
-        );
+        const isListed = Boolean(me.listed_generals && me.listed_generals[s.id]);
+        const html = `
+          <div style="margin-bottom:10px;">
+            <div style="font-weight:800; font-size:15px;">${localized(s, "name")} · ${localized(s, "skill_name")}</div>
+            <div style="color:#cbd5e1; font-size:12.5px; margin-top:4px;">${localized(s, "skill_desc")}</div>
+          </div>
+          <button type="button" class="btn ${isListed ? "btn-danger" : "btn-primary"} btn-block" id="btn-ctx-list-gen">
+            ${isListed ? (state.lang === "zh" ? "撤出转会名单" : "Remove from Transfer List") : (state.lang === "zh" ? "加入转会名单" : "Put on Transfer List")}
+          </button>
+        `;
+        openModal(localized(s, "name"), html);
+        const lb = document.getElementById("btn-ctx-list-gen");
+        if (lb) lb.onclick = () => { closeModal(); sendAction({ action: "toggle_transfer_list", roster_id: s.id }); };
       }
     };
   });
@@ -3404,64 +3497,67 @@ function renderBattle() {
     };
   });
 
-  // Select active general + Drag-to-Reorder (FREE!) + Drop-from-Bench to Swap!
+  // Universal Pointer-Based Drag-to-Reorder for Active Squad (works on MacBook, Windows & Touch!)
   document.querySelectorAll("[data-active-id]").forEach((cardEl) => {
     const aid = cardEl.dataset.activeId;
-    cardEl.onclick = () => {
-      state.selectedGeneralId = aid;
-      render();
-    };
-    cardEl.ondragstart = (e) => {
-      state._dragActiveId = aid;
-      state._dragBenchId = null;
-      e.dataTransfer.setData("text/plain", "active:" + aid);
-      e.dataTransfer.effectAllowed = "move";
-    };
-    cardEl.ondragover = (e) => {
-      if (state._dragBenchId || (state._dragActiveId && state._dragActiveId !== aid)) {
-        e.preventDefault();
-        cardEl.classList.add("reorder-over");
-      }
-    };
-    cardEl.ondragleave = () => cardEl.classList.remove("reorder-over");
-    cardEl.ondrop = (e) => {
-      e.preventDefault();
-      cardEl.classList.remove("reorder-over");
-      if (state._dragBenchId) {
-        const bid = state._dragBenchId;
-        state._dragBenchId = null;
-        sendAction({ action: "sub_player", bench_id: bid, active_id: aid });
-        state.subBenchId = null;
-        return;
-      }
-      if (state._dragActiveId && state._dragActiveId !== aid) {
-        const fromId = state._dragActiveId;
-        state._dragActiveId = null;
-        const ids = me.squad.map((s) => s.id);
-        const fi = ids.indexOf(fromId);
-        const ti = ids.indexOf(aid);
-        if (fi >= 0 && ti >= 0) {
-          ids.splice(fi, 1);
-          ids.splice(ti, 0, fromId);
-          sendAction({ action: "reorder_squad", order_ids: ids });
+    cardEl.onpointerdown = (e) => {
+      if (state.uiMoveMode || e.button === 2) return;
+      const sx = e.clientX, sy = e.clientY;
+      let dragging = false;
+      const onMove = (mev) => {
+        if (!dragging && Math.hypot(mev.clientX - sx, mev.clientY - sy) > 14) {
+          dragging = true;
+          cardEl.classList.add("ptr-drag-active");
         }
-      }
-    };
-    cardEl.ondragend = () => {
-      state._dragActiveId = null;
-      document.querySelectorAll(".reorder-over").forEach((x) => x.classList.remove("reorder-over"));
+        if (dragging) {
+          cardEl.style.transform = `translate(${mev.clientX - sx}px, ${mev.clientY - sy}px)`;
+        }
+      };
+      const onUp = (uev) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        cardEl.classList.remove("ptr-drag-active");
+        cardEl.style.transform = "";
+        if (!dragging) {
+          state.selectedGeneralId = aid;
+          render();
+          return;
+        }
+        cardEl.style.visibility = "hidden";
+        const under = document.elementFromPoint(uev.clientX, uev.clientY);
+        cardEl.style.visibility = "";
+        const tgtCard = under?.closest("[data-active-id]");
+        if (tgtCard && tgtCard.dataset.activeId !== aid) {
+          const ids = me.squad.map((s) => s.id);
+          const fi = ids.indexOf(aid);
+          const ti = ids.indexOf(tgtCard.dataset.activeId);
+          if (fi >= 0 && ti >= 0) {
+            ids.splice(fi, 1);
+            ids.splice(ti, 0, aid);
+            sendAction({ action: "reorder_squad", order_ids: ids });
+          }
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
     };
     cardEl.oncontextmenu = (e) => {
       e.preventDefault();
       const s = me.squad.find((x) => x.id === aid);
       if (s) {
-        showCtxPopover(
-          e.clientX,
-          e.clientY,
-          `${localized(s, "name")} · ${localized(s, "skill_name")}`,
-          s.skill_type === "active" ? t("activeSkill") : t("passiveSkill"),
-          localized(s, "skill_desc")
-        );
+        const isListed = Boolean(me.listed_generals && me.listed_generals[s.id]);
+        const html = `
+          <div style="margin-bottom:10px;">
+            <div style="font-weight:800; font-size:15px;">${localized(s, "name")} · ${localized(s, "skill_name")}</div>
+            <div style="color:#cbd5e1; font-size:12.5px; margin-top:4px;">${localized(s, "skill_desc")}</div>
+          </div>
+          <button type="button" class="btn ${isListed ? "btn-danger" : "btn-primary"} btn-block" id="btn-ctx-list-gen">
+            ${isListed ? (state.lang === "zh" ? "撤出转会名单" : "Remove from Transfer List") : (state.lang === "zh" ? "加入转会名单" : "Put on Transfer List")}
+          </button>
+        `;
+        openModal(localized(s, "name"), html);
+        const lb = document.getElementById("btn-ctx-list-gen");
+        if (lb) lb.onclick = () => { closeModal(); sendAction({ action: "toggle_transfer_list", roster_id: s.id }); };
       }
     };
   });
