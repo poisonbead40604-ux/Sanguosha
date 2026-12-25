@@ -282,6 +282,10 @@ async def sanguosha_app(request):
     return FileResponse(STATIC_DIR / "index.html")
 
 
+async def soccer_app(request):
+    return FileResponse(STATIC_DIR / "soccer" / "index.html")
+
+
 async def server_info(request):
     port = int(os.environ.get("PORT", "8000"))
     return JSONResponse({"lan_ip": get_lan_ip(), "port": port, "app_version": APP_VERSION})
@@ -912,7 +916,7 @@ async def ws_manhunt_endpoint(ws: WebSocket):
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha", "/manhunt") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -924,6 +928,8 @@ app = Starlette(
         Route("/", landing_page),
         Route("/sanguosha", sanguosha_app),
         Route("/manhunt", manhunt_app),
+        Route("/soccer", soccer_app),
+        Route("/soccer/", soccer_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),

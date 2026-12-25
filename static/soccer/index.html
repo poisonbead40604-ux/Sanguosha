@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="/static/soccer/" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Mini Soccer Career 2027 — 3D Football Simulator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&family=Outfit:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- Persistent 3D Stadium Viewport -->
+    <div id="viewport-wrap">
+      <canvas id="game-canvas"></canvas>
+    </div>
+
+    <!-- Top Navigation Bar (Hub / Screens) -->
+    <header id="top-nav" class="glass hidden">
+      <div class="nav-brand">
+        <span class="brand-ball">⚽</span>
+        <div>
+          <div class="brand-title">MINI SOCCER CAREER</div>
+          <div class="brand-sub" id="nav-club-sub">Season 1 • 2026/27</div>
+        </div>
+      </div>
+      <div class="nav-actions">
+        <button class="nav-btn active" data-nav="hub">Career Hub</button>
+        <button class="nav-btn" data-nav="practice">Curve Lab</button>
+        <button class="nav-btn" data-nav="replays">Replays <span id="nav-replay-count" class="pill-count">0</span></button>
+        <button class="nav-btn" data-nav="creator">Edit Player</button>
+        <a class="nav-btn" href="/" style="text-decoration:none;display:inline-flex;align-items:center;">← Wreavo</a>
+        <button class="nav-btn icon-only" id="btn-mute" title="Toggle Sound">🔊</button>
+      </div>
+    </header>
+
+    <!-- SCREEN 1: Character Creator (also used for Edit Player) -->
+    <section id="screen-creator" class="overlay-screen hidden">
+      <div class="creator-shell glass">
+        <div class="creator-header">
+          <div>
+            <h1 id="creator-title">CREATE YOUR SUPERSTAR</h1>
+            <p class="muted">Low-poly blocky build with next-gen jersey weave, smooth lighting & full physics career.</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <a href="/" class="btn secondary" style="text-decoration:none;">← Wreavo</a>
+            <button id="btn-creator-close" class="btn secondary hidden">Back to Hub</button>
+          </div>
+        </div>
+
+        <div class="creator-grid">
+          <!-- Live 3D Blocky Preview -->
+          <div class="creator-preview-panel">
+            <canvas id="preview-canvas"></canvas>
+            <div class="preview-caption">Drag to rotate • Live 3D Kit & Number Preview</div>
+          </div>
+
+          <!-- Customization Controls -->
+          <div class="creator-form" id="creator-form">
+            <div class="form-row two-col">
+              <label>
+                <span>Player Name</span>
+                <input type="text" id="inp-name" maxlength="22" value="Alex Morgano" />
+              </label>
+              <label>
+                <span>Jersey Number (1–99)</span>
+                <input type="number" id="inp-number" min="1" max="99" value="10" />
+              </label>
+            </div>
+
+            <div class="form-row two-col">
+              <label>
+                <span>Nationality (FIFA World Cup)</span>
+                <select id="inp-nationality"></select>
+              </label>
+              <label>
+                <span>Dominant Foot</span>
+                <div class="segmented" id="seg-foot">
+                  <button type="button" data-val="left">Left Foot</button>
+                  <button type="button" data-val="right" class="active">Right Foot</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="form-row three-col">
+              <label>
+                <span>Sleeves</span>
+                <div class="segmented" id="seg-sleeves">
+                  <button type="button" data-val="short" class="active">Short</button>
+                  <button type="button" data-val="long">Long</button>
+                </div>
+              </label>
+              <label>
+                <span>Sock Height</span>
+                <div class="segmented" id="seg-socks">
+                  <button type="button" data-val="low">Low</button>
+                  <button type="button" data-val="mid" class="active">Mid</button>
+                  <button type="button" data-val="high">High</button>
+                </div>
+              </label>
+              <label>
+                <span>Gloves</span>
+                <div class="segmented" id="seg-gloves">
+                  <button type="button" data-val="false" class="active">Off</button>
+                  <button type="button" data-val="true">On</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="form-row">
+              <span>Skin Tone</span>
+              <div class="swatch-row" id="swatches-skin"></div>
+            </div>
+
+            <div class="form-row two-col">
+              <label>
+                <span>Hair Style</span>
+                <select id="inp-hair-style"></select>
+              </label>
+              <label>
+                <span>Facial Hair</span>
+                <select id="inp-facial-hair"></select>
+              </label>
+            </div>
+
+            <div class="form-row">
+              <span>Hair Color</span>
+              <div class="swatch-row" id="swatches-hair"></div>
+            </div>
+
+            <!-- Starting League / Club (shown when starting new career) -->
+            <div id="career-start-club-block" class="club-start-box">
+              <div class="section-mini-title">STARTING CLUB & DOMESTIC LEAGUE</div>
+              <div class="form-row three-col">
+                <label>
+                  <span>Country</span>
+                  <select id="inp-league"></select>
+                </label>
+                <label>
+                  <span>Starting Tier</span>
+                  <select id="inp-division">
+                    <option value="3" selected>Division 3 (Classic Climb)</option>
+                    <option value="2">Division 2 (Real Clubs)</option>
+                    <option value="1">Division 1 (Top Flight)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Club</span>
+                  <select id="inp-club"></select>
+                </label>
+              </div>
+            </div>
+
+            <div class="creator-footer">
+              <button id="btn-start-career" class="btn primary lg">Start Career →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: Career Hub -->
+    <section id="screen-hub" class="overlay-screen hidden">
+      <div class="hub-container">
+        <!-- Left column: Player Card + Next Match + Contract -->
+        <div class="hub-col-main">
+          <div class="card glass next-match-card" id="hub-next-match"></div>
+          <div class="card glass contract-card" id="hub-contract-card"></div>
+          <div class="card glass fixtures-card" id="hub-fixtures-card"></div>
+        </div>
+
+        <!-- Right column: League Table + Trophies -->
+        <div class="hub-col-side">
+          <div class="card glass table-card" id="hub-table-card"></div>
+          <div class="card glass trophy-card" id="hub-trophy-card"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: End-of-Season Transfers & Contracts -->
+    <section id="screen-transfers" class="overlay-screen hidden">
+      <div class="transfers-shell glass">
+        <div id="season-summary-banner"></div>
+        <h2 class="offers-heading">END-OF-SEASON TRANSFER & CONTRACT OFFERS</h2>
+        <p class="muted" style="margin-bottom: 16px;">Compare Base Wage, Goal Bonus, Assist Bonus, and European Competition qualification before signing for next season.</p>
+        <div id="offers-grid" class="offers-grid"></div>
+      </div>
+    </section>
+
+    <!-- SCREEN 4: Replay Gallery -->
+    <section id="screen-replays" class="overlay-screen hidden">
+      <div class="replays-shell glass">
+        <div class="replays-header">
+          <div>
+            <h2>SAVED REPLAY GALLERY</h2>
+            <p class="muted">Unlimited storage slots • Rename any goal • Continuous playlist plays oldest → newest.</p>
+          </div>
+          <div class="replays-header-btns">
+            <button id="btn-play-all-replays" class="btn primary">▶ Play All (Oldest → Newest)</button>
+            <button id="btn-close-replays" class="btn secondary">Back</button>
+          </div>
+        </div>
+        <div id="replays-list" class="replays-list"></div>
+      </div>
+    </section>
+
+    <!-- SCREEN 5: In-Match 3D HUD -->
+    <div id="match-hud" class="hidden">
+      <!-- Broadcast Scoreboard -->
+      <div class="hud-top-bar">
+        <div class="scoreboard-pill glass" id="hud-scoreboard">
+          <span class="comp-tag" id="hud-comp-tag">LEAGUE</span>
+          <span class="team-tag" id="hud-home-name">HOME</span>
+          <span class="score-box" id="hud-score">0 - 0</span>
+          <span class="team-tag" id="hud-away-name">AWAY</span>
+          <span class="minute-tag" id="hud-minute">14'</span>
+        </div>
+        <div class="hud-top-right">
+          <div class="scenario-progress glass" id="hud-scenario-count">Chance 1 / 5</div>
+          <button id="btn-exit-match" class="btn secondary sm">Exit</button>
+        </div>
+      </div>
+
+      <!-- Minimal Scenario Pill -->
+      <div class="scenario-banner glass" id="hud-scenario-banner">
+        <div class="scenario-title" id="hud-scenario-title">Free Kick</div>
+        <div class="scenario-hint" id="hud-scenario-hint">Drag back to aim & set power</div>
+      </div>
+
+      <!-- Moving Ball Volley Sweet-Spot Timing Bar -->
+      <div id="volley-hud" class="volley-hud glass hidden">
+        <div class="volley-status">WAIT FOR BALL...</div>
+        <div class="volley-track">
+          <div class="volley-sweet-zone"></div>
+          <div class="volley-marker"></div>
+        </div>
+      </div>
+
+      <!-- Floating Outcome Toast (GOAL / ASSIST / SAVED / POST / MISS) -->
+      <div id="outcome-toast" class="outcome-toast hidden">
+        <div class="outcome-big" id="outcome-big">GOAL!</div>
+        <div class="outcome-sub" id="outcome-sub">108 km/h • 3.8m Curve</div>
+      </div>
+
+      <!-- Minimal Bottom Controls (Step 1: Pull-Back Power Bar) -->
+      <div class="hud-bottom-controls minimal" id="hud-controls">
+        <div class="power-panel glass minimal-power">
+          <div class="panel-label-row">
+            <span>POWER</span>
+            <span id="power-text" class="mono">0%</span>
+          </div>
+          <div class="power-bar-track">
+            <div id="power-fill" class="power-bar-fill"></div>
+          </div>
+          <span id="shot-type-label" class="hidden"></span>
+          <span id="foot-badge" class="hidden">R-FOOT</span>
+        </div>
+
+        <!-- Practice Mode Quick Scenario Switcher (only shown in Curve Lab) -->
+        <div id="practice-toolbar" class="practice-toolbar glass hidden">
+          <button class="chip-btn" data-practice="buildup_midfield">Build-Up</button>
+          <button class="chip-btn" data-practice="wing_dribble">Wing Dribble</button>
+          <button class="chip-btn" data-practice="assist_pass">Through Ball</button>
+          <button class="chip-btn" data-practice="free_kick">Free Kick</button>
+          <button class="chip-btn" data-practice="volley_cross">Volley</button>
+          <button class="chip-btn" data-practice="one_on_one">1v1 Chip</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Clean Close-Up 3D Ball Strike Overlay -->
+      <div id="strike-focus-overlay" class="strike-focus-overlay hidden">
+        <canvas id="strike-overlay-canvas"></canvas>
+        <div class="strike-focus-footer glass minimal-footer">
+          <span id="strike-live-label" class="strike-live-label">Tap ball to strike</span>
+          <span id="strike-locked-power" class="mono strike-power-tag">70%</span>
+          <button id="btn-reaim" class="btn secondary sm">← Back</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Post-Goal Replay Save Prompt -->
+    <div id="modal-save-replay" class="modal-backdrop hidden">
+      <div class="modal-card glass">
+        <div class="modal-badge">⚽ GOAL SCORED!</div>
+        <h3 id="save-replay-headline">Top Corner Screamer!</h3>
+        <div class="save-replay-stats" id="save-replay-stats"></div>
+        <label class="save-input-label">
+          <span>Replay Name (Unlimited Slots)</span>
+          <input type="text" id="inp-replay-name" maxlength="60" placeholder="Name your goal..." />
+        </label>
+        <div class="modal-actions">
+          <button id="btn-save-replay-confirm" class="btn primary">💾 Save Replay</button>
+          <button id="btn-save-replay-watch" class="btn accent">▶ Save & Watch</button>
+          <button id="btn-save-replay-skip" class="btn secondary">Skip</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: Full-Time Match Summary -->
+    <div id="modal-fulltime" class="modal-backdrop hidden">
+      <div class="modal-card glass">
+        <div class="modal-badge" id="ft-comp-badge">FULL TIME</div>
+        <h2 id="ft-score-title">HOME 3 - 1 AWAY</h2>
+        <div id="ft-details" class="ft-details"></div>
+        <div class="modal-actions">
+          <button id="btn-ft-continue" class="btn primary lg">Continue Career →</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- OVERLAY: 3D Replay Theater Controls -->
+    <div id="replay-theater-hud" class="hidden">
+      <div class="theater-top glass">
+        <div>
+          <div class="theater-badge" id="theater-playlist-label">REPLAY THEATER</div>
+          <div class="theater-title" id="theater-goal-name">Curled Free Kick</div>
+        </div>
+        <button id="btn-exit-theater" class="btn secondary sm">Exit Theater</button>
+      </div>
+
+      <div class="theater-bottom glass">
+        <input type="range" id="theater-scrubber" min="0" max="100" value="0" />
+        <div class="theater-controls-row">
+          <div class="theater-btn-group">
+            <button id="btn-rep-prev" class="btn secondary sm">⏮ Prev</button>
+            <button id="btn-rep-play" class="btn primary sm">⏸ Pause</button>
+            <button id="btn-rep-next" class="btn secondary sm">Next ⏭</button>
+          </div>
+          <div class="theater-btn-group">
+            <button class="chip-btn speed-btn" data-speed="0.25">0.25x</button>
+            <button class="chip-btn speed-btn active" data-speed="0.5">0.5x</button>
+            <button class="chip-btn speed-btn" data-speed="1">1.0x</button>
+          </div>
+          <div class="theater-btn-group">
+            <button class="chip-btn cam-btn active" data-cam="broadcast">Broadcast</button>
+            <button class="chip-btn cam-btn" data-cam="behind_ball">Curve Cam</button>
+            <button class="chip-btn cam-btn" data-cam="goal_line">Net Cam</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
