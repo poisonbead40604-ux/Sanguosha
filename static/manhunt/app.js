@@ -85,6 +85,7 @@ class ManhuntApp {
     this._reconnectTimer = null;
     this._keepaliveTimer = null;
     this._reconnecting = false;
+    this._manualLeave = false;
     this.authToken = localStorage.getItem("pk_auth_token") || "";
     this.authUser = null;
     this.mhAuthMode = "login";
@@ -269,6 +270,10 @@ class ManhuntApp {
         clearInterval(this._keepaliveTimer);
         this._keepaliveTimer = null;
       }
+      if (this._manualLeave) {
+        this._manualLeave = false;
+        return;
+      }
       // Seamless auto-reconnect if we are in a room (lobby OR mid-match)!
       if (this.state && this.state.code && this.state.you_id) {
         const savedCode = this.state.code;
@@ -425,28 +430,39 @@ class ManhuntApp {
       this._refreshKeybindHints();
     }
 
-    // Transition to lobby
+    // Transition to lobby (automatically resets everyone cleanly back into the Lobby Menu!)
     if (st.phase === "lobby") {
       this._unlockPointer();
       this._exitCircleMode();
+      this.phone.setFocused(false);
+      this.settingsOpen = false;
+      $("settings-modal").classList.add("hidden");
       this.isSpectator = false;
+      $("spectator-banner").classList.add("hidden");
+      $("bus-ride-banner").classList.add("hidden");
+      $("hunter-roster-bar").classList.add("hidden");
       $("lobby-overlay").classList.remove("hidden");
       $("gameover-overlay").classList.add("hidden");
       $("hud-root").classList.add("hidden");
+      $("btn-topbar-leave").classList.remove("hidden");
       this._renderLobby(st);
     }
 
-    // Transition to gameover
+    // Transition to gameover (brief 2.5s win/loss announcement, then everyone returns to Lobby!)
     if (st.phase === "gameover" && prevPhase !== "gameover") {
       this._unlockPointer();
       this._exitCircleMode();
+      this.phone.setFocused(false);
       sfx.spottedWin();
       $("gameover-overlay").classList.remove("hidden");
-      $("go-title").textContent = st.winner_team === "hunters" ? "RUNNER SPOTTED!" : "RUNNERS ESCAPED!";
-      $("go-title").className = `go-title ${st.winner_team === "hunters" ? "hunters" : "runner"}`;
-      $("go-reason").textContent = (st.win_reason || "") + " Returning to Lobby Menu...";
-      $("btn-rematch").classList.toggle("hidden", st.host_id !== st.you_id);
-      $("go-wait-host").classList.toggle("hidden", st.host_id === st.you_id);
+      const didIWin =
+        (st.winner_team === "hunters" && st.you_role === "hunter") ||
+        (st.winner_team === "runner" && st.you_role === "runner");
+      $("go-title").textContent = didIWin ? "YOU WON!" : "YOU LOST!";
+      $("go-title").className = `go-title ${didIWin ? "runner" : "hunters"}`;
+      $("go-reason").textContent = `${st.win_reason || ""} Returning everyone to the lobby...`;
+      $("btn-rematch").classList.remove("hidden");
+      $("go-wait-host").classList.add("hidden");
     }
 
     // Detect brand-new GPS pings or Alerts -> Smartphone chime!
@@ -897,6 +913,9 @@ class ManhuntApp {
       } catch (_) {}
     });
     $("btn-rematch").addEventListener("click", () => this._send({ action: "rematch" }));
+    $("btn-topbar-leave").addEventListener("click", () => this._leaveRoom());
+    $("btn-hud-leave").addEventListener("click", () => this._leaveRoom());
+    $("btn-settings-leave").addEventListener("click", () => this._leaveRoom());
 
     // Settings Modal
     $("btn-open-settings").addEventListener("click", () => this._openSettings(true));
@@ -1007,10 +1026,45 @@ class ManhuntApp {
     $("hint-spot").textContent = `[${k("spot")}/Click] Spot`;
   }
 
+  _leaveRoom() {
+    this._manualLeave = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    if (this._keepaliveTimer) {
+      clearInterval(this._keepaliveTimer);
+      this._keepaliveTimer = null;
+    }
+    this._send({ action: "leave_room" });
+    if (this.ws) {
+      try { this.ws.close(); } catch (_) {}
+      this.ws = null;
+    }
+    this.state = null;
+    this.isSpectator = false;
+    this.settingsOpen = false;
+    this._unlockPointer();
+    this._exitCircleMode();
+    this.phone.setFocused(false);
+    $("settings-modal").classList.add("hidden");
+    $("gameover-overlay").classList.add("hidden");
+    $("hud-root").classList.add("hidden");
+    $("spectator-banner").classList.add("hidden");
+    $("bus-ride-banner").classList.add("hidden");
+    $("hunter-roster-bar").classList.add("hidden");
+    $("lobby-overlay").classList.remove("hidden");
+    $("lobby-room-pane").classList.add("hidden");
+    $("lobby-join-pane").classList.remove("hidden");
+    $("btn-topbar-leave").classList.add("hidden");
+    $("btn-settings-leave").classList.add("hidden");
+  }
+
   _openSettings(open) {
     this.settingsOpen = open;
     this.rebindingAction = null;
     $("settings-modal").classList.toggle("hidden", !open);
+    $("btn-settings-leave").classList.toggle("hidden", !this.state);
     if (open) {
       this._unlockPointer();
       this._populateSettingsUI();

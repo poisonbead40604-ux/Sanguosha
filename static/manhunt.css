@@ -115,6 +115,8 @@ html, body {
 }
 .pill-btn:hover { background: rgba(255, 255, 255, 0.16); border-color: var(--border-strong); }
 .lang-btn { border-color: rgba(234, 179, 8, 0.5); color: #fef08a; }
+.leave-btn { border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+.leave-btn:hover { background: rgba(185, 28, 28, 0.45); border-color: #ef4444; color: #fff; }
 
 .mh-auth-bar { display: inline-flex; align-items: center; gap: 6px; }
 .mh-user-pill {
@@ -196,6 +198,8 @@ html, body {
 .btn-primary:hover:not(:disabled) { background: #fde047; border-color: #fde047; }
 .btn-outline { background: rgba(12, 16, 26, 0.72); color: var(--text); border-color: var(--border-strong); }
 .btn-outline:hover:not(:disabled) { background: rgba(24, 31, 46, 0.9); }
+.btn-danger { background: #991b1b; color: #fef2f2; border-color: #dc2626; }
+.btn-danger:hover:not(:disabled) { background: #b91c1c; }
 .btn-sm { padding: 5px 10px; font-size: 11.5px; border-radius: 3px; }
 .btn-block { width: 100%; }
 

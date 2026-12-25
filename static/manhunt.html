@@ -38,6 +38,7 @@
         <div id="mh-auth-bar" class="mh-auth-bar">
           <button id="btn-mh-login" type="button" class="pill-btn lang-btn">Sign In</button>
         </div>
+        <button id="btn-topbar-leave" type="button" class="pill-btn leave-btn hidden">Leave Room</button>
         <button id="btn-lobby-settings" type="button" class="pill-btn">⚙ Settings</button>
       </div>
     </header>
@@ -193,8 +194,9 @@
         <span id="hud-time-phase" class="hud-phase">🌆 DUSK</span>
       </div>
       <div id="hud-street" class="hud-street">Jasper Ave &amp; 104 St · Downtown Core</div>
-      <div class="hud-top-right">
+      <div class="hud-top-right" style="display:flex; gap:6px; align-items:center;">
         <button id="btn-open-settings" type="button" class="pill-btn">⚙ Esc</button>
+        <button id="btn-hud-leave" type="button" class="pill-btn leave-btn">Leave</button>
       </div>
     </div>
 
@@ -410,7 +412,10 @@
       </div>
 
       <div class="settings-foot">
-        <button id="btn-reset-settings" type="button" class="btn btn-sm">Reset Defaults</button>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-reset-settings" type="button" class="btn btn-sm">Reset Defaults</button>
+          <button id="btn-settings-leave" type="button" class="btn btn-danger btn-sm hidden">Leave Match</button>
+        </div>
         <span class="foot-tip">Auto-saved to browser</span>
       </div>
     </div>

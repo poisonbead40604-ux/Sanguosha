@@ -32,6 +32,7 @@ MANHUNT_ROOMS: dict[str, ManhuntRoom] = {}
 MANHUNT_CONNS: dict[str, dict[str, WebSocket]] = {}
 MANHUNT_WS_LOCKS: dict[int, asyncio.Lock] = {}
 MANHUNT_EMPTY_CLEANUP: dict[str, asyncio.Task] = {}
+MANHUNT_RETURN_TASKS: dict[str, asyncio.Task] = {}
 PHOTO_CACHE: dict[str, str | None] = {}
 ONLINE_USERS: dict[int, set[WebSocket]] = {}
 
@@ -626,14 +627,26 @@ async def broadcast_manhunt_pos(room: ManhuntRoom):
             MANHUNT_WS_LOCKS.pop(id(ws), None)
 
 
-def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 3.2):
-    """After showing the dramatic catch/win banner briefly, smoothly return everyone to the Lobby Menu!"""
+def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 2.5):
+    """After showing the win/loss result briefly, send EVERYONE in the room back to the Lobby Menu!"""
+    prev = MANHUNT_RETURN_TASKS.pop(room.code, None)
+    if prev and not prev.done():
+        prev.cancel()
+
     async def _back():
-        await asyncio.sleep(delay_sec)
-        if room.code in MANHUNT_ROOMS and room.phase == "gameover":
-            room.return_to_lobby()
-            await broadcast_manhunt(room)
-    asyncio.create_task(_back())
+        try:
+            await asyncio.sleep(delay_sec)
+            if room.code in MANHUNT_ROOMS and room.phase == "gameover":
+                if room._loop_task and not room._loop_task.done():
+                    room._loop_task.cancel()
+                room.return_to_lobby()
+                await broadcast_manhunt(room)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            MANHUNT_RETURN_TASKS.pop(room.code, None)
+
+    MANHUNT_RETURN_TASKS[room.code] = asyncio.create_task(_back())
 
 
 def _cancel_empty_cleanup(code: str):
@@ -676,7 +689,7 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
                     if major_event or room.phase != "playing":
                         await broadcast_manhunt(room)
                         if room.phase == "gameover":
-                            _schedule_return_to_lobby(room, 3.2)
+                            _schedule_return_to_lobby(room, 2.5)
                     else:
                         await broadcast_manhunt_pos(room)
                 except Exception as exc:
@@ -785,8 +798,38 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                         if part_ids:
                             winner_p = next((pl for pl in room.players if pl.name == room.spotted_by_name and pl.user_id is not None), None)
                             db.record_match_result(part_ids, winner_p.user_id if winner_p else None)
-                        _schedule_return_to_lobby(room, 3.2)
+                        _schedule_return_to_lobby(room, 2.5)
                     await broadcast_manhunt(room)
+                continue
+
+            if action == "leave_room":
+                leaving_p = room.get_player(player_id)
+                leaving_name = leaving_p.name if leaving_p else "A player"
+                conns = MANHUNT_CONNS.get(room.code, {})
+                if conns.get(player_id) is ws:
+                    conns.pop(player_id, None)
+                room.remove_player(player_id)
+                player_id = None
+                if not conns:
+                    if room._loop_task and not room._loop_task.done():
+                        room._loop_task.cancel()
+                    MANHUNT_ROOMS.pop(room.code, None)
+                    MANHUNT_CONNS.pop(room.code, None)
+                    _cancel_empty_cleanup(room.code)
+                else:
+                    if room.phase == "playing":
+                        remaining_runners = room.get_runners(include_caught=False)
+                        remaining_hunters = [pl for pl in room.players if pl.role == "hunter"]
+                        if not remaining_runners or not remaining_hunters:
+                            if room._loop_task and not room._loop_task.done():
+                                room._loop_task.cancel()
+                            room.phase = "gameover"
+                            room.ended_at = time.time()
+                            room.winner_team = "hunters" if not remaining_runners else "runner"
+                            room.win_reason = f"{leaving_name} left the match — returning everyone to the lobby!"
+                            _schedule_return_to_lobby(room, 2.2)
+                    await broadcast_manhunt(room)
+                room = None
                 continue
 
             err = None
@@ -833,14 +876,14 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                     spotter = room.get_player(player_id)
                     if part_ids:
                         db.record_match_result(part_ids, spotter.user_id if spotter else None)
-                    _schedule_return_to_lobby(room, 3.2)
+                    _schedule_return_to_lobby(room, 2.5)
             elif action == "rematch":
-                if player_id != room.host_id:
-                    err = "Only host can return to lobby."
-                else:
-                    if room._loop_task and not room._loop_task.done():
-                        room._loop_task.cancel()
-                    room.return_to_lobby()
+                if room._loop_task and not room._loop_task.done():
+                    room._loop_task.cancel()
+                prev = MANHUNT_RETURN_TASKS.pop(room.code, None)
+                if prev and not prev.done():
+                    prev.cancel()
+                room.return_to_lobby()
 
             if err:
                 await send_err(err)
