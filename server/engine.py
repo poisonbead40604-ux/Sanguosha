@@ -1920,8 +1920,8 @@ class Room:
             return f"{star['name_en']}'s ability is Always On (triggers automatically)."
 
         effect = star["skill_id"]
-        # Unlimited passive conversions + Huang Gai Bitter Flesh: NO 1/turn cap!
-        if star["skill_type"] != "passive_use" and effect != "kurou" and roster_id in p.skills_used:
+        # Unlimited passive conversions: NO 1/turn cap; active skills (including Huang Gai): 1/turn!
+        if star["skill_type"] != "passive_use" and roster_id in p.skills_used:
             return f"{star['skill_name_en']} was already used this turn."
 
         card_uids = card_uids or []
@@ -2049,10 +2049,11 @@ class Room:
             self.log(f"{p.name}'s Gan Ning used [Surprise Raid] on {target.name}!", f"{p.name} 的甘宁对 {target.name} 发动【奇袭】！", "skill")
             return None
 
-        # 10. Huang Gai — Bitter Flesh (苦肉): Lose 1 HP -> draw 2
+        # 10. Huang Gai — Bitter Flesh (苦肉): Once per turn, lose 1 HP -> draw 2
         if effect == "kurou":
             if p.hp <= 1:
                 return "Need more than 1 HP to use Bitter Flesh."
+            p.skills_used.add(roster_id)
             self._deduct_hp_left_to_right(p, 1)
             self.draw_cards(p, 2)
             en_k = f"{p.name}'s Huang Gai used Bitter Flesh (-1 HP, drew 2 cards)!"

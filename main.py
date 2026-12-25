@@ -19,14 +19,17 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from server import db
 from server.engine import Room, gen_room_code
+from server.manhunt_engine import ManhuntRoom, gen_manhunt_code
 from server.roster import ROSTER_BY_ID
 
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "v48"
+APP_VERSION = "v49"
 
 ROOMS: dict[str, Room] = {}
 CONNECTIONS: dict[str, dict[str, WebSocket]] = {}
+MANHUNT_ROOMS: dict[str, ManhuntRoom] = {}
+MANHUNT_CONNS: dict[str, dict[str, WebSocket]] = {}
 PHOTO_CACHE: dict[str, str | None] = {}
 ONLINE_USERS: dict[int, set[WebSocket]] = {}
 
@@ -557,10 +560,175 @@ async def ws_endpoint(ws: WebSocket):
             await broadcast_room(room)
 
 
+async def manhunt_app(request):
+    return FileResponse(STATIC_DIR / "manhunt.html", media_type="text/html")
+
+
+async def broadcast_manhunt(room: ManhuntRoom):
+    conns = MANHUNT_CONNS.get(room.code, {})
+    dead = []
+    for pid, ws in list(conns.items()):
+        try:
+            await ws.send_text(json.dumps(room.snapshot_for(pid)))
+        except Exception:
+            dead.append(pid)
+    for pid in dead:
+        conns.pop(pid, None)
+
+
+def _ensure_manhunt_loop(room: ManhuntRoom):
+    if room._loop_task and not room._loop_task.done():
+        return
+
+    async def _loop():
+        last_t = time.time()
+        try:
+            while room.phase == "playing" and room.code in MANHUNT_ROOMS:
+                await asyncio.sleep(0.08)  # ~12.5 Hz crisp real-time multiplayer tick
+                now = time.time()
+                dt = min(0.2, now - last_t)
+                last_t = now
+                room.tick(dt)
+                await broadcast_manhunt(room)
+        except asyncio.CancelledError:
+            pass
+
+    room._loop_task = asyncio.create_task(_loop())
+
+
+async def ws_manhunt_endpoint(ws: WebSocket):
+    await ws.accept()
+    room: ManhuntRoom | None = None
+    player_id: str | None = None
+
+    async def send_err(msg: str):
+        try:
+            await ws.send_text(json.dumps({"type": "error", "message": msg}))
+        except Exception:
+            pass
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            data = json.loads(raw)
+            action = data.get("action")
+
+            if action == "create_room":
+                code = gen_manhunt_code(set(MANHUNT_ROOMS.keys()))
+                room = ManhuntRoom(code=code, host_id="")
+                p = room.add_player(str(data.get("name", "Player")))
+                player_id = p.id
+                MANHUNT_ROOMS[code] = room
+                MANHUNT_CONNS[code] = {player_id: ws}
+                await broadcast_manhunt(room)
+                continue
+
+            if action == "join_room":
+                code = str(data.get("code", "")).strip().upper()
+                target = MANHUNT_ROOMS.get(code)
+                if not target:
+                    await send_err(f"Room '{code}' not found.")
+                    continue
+                if target.phase != "lobby":
+                    await send_err("Match already in progress.")
+                    continue
+                if len(target.players) >= 6:
+                    await send_err("Room is full (max 6 players).")
+                    continue
+                room = target
+                p = room.add_player(str(data.get("name", "Player")))
+                player_id = p.id
+                MANHUNT_CONNS.setdefault(code, {})[player_id] = ws
+                await broadcast_manhunt(room)
+                continue
+
+            if not room or not player_id:
+                await send_err("Join or create a room first.")
+                continue
+
+            if action == "move":
+                room.update_player_state(player_id, data)
+                continue
+
+            err = None
+            if action == "configure":
+                if player_id != room.host_id:
+                    err = "Only host can change room settings."
+                else:
+                    err = room.configure(data)
+            elif action == "add_bot":
+                if player_id != room.host_id:
+                    err = "Only host can add AI bots."
+                else:
+                    err = room.add_ai_bot()
+            elif action == "remove_bot":
+                if player_id != room.host_id:
+                    err = "Only host can remove AI bots."
+                else:
+                    err = room.remove_ai_bot()
+            elif action == "start_match":
+                if player_id != room.host_id:
+                    err = "Only host can start the match."
+                else:
+                    err = room.start_match(solo_role=data.get("solo_role"))
+                    if not err:
+                        _ensure_manhunt_loop(room)
+            elif action == "toggle_door":
+                room.toggle_door(player_id, str(data.get("door_id", "")))
+            elif action == "pickup":
+                err = room.pickup_item(player_id, str(data.get("pickup_id", "")))
+            elif action == "reload_battery":
+                err = room.reload_battery(player_id)
+            elif action == "use_powerup":
+                err = room.use_powerup(player_id)
+            elif action == "add_waypoint":
+                err = room.add_hunter_waypoint(player_id, float(data.get("x", 0)), float(data.get("z", 0)), str(data.get("label", "")))
+            elif action == "phone_chat":
+                err = room.send_phone_chat(player_id, str(data.get("text", "")))
+            elif action == "spot_runner":
+                err = room.attempt_spot(player_id, float(data.get("dist", 999)))
+            elif action == "rematch":
+                if player_id != room.host_id:
+                    err = "Only host can return to lobby."
+                else:
+                    if room._loop_task and not room._loop_task.done():
+                        room._loop_task.cancel()
+                    room.phase = "lobby"
+                    room.players = [p for p in room.players if not p.is_bot]
+                    room.winner_team = None
+                    room.runner_pings = []
+                    room.alerts = []
+
+            if err:
+                await send_err(err)
+            else:
+                await broadcast_manhunt(room)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if room and player_id:
+            conns = MANHUNT_CONNS.get(room.code, {})
+            if conns.get(player_id) is ws:
+                conns.pop(player_id, None)
+            if room.phase == "lobby":
+                room.remove_player(player_id)
+            else:
+                p = room.get_player(player_id)
+                if p:
+                    p.connected = False
+            if not conns:
+                if room._loop_task and not room._loop_task.done():
+                    room._loop_task.cancel()
+                MANHUNT_ROOMS.pop(room.code, None)
+                MANHUNT_CONNS.pop(room.code, None)
+            else:
+                await broadcast_manhunt(room)
+
+
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -571,6 +739,7 @@ app = Starlette(
     routes=[
         Route("/", landing_page),
         Route("/sanguosha", sanguosha_app),
+        Route("/manhunt", manhunt_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),
@@ -585,6 +754,7 @@ app = Starlette(
         Route("/api/leaderboard", api_leaderboard, methods=["GET"]),
         WebSocketRoute("/ws/user", ws_user_endpoint),
         WebSocketRoute("/ws", ws_endpoint),
+        WebSocketRoute("/ws/manhunt", ws_manhunt_endpoint),
         Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
 )

@@ -2181,7 +2181,7 @@ function renderBattle() {
   const needDiscard = Math.max(0, me.hand.length - me.hand_limit);
 
   const selGen = me.squad.find((s) => s.id === state.selectedGeneralId) || null;
-  const selGenUsed = selGen && selGen.skill_type === "active" && selGen.skill_id !== "kurou" && me.skills_used.includes(selGen.id);
+  const selGenUsed = selGen && selGen.skill_type === "active" && me.skills_used.includes(selGen.id);
   const canUseActiveAbility = isPlay && selGen && selGen.skill_type === "active" && !selGenUsed && (selGen.skill_id !== "kurou" || me.hp > 1);
 
   // Auto-detect INFINITE Passive Ability based on selected hand card(s) + owned generals!
@@ -2833,14 +2833,12 @@ function renderBattle() {
             <div class="my-chars-strip chars-count-${Math.max(1, Math.min(5, me.squad.length))}">
               ${me.squad
                 .map((s, idx) => {
-                  const used = s.skill_type === "active" && s.skill_id !== "kurou" && me.skills_used.includes(s.id);
+                  const used = s.skill_type === "active" && me.skills_used.includes(s.id);
                   const isSel = state.selectedGeneralId === s.id;
                   const curHp = s.cur_hp != null ? s.cur_hp : s.hp;
                   const listedPrice = me.listed_generals ? me.listed_generals[s.id] : null;
                   const typeLbl = used
                     ? t("used")
-                    : s.skill_id === "kurou"
-                    ? "∞"
                     : s.skill_type === "active"
                     ? "1/T"
                     : s.skill_type === "passive_use"

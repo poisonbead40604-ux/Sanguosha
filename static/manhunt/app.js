@@ -1,0 +1,1241 @@
+// Main 3D First-Person City Manhunt client (NIGHTFALL)
+import * as THREE from "three";
+import { CityWorld, getNearestIntersection, getDistrictName } from "./city.js";
+import { BusSystem } from "./buses.js";
+import { PlayerPhysics } from "./physics.js";
+import { HandheldPhone } from "./phone.js";
+import { AtmosphereAndFlashlight } from "./lighting.js";
+import { sfx } from "./audio.js";
+import { SettingsManager, KEYBIND_LABELS, prettyKeyCode } from "./settings.js";
+
+const $ = (id) => document.getElementById(id);
+
+const POWERUP_META = {
+  speed:        { icon: "⚡", label: "Speed Surge",      desc: "+55% sprint & higher parkour jump (14s)", color: "#38bdf8" },
+  invisibility: { icon: "👻", label: "Shadow Cloak",     desc: "Invisible & cannot be spotted (12s)",     color: "#c084fc" },
+  jammer:       { icon: "📡", label: "Signal Jammer",    desc: "Blocks/scrambles GPS ping (20s)",         color: "#f97316" },
+  radar:        { icon: "👁️", label: "Thermal Pulse",    desc: "Detects nearby echoes & pickups (10s)",   color: "#22c55e" },
+};
+
+class ManhuntApp {
+  constructor() {
+    this.settings = new SettingsManager();
+    sfx.muted = !!this.settings.data.muted;
+
+    this.ws = null;
+    this.state = null;
+    this.city = null;
+    this.buses = null;
+    this.physics = new PlayerPhysics();
+    this.phone = null;
+    this.atmosphere = null;
+
+    // Ultra-fast Three.js core (hardware Early-Z depth + capped pixelRatio + throttled shadow updates!)
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(this.settings.data.fov, window.innerWidth / window.innerHeight, 0.35, 420);
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: $("game-canvas"),
+      antialias: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+
+    this._lastPhoneRenderTs = 0;
+    this._lastShadowTs = 0;
+    this._lastLobbyRenderTs = 0;
+    this._lastLampUpdateTs = 0;
+
+    // Smoothed camera look targets (eliminates trackpad jitter & spikes!)
+    this.targetYaw = 0;
+    this.targetPitch = 0;
+
+    this.atmosphere = new AtmosphereAndFlashlight(this.scene, this.camera);
+
+    // Dynamic world actors
+    this.remoteAvatars = new Map(); // pid -> { group, legs, flashLight, targetPos, curPos, yaw }
+    this.pickupMeshes = new Map();  // pickupId -> { group, kind, x, y, z }
+    this.pickupsGroup = new THREE.Group();
+    this.scene.add(this.pickupsGroup);
+
+    // Local gameplay state
+    this.keysDown = new Set();
+    this.jumpQueued = false;
+    this.pointerLocked = false;
+    this.settingsOpen = false;
+    this.rebindingAction = null;
+
+    this.flashlightOn = false;
+    this.batteryPct = 100.0;
+    this.spareBatteries = 1;
+    this.reloadingTimer = 0; // >0 while inserting battery with [F]
+    this.reloadDuration = 1.05;
+    this.heldPowerup = null;
+    this.activePowerup = null;
+    this.powerupRemaining = 0;
+
+    // Spotting state (Hunters!)
+    this.spotLockProgress = 0;
+    this.spotTargetVisible = false;
+    this.spotTargetDist = 999;
+    this.spotTickAccum = 0;
+    this.spotSent = false;
+
+    this.lastSendTs = 0;
+    this.lastPingCount = 0;
+    this.lastAlertId = "";
+    this.toastTimer = 0;
+    this.currentPrompt = null; // { kind, id, text, dist }
+    this.localElapsed = 0;
+    this.lastServerSyncTime = 0;
+
+    this._initPhone();
+    this._wireUI();
+    this._wireInput();
+    this._buildPreviewCity();
+    this._checkUrlRoom();
+
+    this.prevTime = performance.now();
+    requestAnimationFrame((t) => this._loop(t));
+  }
+
+  _initPhone() {
+    this.phone = new HandheldPhone($("handheld-phone"), $("phone-map-canvas"), {
+      onWaypointClick: (wx, wz) => {
+        if (this.state?.you_role === "hunter") {
+          this._send({ action: "add_waypoint", x: wx, z: wz });
+          this._showToast("Team waypoint dropped on map!", "info");
+        }
+      },
+    });
+    $("handheld-phone").querySelectorAll("[data-phone-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => this.phone.setTab(btn.dataset.phoneTab));
+    });
+    $("btn-phone-recenter").addEventListener("click", () => this.phone.recenter());
+    $("btn-phone-zoom-in").addEventListener("click", () => {
+      this.phone.zoom = Math.min(5.2, this.phone.zoom * 1.25);
+    });
+    $("btn-phone-zoom-out").addEventListener("click", () => {
+      this.phone.zoom = Math.max(0.95, this.phone.zoom * 0.8);
+    });
+    $("btn-phone-close-focus").addEventListener("click", () => {
+      this.phone.setFocused(false);
+    });
+    $("phone-chat-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("phone-chat-input");
+      const txt = inp.value.trim();
+      if (txt) {
+        this._send({ action: "phone_chat", text: txt });
+        inp.value = "";
+      }
+    });
+  }
+
+  _buildPreviewCity(seed = 42424) {
+    if (this.city) {
+      this.scene.remove(this.city.root);
+      for (const b of this.buses?.buses || []) this.scene.remove(b.mesh);
+    }
+    this.city = new CityWorld(this.scene, seed);
+    this.buses = new BusSystem(this.scene, this.city);
+    this.city.updateStreaming(0, -100);
+  }
+
+  _checkUrlRoom() {
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get("room") || "").trim().toUpperCase();
+    if (code) $("input-room-code").value = code;
+  }
+
+  // ==================== NETWORKING ====================
+  _connect(onOpen) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      onOpen();
+      return;
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    this.ws = new WebSocket(`${proto}//${location.host}/ws/manhunt`);
+    this.ws.onopen = () => onOpen();
+    this.ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "manhunt_state") {
+          this._onState(msg);
+        } else if (msg.type === "error") {
+          this._showToast(msg.message || "Error", "warn");
+        }
+      } catch (_) {}
+    };
+    this.ws.onclose = () => {
+      if (this.state && this.state.phase === "playing") {
+        this._showToast("Disconnected from server.", "warn");
+      }
+    };
+  }
+
+  _send(obj) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(obj));
+    }
+  }
+
+  _onState(st) {
+    const prevPhase = this.state?.phase;
+    const prevSeed = this.state?.city_seed;
+    this.state = st;
+    this.localElapsed = st.elapsed_sec || 0;
+    this.lastServerSyncTime = performance.now();
+
+    // Rebuild deterministic city if room seed changed
+    if (!this.city || prevSeed !== st.city_seed) {
+      this._buildPreviewCity(st.city_seed);
+    }
+
+    // Sync doors & pickups
+    this.city.syncDoors(st.doors || {});
+    this._syncPickups(st.pickups || []);
+
+    // Sync my authoritative inventory/role stats
+    const me = (st.players || []).find((p) => p.id === st.you_id);
+    if (me) {
+      if (me.battery_pct !== undefined) this.batteryPct = me.battery_pct;
+      if (me.spare_batteries !== undefined) this.spareBatteries = me.spare_batteries;
+      this.heldPowerup = me.held_powerup || null;
+      this.activePowerup = me.active_powerup || null;
+      this.powerupRemaining = me.powerup_remaining || 0;
+      if (this.batteryPct <= 0.1) this.flashlightOn = false;
+    }
+
+    // Transition into playing!
+    if (st.phase === "playing" && prevPhase !== "playing") {
+      if (me && me.x !== undefined) {
+        this.physics.teleport(me.x, me.y, me.z, me.yaw || 0);
+        this.targetYaw = me.yaw || 0;
+        this.targetPitch = 0;
+      }
+      this.flashlightOn = false;
+      this.reloadingTimer = 0;
+      this.spotLockProgress = 0;
+      this.spotSent = false;
+      this.lastPingCount = (st.runner_pings || []).length;
+      $("lobby-overlay").classList.add("hidden");
+      $("gameover-overlay").classList.add("hidden");
+      $("hud-root").classList.remove("hidden");
+      this._showToast(
+        st.you_role === "runner"
+          ? "YOU ARE THE RUNNER — Hide, parkour, ride buses & survive!"
+          : "YOU ARE A HUNTER — Track delayed GPS pings on your Phone [Q] & Spot the Runner!",
+        "info",
+        5.0
+      );
+      this._refreshKeybindHints();
+    }
+
+    // Transition to lobby
+    if (st.phase === "lobby") {
+      this._unlockPointer();
+      $("lobby-overlay").classList.remove("hidden");
+      $("gameover-overlay").classList.add("hidden");
+      $("hud-root").classList.add("hidden");
+      this._renderLobby(st);
+    }
+
+    // Transition to gameover
+    if (st.phase === "gameover" && prevPhase !== "gameover") {
+      this._unlockPointer();
+      sfx.spottedWin();
+      $("gameover-overlay").classList.remove("hidden");
+      $("go-title").textContent = st.winner_team === "hunters" ? "RUNNER SPOTTED!" : "RUNNER ESCAPED!";
+      $("go-title").className = `go-title ${st.winner_team === "hunters" ? "hunters" : "runner"}`;
+      $("go-reason").textContent = st.win_reason || "";
+      $("btn-rematch").classList.toggle("hidden", st.host_id !== st.you_id);
+      $("go-wait-host").classList.toggle("hidden", st.host_id === st.you_id);
+    }
+
+    // Detect brand-new GPS pings or Alerts -> Smartphone chime!
+    const pings = st.runner_pings || [];
+    if (pings.length > this.lastPingCount) {
+      this.lastPingCount = pings.length;
+      sfx.phonePing();
+      const lp = pings[pings.length - 1];
+      this._showToast(`🔔 GPS PING #${lp.id}: ${lp.street} (${lp.district})`, "gps", 5.0);
+    }
+    const alerts = st.alerts || [];
+    if (alerts.length > 0) {
+      const latest = alerts[alerts.length - 1];
+      if (latest.id !== this.lastAlertId) {
+        if (this.lastAlertId && latest.kind !== "gps") {
+          sfx.phonePing();
+          if (latest.kind === "transit" || latest.kind === "powerup" || latest.kind === "chat") {
+            this._showToast(`${latest.title}: ${latest.body}`, "info", 4.5);
+          }
+        }
+        this.lastAlertId = latest.id;
+      }
+      this.phone.renderAlerts(alerts);
+    }
+
+    this._syncRemoteAvatars(st);
+  }
+
+  // ==================== 3D PICKUPS & REMOTE AVATARS ====================
+  _syncPickups(list) {
+    for (const item of list) {
+      let entry = this.pickupMeshes.get(item.id);
+      if (!entry) {
+        const g = new THREE.Group();
+        if (item.kind === "battery") {
+          // Detailed glowing AA Battery Pack!
+          const body = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.14, 0.14, 0.42, 10),
+            new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.7, roughness: 0.3 })
+          );
+          const cap = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.07, 0.07, 0.08, 8),
+            new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.8, roughness: 0.2 })
+          );
+          cap.position.y = 0.24;
+          const ring = new THREE.Mesh(
+            new THREE.TorusGeometry(0.32, 0.03, 6, 16),
+            new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.6 })
+          );
+          ring.rotation.x = Math.PI / 2;
+          g.add(body, cap, ring);
+        } else {
+          const meta = POWERUP_META[item.kind] || POWERUP_META.speed;
+          const col = new THREE.Color(meta.color);
+          const orb = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.28, 0),
+            new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.85, roughness: 0.2 })
+          );
+          const halo = new THREE.Mesh(
+            new THREE.TorusGeometry(0.45, 0.035, 6, 20),
+            new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.75 })
+          );
+          halo.rotation.x = Math.PI / 2;
+          g.add(orb, halo);
+        }
+        g.position.set(item.x, item.y, item.z);
+        this.pickupsGroup.add(g);
+        entry = { group: g, ...item };
+        this.pickupMeshes.set(item.id, entry);
+      }
+      entry.available = item.available;
+      entry.group.visible = !!item.available;
+    }
+  }
+
+  _syncRemoteAvatars(st) {
+    const aliveIds = new Set();
+    for (const pl of st.players || []) {
+      if (pl.id === st.you_id) continue;
+      aliveIds.add(pl.id);
+      let av = this.remoteAvatars.get(pl.id);
+      if (!av) {
+        const g = new THREE.Group();
+        const isRunner = pl.role === "runner";
+        const coatCol = isRunner ? 0xdc2626 : 0x0284c7;
+        const coatMat = new THREE.MeshStandardMaterial({ color: coatCol, roughness: 0.65, transparent: true, opacity: 1 });
+        const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.8, transparent: true, opacity: 1 });
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2c3a4, roughness: 0.7, transparent: true, opacity: 1 });
+
+        // Realistic stylized silhouette (legs + trenchcoat torso + head + reflective shoulder trim)
+        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
+        legL.position.set(-0.14, 0.41, 0);
+        const legR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
+        legR.position.set(0.14, 0.41, 0);
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.74, 0.3), coatMat);
+        torso.position.set(0, 1.15, 0);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), skinMat);
+        head.position.set(0, 1.68, 0);
+
+        // Remote player's visible 3D Flashlight beam (so you can spot a Hunter's flashlight sweeping down an alley!)
+        const flash = new THREE.SpotLight(0xfff3d4, 0, 52, Math.PI * 0.22, 0.45, 1.4);
+        flash.position.set(0.24, 1.35, -0.2);
+        const flashTgt = new THREE.Object3D();
+        flashTgt.position.set(0.24, 1.1, -18);
+        flash.target = flashTgt;
+        g.add(legL, legR, torso, head, flash, flashTgt);
+        this.scene.add(g);
+
+        av = {
+          id: pl.id,
+          group: g,
+          legL, legR,
+          mats: [coatMat, darkMat, skinMat],
+          flash,
+          curPos: new THREE.Vector3(pl.x || 0, pl.y || 0.22, pl.z || 0),
+          targetPos: new THREE.Vector3(pl.x || 0, pl.y || 0.22, pl.z || 0),
+          yaw: pl.yaw || 0,
+          role: pl.role,
+          walkPhase: 0,
+          data: pl,
+        };
+        this.remoteAvatars.set(pl.id, av);
+      }
+
+      av.role = pl.role;
+      av.data = pl;
+      av.mats[0].color.setHex(pl.role === "runner" ? 0xdc2626 : 0x0ea5e9);
+      if (pl.x !== undefined) {
+        av.targetPos.set(pl.x, pl.y, pl.z);
+        av.yaw = pl.yaw || 0;
+      }
+      // Invisibility cloak makes player nearly invisible!
+      const opacity = pl.invisible ? 0.06 : 1.0;
+      for (const m of av.mats) m.opacity = opacity;
+      av.group.visible = !pl.in_bus_id && !(pl.invisible && st.you_role !== pl.role);
+      av.flash.intensity = pl.flashlight_on && !pl.in_bus_id && !pl.invisible ? 30.0 : 0.0;
+    }
+
+    for (const [pid, av] of this.remoteAvatars.entries()) {
+      if (!aliveIds.has(pid)) {
+        this.scene.remove(av.group);
+        this.remoteAvatars.delete(pid);
+      }
+    }
+  }
+
+  // ==================== LOBBY & SETTINGS UI ====================
+  _wireUI() {
+    $("btn-create-room").addEventListener("click", () => {
+      const name = $("input-name").value.trim() || "Wreavo";
+      this._connect(() => this._send({ action: "create_room", name }));
+    });
+    $("btn-join-room").addEventListener("click", () => {
+      const name = $("input-name").value.trim() || "Player";
+      const code = $("input-room-code").value.trim().toUpperCase();
+      if (!code) return this._showToast("Enter a 4-letter room code!", "warn");
+      this._connect(() => this._send({ action: "join_room", name, code }));
+    });
+    $("btn-solo-runner").addEventListener("click", () => {
+      const name = $("input-name").value.trim() || "Wreavo";
+      this._connect(() => {
+        this._send({ action: "create_room", name });
+        setTimeout(() => this._send({ action: "start_match", solo_role: "runner" }), 180);
+      });
+    });
+    $("btn-solo-hunter").addEventListener("click", () => {
+      const name = $("input-name").value.trim() || "Wreavo";
+      this._connect(() => {
+        this._send({ action: "create_room", name });
+        setTimeout(() => this._send({ action: "start_match", solo_role: "hunter" }), 180);
+      });
+    });
+
+    // Lobby Host Settings + Fair AI Bots
+    const pushConfig = () => {
+      this._send({
+        action: "configure",
+        match_duration_sec: Number($("cfg-duration").value),
+        ping_interval_sec: Number($("cfg-ping-interval").value),
+        ping_delay_sec: Number($("cfg-ping-delay").value),
+        headstart_sec: Number($("cfg-headstart").value),
+        bot_difficulty: $("cfg-bot-diff").value,
+        preferred_runner_id: $("cfg-runner-pick").value || null,
+      });
+    };
+    ["cfg-duration", "cfg-ping-interval", "cfg-ping-delay", "cfg-headstart", "cfg-bot-diff", "cfg-runner-pick"].forEach((id) => {
+      $(id).addEventListener("change", pushConfig);
+    });
+    $("btn-add-bot").addEventListener("click", () => this._send({ action: "add_bot" }));
+    $("btn-remove-bot").addEventListener("click", () => this._send({ action: "remove_bot" }));
+    $("btn-start-match").addEventListener("click", () => this._send({ action: "start_match" }));
+    $("btn-copy-invite").addEventListener("click", async () => {
+      if (!this.state) return;
+      const url = `${location.origin}/manhunt?room=${this.state.code}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        this._showToast("Invite link copied!", "info");
+      } catch (_) {}
+    });
+    $("btn-rematch").addEventListener("click", () => this._send({ action: "rematch" }));
+
+    // Settings Modal
+    $("btn-open-settings").addEventListener("click", () => this._openSettings(true));
+    $("btn-lobby-settings").addEventListener("click", () => this._openSettings(true));
+    $("btn-close-settings").addEventListener("click", () => this._openSettings(false));
+    $("btn-reset-settings").addEventListener("click", () => {
+      this.settings.reset();
+      sfx.muted = false;
+      this.camera.fov = this.settings.data.fov;
+      this.camera.updateProjectionMatrix();
+      this._populateSettingsUI();
+      this._refreshKeybindHints();
+    });
+
+    $("set-sens").addEventListener("input", (e) => {
+      this.settings.data.sensitivity = Number(e.target.value);
+      $("set-sens-val").textContent = `${this.settings.data.sensitivity.toFixed(2)}x`;
+      this.settings.save();
+    });
+    $("set-smooth").addEventListener("input", (e) => {
+      this.settings.data.cameraSmooth = Number(e.target.value);
+      $("set-smooth-val").textContent = `${Math.round(this.settings.data.cameraSmooth * 100)}%`;
+      this.settings.save();
+    });
+    $("set-kb-turn").addEventListener("input", (e) => {
+      this.settings.data.kbTurnSpeed = Number(e.target.value);
+      $("set-kb-turn-val").textContent = `${this.settings.data.kbTurnSpeed.toFixed(2)}x`;
+      this.settings.save();
+    });
+    $("set-fov").addEventListener("input", (e) => {
+      this.settings.data.fov = Number(e.target.value);
+      $("set-fov-val").textContent = `${this.settings.data.fov}°`;
+      this.camera.fov = this.settings.data.fov;
+      this.camera.updateProjectionMatrix();
+      this.settings.save();
+    });
+    $("set-bob").addEventListener("input", (e) => {
+      this.settings.data.headBob = Number(e.target.value);
+      $("set-bob-val").textContent = `${Math.round(this.settings.data.headBob * 100)}%`;
+      this.settings.save();
+    });
+    $("set-invert-y").addEventListener("change", (e) => {
+      this.settings.data.invertY = e.target.checked;
+      this.settings.save();
+    });
+    $("set-muted").addEventListener("change", (e) => {
+      this.settings.data.muted = e.target.checked;
+      sfx.muted = e.target.checked;
+      this.settings.save();
+    });
+    this._populateSettingsUI();
+  }
+
+  _populateSettingsUI() {
+    const d = this.settings.data;
+    $("set-sens").value = d.sensitivity;
+    $("set-sens-val").textContent = `${d.sensitivity.toFixed(2)}x`;
+    $("set-smooth").value = d.cameraSmooth;
+    $("set-smooth-val").textContent = `${Math.round(d.cameraSmooth * 100)}%`;
+    $("set-kb-turn").value = d.kbTurnSpeed;
+    $("set-kb-turn-val").textContent = `${d.kbTurnSpeed.toFixed(2)}x`;
+    $("set-fov").value = d.fov;
+    $("set-fov-val").textContent = `${d.fov}°`;
+    $("set-bob").value = d.headBob;
+    $("set-bob-val").textContent = `${Math.round(d.headBob * 100)}%`;
+    $("set-invert-y").checked = !!d.invertY;
+    $("set-muted").checked = !!d.muted;
+
+    const list = $("keybinds-list");
+    list.innerHTML = "";
+    for (const [action, label] of Object.entries(KEYBIND_LABELS)) {
+      const row = document.createElement("div");
+      row.className = "kb-row";
+      const code = this.settings.getKey(action);
+      row.innerHTML = `
+        <span class="kb-label">${label}</span>
+        <button type="button" class="kb-btn" data-action="${action}">${prettyKeyCode(code)}</button>
+      `;
+      row.querySelector("button").addEventListener("click", (e) => {
+        this.rebindingAction = action;
+        e.target.textContent = "Press any key...";
+        e.target.classList.add("listening");
+      });
+      list.appendChild(row);
+    }
+  }
+
+  _refreshKeybindHints() {
+    const k = (a) => prettyKeyCode(this.settings.getKey(a));
+    $("hint-phone").textContent = `[${k("phoneHold")}] Phone`;
+    $("hint-focus").textContent = `[${k("phoneFocus")}] Zoom Map`;
+    $("hint-flash").textContent = `[${k("flashlight")}] Light`;
+    $("hint-reload").textContent = `[${k("reloadBattery")}] Reload Bat`;
+    $("hint-powerup").textContent = `[${k("usePowerup")}] Powerup`;
+    $("hint-spot").textContent = `[${k("spot")}/Click] Spot`;
+  }
+
+  _openSettings(open) {
+    this.settingsOpen = open;
+    this.rebindingAction = null;
+    $("settings-modal").classList.toggle("hidden", !open);
+    if (open) {
+      this._unlockPointer();
+      this._populateSettingsUI();
+    }
+  }
+
+  _renderLobby(st) {
+    $("lobby-join-pane").classList.add("hidden");
+    $("lobby-room-pane").classList.remove("hidden");
+    $("room-code-display").textContent = st.code;
+
+    const isHost = st.host_id === st.you_id;
+    $("cfg-duration").value = st.config.match_duration_sec;
+    $("cfg-ping-interval").value = st.config.ping_interval_sec;
+    $("cfg-ping-delay").value = st.config.ping_delay_sec;
+    $("cfg-headstart").value = st.config.headstart_sec;
+    $("cfg-bot-diff").value = st.config.bot_difficulty || "balanced";
+    ["cfg-duration", "cfg-ping-interval", "cfg-ping-delay", "cfg-headstart", "cfg-bot-diff", "cfg-runner-pick"].forEach((id) => {
+      $(id).disabled = !isHost;
+    });
+    $("btn-add-bot").classList.toggle("hidden", !isHost);
+    $("btn-remove-bot").classList.toggle("hidden", !isHost);
+
+    const pList = $("lobby-players-list");
+    pList.innerHTML = "";
+    const runnerSel = $("cfg-runner-pick");
+    const curSel = st.config.preferred_runner_id || "";
+    runnerSel.innerHTML = `<option value="">Random Runner</option>`;
+    for (const pl of st.players) {
+      const li = document.createElement("div");
+      li.className = `lobby-player-chip ${pl.is_bot ? "bot" : ""}`;
+      li.innerHTML = `<span>${pl.is_bot ? "🤖 " : ""}${pl.name}${pl.id === st.host_id ? " ★" : ""}${pl.id === st.you_id ? " (You)" : ""}</span>`;
+      pList.appendChild(li);
+      const opt = document.createElement("option");
+      opt.value = pl.id;
+      opt.textContent = `${pl.name} as Runner`;
+      if (pl.id === curSel) opt.selected = true;
+      runnerSel.appendChild(opt);
+    }
+
+    $("btn-start-match").classList.toggle("hidden", !isHost);
+    $("lobby-wait-host").classList.toggle("hidden", isHost);
+  }
+
+  // ==================== INPUT & TRACKPAD CONTROLS ====================
+  _unlockPointer() {
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  _wireInput() {
+    window.addEventListener("resize", () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Click canvas during match -> lock pointer (with safe promise catch) OR click-drag look fallback!
+    this._mouseDragLooking = false;
+    this._dragPrevX = 0;
+    this._dragPrevY = 0;
+
+    $("game-canvas").addEventListener("mousedown", (e) => {
+      if (this.state?.phase !== "playing" || this.settingsOpen || this.phone.focused) return;
+      if (e.button === 0) {
+        if (!this.pointerLocked) {
+          this._mouseDragLooking = true;
+          this._dragPrevX = e.clientX;
+          this._dragPrevY = e.clientY;
+          try {
+            const p = $("game-canvas").requestPointerLock?.();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          } catch (_) {}
+        } else if (this.state.you_role === "hunter" && this.spotTargetVisible) {
+          this._confirmSpot();
+        }
+      }
+    });
+
+    window.addEventListener("mouseup", () => {
+      this._mouseDragLooking = false;
+    });
+
+    document.addEventListener("pointerlockchange", () => {
+      this.pointerLocked = document.pointerLockElement === $("game-canvas");
+      $("pointer-hint").classList.toggle("hidden", this.pointerLocked || this.state?.phase !== "playing");
+    });
+
+    // Smooth spike-clamped mouse / trackpad look with Adjustable Sensitivity & Smoothing!
+    document.addEventListener("mousemove", (e) => {
+      if (this.state?.phase !== "playing" || this.settingsOpen || this.phone.focused) return;
+      const sens = 0.0018 * this.settings.data.sensitivity;
+      const inv = this.settings.data.invertY ? -1 : 1;
+      if (this.pointerLocked) {
+        // Clamp Chromium Windows/Mac trackpad phantom pointer-lock spikes!
+        const mx = Math.max(-68, Math.min(68, e.movementX || 0));
+        const my = Math.max(-68, Math.min(68, e.movementY || 0));
+        this.targetYaw -= mx * sens;
+        this.targetPitch = Math.max(-1.42, Math.min(1.42, this.targetPitch - my * sens * inv));
+      } else if (this._mouseDragLooking) {
+        const dx = Math.max(-75, Math.min(75, e.clientX - this._dragPrevX));
+        const dy = Math.max(-75, Math.min(75, e.clientY - this._dragPrevY));
+        this._dragPrevX = e.clientX;
+        this._dragPrevY = e.clientY;
+        this.targetYaw -= dx * sens * 1.45;
+        this.targetPitch = Math.max(-1.42, Math.min(1.42, this.targetPitch - dy * sens * 1.45 * inv));
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      // Handle live Keybind Remapping!
+      if (this.rebindingAction) {
+        e.preventDefault();
+        if (e.code !== "Escape") {
+          this.settings.setKey(this.rebindingAction, e.code);
+        }
+        this.rebindingAction = null;
+        this._populateSettingsUI();
+        this._refreshKeybindHints();
+        return;
+      }
+
+      // Typing in phone chat or lobby input
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA")) {
+        return;
+      }
+
+      if (e.code === "Escape") {
+        if (this.phone.focused) {
+          this.phone.setFocused(false);
+          return;
+        }
+        if (this.state?.phase === "playing") {
+          this._openSettings(!this.settingsOpen);
+        }
+        return;
+      }
+
+      if (this.state?.phase !== "playing" || this.settingsOpen) return;
+
+      const kb = (action) => this.settings.getKey(action) === e.code;
+
+      if (kb("phoneFocus")) {
+        e.preventDefault();
+        const next = !this.phone.focused;
+        this.phone.setFocused(next);
+        if (next) this._unlockPointer();
+        sfx.phoneToggle(next);
+        return;
+      }
+
+      if (this.phone.focused) return;
+
+      if (e.code === "ArrowLeft" || e.code === "ArrowRight" || e.code === "ArrowUp" || e.code === "ArrowDown") {
+        e.preventDefault();
+      }
+
+      if (!e.repeat) {
+        if (kb("jump")) {
+          e.preventDefault();
+          this.jumpQueued = true;
+        } else if (kb("phoneHold")) {
+          e.preventDefault();
+          const up = this.phone.toggleRaised();
+          sfx.phoneToggle(up);
+        } else if (kb("flashlight")) {
+          e.preventDefault();
+          this._toggleFlashlight();
+        } else if (kb("reloadBattery")) {
+          e.preventDefault();
+          this._startBatteryReload();
+        } else if (kb("interact")) {
+          e.preventDefault();
+          this._handleInteract();
+        } else if (kb("usePowerup")) {
+          e.preventDefault();
+          if (this.heldPowerup) {
+            this._send({ action: "use_powerup" });
+            sfx.pickup(true);
+          }
+        } else if (kb("spot")) {
+          e.preventDefault();
+          if (this.state.you_role === "hunter" && this.spotTargetVisible) {
+            this._confirmSpot();
+          }
+        }
+      }
+
+      this.keysDown.add(e.code);
+    });
+
+    window.addEventListener("keyup", (e) => {
+      this.keysDown.delete(e.code);
+    });
+  }
+
+  // ==================== ACTIONS ====================
+  _toggleFlashlight() {
+    if (this.reloadingTimer > 0) return;
+    if (!this.flashlightOn && this.batteryPct <= 0.5) {
+      this._showToast(`Flashlight battery dead! Press [${prettyKeyCode(this.settings.getKey("reloadBattery"))}] to insert a battery.`, "warn");
+      sfx.flashlight(false);
+      return;
+    }
+    this.flashlightOn = !this.flashlightOn;
+    sfx.flashlight(this.flashlightOn);
+  }
+
+  _startBatteryReload() {
+    if (this.reloadingTimer > 0) return;
+    if (this.spareBatteries <= 0) {
+      this._showToast("No spare batteries! Search inside buildings for yellow battery packs.", "warn");
+      return;
+    }
+    if (this.batteryPct >= 96) {
+      this._showToast("Flashlight battery is already full!", "info");
+      return;
+    }
+    this.reloadingTimer = this.reloadDuration;
+    sfx.batteryReloadStart();
+  }
+
+  _findBestInteractable() {
+    // Priority: Exit Bus -> Climb/Dismount Ladder -> Pickup (Battery/Powerup) -> Board Bus -> Open/Close Door
+    if (this.physics.inBusId) {
+      const bus = this.buses.getBusById(this.physics.inBusId);
+      return { kind: "exit_bus", id: this.physics.inBusId, text: `Exit ${bus?.route.name || "Bus"}` };
+    }
+    if (this.physics.climbingLadder) {
+      return { kind: "ladder", id: this.physics.climbingLadder.id, text: "Let Go of Ladder" };
+    }
+
+    const px = this.physics.x;
+    const py = this.physics.y;
+    const pz = this.physics.z;
+
+    // 1. Nearby Pickup (Battery or Powerup)
+    let bestPickup = null;
+    let bestPD = 3.2;
+    for (const p of this.pickupMeshes.values()) {
+      if (!p.available) continue;
+      const d = Math.hypot(p.x - px, p.z - pz);
+      if (d < bestPD && Math.abs(p.y - (py + 1.0)) < 2.2) {
+        bestPD = d;
+        bestPickup = p;
+      }
+    }
+    if (bestPickup) {
+      const label = bestPickup.kind === "battery"
+        ? "Pick Up AA Battery Pack"
+        : `Pick Up ${POWERUP_META[bestPickup.kind]?.label || bestPickup.kind}`;
+      return { kind: "pickup", id: bestPickup.id, text: label, isPowerup: bestPickup.kind !== "battery" };
+    }
+
+    // 2. Nearby Fire-Escape Ladder
+    const lad = this.physics.findNearbyLadder(this.city);
+    if (lad) {
+      return { kind: "ladder", id: lad.id, text: "Climb Fire-Escape Ladder" };
+    }
+
+    // 3. Nearby City Bus
+    const bus = this.buses.findBoardableBus(px, py, pz);
+    if (bus) {
+      return { kind: "board_bus", id: bus.id, text: `Board ${bus.route.name}` };
+    }
+
+    // 4. Nearby Building Door
+    let bestDoor = null;
+    let bestDD = 3.35;
+    for (const dObj of this.city.doors.values()) {
+      if (Math.abs(py - dObj.y) > 2.2) continue;
+      const d = Math.hypot(dObj.x - px, dObj.z - pz);
+      if (d < bestDD) {
+        bestDD = d;
+        bestDoor = dObj;
+      }
+    }
+    if (bestDoor) {
+      return { kind: "door", id: bestDoor.id, text: bestDoor.open ? "Close Door" : "Open Building Door", open: bestDoor.open };
+    }
+
+    return null;
+  }
+
+  _handleInteract() {
+    const target = this._findBestInteractable();
+    if (!target) return;
+    if (target.kind === "exit_bus") {
+      const bus = this.buses.getBusById(this.physics.inBusId);
+      if (bus) {
+        this.physics.exitBusSafely(bus, this.city);
+      } else {
+        this.physics.inBusId = null;
+      }
+      sfx.busBoard();
+    } else if (target.kind === "board_bus") {
+      this.physics.inBusId = target.id;
+      this.physics.climbingLadder = null;
+      sfx.busBoard();
+    } else if (target.kind === "ladder") {
+      const res = this.physics.toggleLadder(this.city);
+      if (res) sfx.step("ladder");
+    } else if (target.kind === "pickup") {
+      this._send({ action: "pickup", pickup_id: target.id });
+      sfx.pickup(target.isPowerup);
+    } else if (target.kind === "door") {
+      this._send({ action: "toggle_door", door_id: target.id });
+      sfx.door(!target.open);
+    }
+  }
+
+  // ==================== HUNTER SPOTTING LINE-OF-SIGHT ====================
+  _updateSpotting(dt) {
+    this.spotTargetVisible = false;
+    const reticle = $("spot-reticle");
+    const ring = $("spot-progress-fill");
+    if (!this.state || this.state.phase !== "playing" || this.state.you_role !== "hunter" || this.state.headstart_left_sec > 0) {
+      reticle.classList.add("hidden");
+      this.spotLockProgress = 0;
+      return;
+    }
+
+    // Find Runner avatar
+    let runnerAv = null;
+    for (const av of this.remoteAvatars.values()) {
+      if (av.role === "runner") {
+        runnerAv = av;
+        break;
+      }
+    }
+    if (!runnerAv || runnerAv.data?.invisible || runnerAv.data?.in_bus_id) {
+      reticle.classList.add("hidden");
+      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+      return;
+    }
+
+    const runnerPos = runnerAv.curPos.clone().add(new THREE.Vector3(0, 1.2, 0));
+    const camPos = this.camera.position.clone();
+    const toRunner = runnerPos.clone().sub(camPos);
+    const dist = toRunner.length();
+    this.spotTargetDist = dist;
+
+    // Sight range scales cleanly with Dusk -> Midnight + Flashlight beam!
+    const night = this.state.night_progress || 0;
+    const maxSight = this.flashlightOn ? 78 : (72 - night * 32); // 72m at dusk -> 40m dark -> 78m w/ flashlight!
+    if (dist > maxSight) {
+      reticle.classList.add("hidden");
+      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+      return;
+    }
+
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const dir = toRunner.clone().normalize();
+    const dot = forward.dot(dir);
+
+    // Must be looking reasonably toward the Runner (center cone ~16 deg)
+    if (dot < 0.94) {
+      reticle.classList.add("hidden");
+      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+      return;
+    }
+
+    // Unobstructed 3D line-of-sight check against city walls/buildings!
+    if (this._isLineBlocked(camPos, runnerPos)) {
+      reticle.classList.add("hidden");
+      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+      return;
+    }
+
+    // CLEAR VISUAL LINE OF SIGHT TO RUNNER!
+    this.spotTargetVisible = true;
+    reticle.classList.remove("hidden");
+    this.spotLockProgress = Math.min(1.0, this.spotLockProgress + dt * 1.45);
+    ring.style.width = `${Math.round(this.spotLockProgress * 100)}%`;
+
+    this.spotTickAccum += dt;
+    if (this.spotTickAccum >= 0.16) {
+      this.spotTickAccum = 0;
+      sfx.spotTick(this.spotLockProgress);
+    }
+
+    // Auto-confirm after holding direct sightline for ~0.7s (or instant with [C] / Click!)
+    if (this.spotLockProgress >= 1.0 && !this.spotSent) {
+      this._confirmSpot();
+    }
+  }
+
+  _isLineBlocked(a, b) {
+    // Fast slab ray-march against nearby block colliders along the sight ray
+    const dist = a.distanceTo(b);
+    const steps = Math.max(4, Math.ceil(dist / 2.2));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const sx = a.x + (b.x - a.x) * t;
+      const sy = a.y + (b.y - a.y) * t;
+      const sz = a.z + (b.z - a.z) * t;
+      const cols = this.city.getCollidersNear(sx, sz);
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i];
+        if (c.disabled || c.kind === "sidewalk" || c.kind === "indoor" || c.kind === "water_barrier") continue;
+        if (sx >= c.minX && sx <= c.maxX && sy >= c.minY && sy <= c.maxY && sz >= c.minZ && sz <= c.maxZ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  _confirmSpot() {
+    if (this.spotSent) return;
+    this.spotSent = true;
+    this._send({ action: "spot_runner", dist: this.spotTargetDist });
+    setTimeout(() => (this.spotSent = false), 1500);
+  }
+
+  // ==================== MAIN GAME LOOP ====================
+  _loop(now) {
+    requestAnimationFrame((t) => this._loop(t));
+    const dt = Math.min(0.05, (now - this.prevTime) / 1000);
+    this.prevTime = now;
+
+    if (this.state?.phase === "playing") {
+      // Smoothly advance local clock between server snapshots so buses glide at 60 FPS!
+      const elapsed = this.localElapsed + (now - this.lastServerSyncTime) / 1000;
+      this.buses.update(elapsed);
+
+      // Keyboard turning (Trackpad-free option with ArrowLeft / ArrowRight!)
+      const turnL = this.keysDown.has(this.settings.getKey("turnLeft"));
+      const turnR = this.keysDown.has(this.settings.getKey("turnRight"));
+      if (turnL || turnR) {
+        const turnSpeed = 2.05 * this.settings.data.kbTurnSpeed;
+        this.targetYaw += ((turnL ? 1 : 0) - (turnR ? 1 : 0)) * turnSpeed * dt;
+      }
+
+      // Exponential camera smoothing (eliminates trackpad jitter!)
+      const sm = this.settings.data.cameraSmooth ?? 0.68;
+      if (sm <= 0.02) {
+        this.physics.yaw = this.targetYaw;
+        this.physics.pitch = this.targetPitch;
+      } else {
+        const rate = 58 - sm * 38; // sm=0.68 -> rate ~32 (crisp & silky!)
+        const alpha = 1 - Math.exp(-rate * dt);
+        this.physics.yaw += (this.targetYaw - this.physics.yaw) * alpha;
+        this.physics.pitch += (this.targetPitch - this.physics.pitch) * alpha;
+      }
+
+      // Battery reload timer ([F])
+      if (this.reloadingTimer > 0) {
+        this.reloadingTimer = Math.max(0, this.reloadingTimer - dt);
+        const pct = 1 - this.reloadingTimer / this.reloadDuration;
+        $("reload-bar-wrap").classList.remove("hidden");
+        $("reload-bar-fill").style.width = `${Math.round(pct * 100)}%`;
+        if (this.reloadingTimer <= 0) {
+          $("reload-bar-wrap").classList.add("hidden");
+          this._send({ action: "reload_battery" });
+          sfx.batteryReloadDone();
+          this._showToast("Fresh battery inserted! (+75%)", "info", 2.0);
+        }
+      } else {
+        $("reload-bar-wrap").classList.add("hidden");
+      }
+
+      const frozen = this.state.you_role === "hunter" && (this.state.headstart_left_sec || 0) > 0;
+      const hasSpeed = this.activePowerup === "speed";
+      const moveInput = {
+        forward: !this.phone.focused && this.keysDown.has(this.settings.getKey("forward")),
+        back:    !this.phone.focused && this.keysDown.has(this.settings.getKey("back")),
+        left:    !this.phone.focused && this.keysDown.has(this.settings.getKey("left")),
+        right:   !this.phone.focused && this.keysDown.has(this.settings.getKey("right")),
+        sprint:  !this.phone.focused && this.keysDown.has(this.settings.getKey("sprint")),
+        crouch:  !this.phone.focused && this.keysDown.has(this.settings.getKey("crouch")),
+        jumpPressed: this.jumpQueued,
+      };
+      this.jumpQueued = false;
+
+      this.physics.update(dt, moveInput, this.city, this.buses, {
+        frozen,
+        speedMult: hasSpeed ? 1.55 : 1.0,
+        jumpMult: hasSpeed ? 1.22 : 1.0,
+        onStep: (surf) => sfx.step(surf),
+        onCurbStep: () => sfx.curbStep(),
+        onJump: () => sfx.jump(),
+        onLand: () => sfx.land(),
+      });
+
+      // Position First-Person Camera with smooth curb step-up & head-bob!
+      const bobScale = this.settings.data.headBob;
+      const bobX = this.physics.getCameraBobX(bobScale);
+      const rightX = Math.cos(this.physics.yaw) * bobX;
+      const rightZ = -Math.sin(this.physics.yaw) * bobX;
+      this.camera.position.set(
+        this.physics.x + rightX,
+        this.physics.getCameraY(bobScale),
+        this.physics.z + rightZ
+      );
+      this.camera.rotation.order = "YXZ";
+      this.camera.rotation.y = this.physics.yaw;
+      this.camera.rotation.x = this.physics.pitch;
+      this.camera.rotation.z = 0;
+
+      // Stream enterable interiors, animate doors & pool streetlamp lights around player
+      this.city.updateStreaming(this.physics.x, this.physics.z);
+      this.city.animateDoors(dt);
+      const nightP = this.state.night_progress || 0;
+      if (now - this._lastLampUpdateTs > 150) {
+        this._lastLampUpdateTs = now;
+        this.city.updateStreetLampLights(this.physics.x, this.physics.z, nightP);
+      }
+      this.atmosphere.update(dt, nightP, this.flashlightOn, this.batteryPct, this.reloadingTimer > 0, this.physics.x, this.physics.z);
+      // Throttle directional shadow-map re-rasterization to ~8 Hz (huge GPU savings!)
+      if (now - this._lastShadowTs > 125) {
+        this._lastShadowTs = now;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+
+      // Animate glowing pickups (only nearby visible ones!)
+      for (const p of this.pickupMeshes.values()) {
+        if (!p.available) continue;
+        if (Math.abs(p.x - this.physics.x) > 85 || Math.abs(p.z - this.physics.z) > 85) continue;
+        p.group.rotation.y += dt * 1.8;
+        p.group.position.y = p.y + Math.sin(now * 0.0035 + p.x) * 0.1;
+      }
+
+      // Smoothly interpolate Remote Avatars
+      for (const av of this.remoteAvatars.values()) {
+        const moveDist = av.curPos.distanceTo(av.targetPos);
+        av.curPos.lerp(av.targetPos, Math.min(1, dt * 14));
+        av.group.position.copy(av.curPos);
+        av.group.rotation.y = av.yaw;
+        if (moveDist > 0.04) {
+          av.walkPhase += dt * 11;
+          av.legL.rotation.x = Math.sin(av.walkPhase) * 0.55;
+          av.legR.rotation.x = -Math.sin(av.walkPhase) * 0.55;
+        } else {
+          av.legL.rotation.x *= 0.85;
+          av.legR.rotation.x *= 0.85;
+        }
+      }
+
+      // Handheld Phone sway while running + throttled 15 FPS Google Maps render!
+      this.phone.updateHandSway(this.physics.bobPhase, this.physics.bobAmount, this.physics.sprinting);
+      if (now - this._lastPhoneRenderTs > 66) {
+        this._lastPhoneRenderTs = now;
+        this.phone.renderMap(this.state, this.physics, this.city, this.buses);
+      }
+
+      // Update Spotting Raycast & HUD
+      this._updateSpotting(dt);
+      this._updateHUD(dt);
+
+      // Send local transform to server at ~18 Hz
+      if (now - this.lastSendTs > 55) {
+        this.lastSendTs = now;
+        this._send({
+          action: "move",
+          x: this.physics.x,
+          y: this.physics.y,
+          z: this.physics.z,
+          yaw: this.physics.yaw,
+          pitch: this.physics.pitch,
+          flashlight_on: this.flashlightOn,
+          in_bus_id: this.physics.inBusId,
+          climbing: !!this.physics.climbingLadder,
+          sprinting: this.physics.sprinting,
+          crouching: this.physics.crouching,
+          phone_up: this.phone.raised,
+        });
+      }
+
+      // Toast fade
+      if (this.toastTimer > 0) {
+        this.toastTimer -= dt;
+        if (this.toastTimer <= 0) $("hud-toast").classList.add("hidden");
+      }
+
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      // Lightweight 20 FPS dusk flyover behind the Lobby so the Lobby UI stays 100% instant & zero-lag!
+      if (this.toastTimer > 0) {
+        this.toastTimer -= dt;
+        if (this.toastTimer <= 0) $("hud-toast").classList.add("hidden");
+      }
+      if (now - this._lastLobbyRenderTs >= 50) {
+        this._lastLobbyRenderTs = now;
+        const t = now * 0.00014;
+        this.camera.position.set(Math.cos(t) * 140, 42, Math.sin(t) * 140 - 60);
+        this.camera.lookAt(0, 6, -40);
+        if (this.buses) this.buses.update(now / 1000);
+        this.atmosphere.update(0.05, 0.25, false, 100, false, 0, -40);
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
+  }
+
+  _updateHUD(dt) {
+    const st = this.state;
+    if (!st) return;
+
+    // Top bar: Role badge, Match timer, Dusk->Midnight phase, Street & District
+    const roleEl = $("hud-role-badge");
+    roleEl.textContent = st.you_role === "runner" ? "RUNNER" : "HUNTER";
+    roleEl.className = `role-pill ${st.you_role}`;
+
+    const left = Math.max(0, Math.ceil(st.time_left_sec || 0));
+    const mm = Math.floor(left / 60);
+    const ss = left % 60;
+    $("hud-timer").textContent = `${mm}:${ss < 10 ? "0" : ""}${ss}`;
+
+    const np = st.night_progress || 0;
+    $("hud-time-phase").textContent = np < 0.35 ? "🌆 DUSK" : np < 0.72 ? "🌌 TWILIGHT" : "🌑 MIDNIGHT";
+    $("hud-street").textContent = `${getNearestIntersection(this.physics.x, this.physics.z)} · ${getDistrictName(this.physics.x, this.physics.z)}`;
+
+    // Headstart banner
+    const hs = Math.ceil(st.headstart_left_sec || 0);
+    const hsBanner = $("headstart-banner");
+    if (hs > 0) {
+      hsBanner.classList.remove("hidden");
+      hsBanner.textContent = st.you_role === "hunter"
+        ? `HEADSTART — Hunters unlock in ${hs}s (check your Phone [${prettyKeyCode(this.settings.getKey("phoneHold"))}]!)`
+        : `HEADSTART — Run & hide! Hunters unlock in ${hs}s`;
+    } else {
+      hsBanner.classList.add("hidden");
+    }
+
+    // Bot Hunter spotting warning for Runner (gives fair time to duck behind cover/into a building!)
+    const bw = st.bot_spot_warning || 0;
+    const bwEl = $("bot-danger-banner");
+    if (st.you_role === "runner" && bw > 0.05) {
+      bwEl.classList.remove("hidden");
+      $("bot-danger-fill").style.width = `${Math.round(bw * 100)}%`;
+    } else {
+      bwEl.classList.add("hidden");
+    }
+
+    // Interaction prompt ([E])
+    const inter = this._findBestInteractable();
+    const pr = $("interact-prompt");
+    if (inter && !this.phone.focused) {
+      pr.classList.remove("hidden");
+      $("interact-key").textContent = prettyKeyCode(this.settings.getKey("interact"));
+      $("interact-text").textContent = inter.text;
+    } else {
+      pr.classList.add("hidden");
+    }
+
+    // Flashlight Battery & Spare Batteries + Stamina + Powerup
+    $("bat-fill").style.width = `${Math.round(this.batteryPct)}%`;
+    $("bat-fill").className = `bat-fill ${this.batteryPct < 20 ? "low" : this.flashlightOn ? "on" : ""}`;
+    $("bat-pct").textContent = `${Math.round(this.batteryPct)}%`;
+    $("bat-spares").textContent = `🔋 ×${this.spareBatteries}`;
+    $("stamina-fill").style.width = `${Math.round(this.physics.stamina)}%`;
+
+    // Phone unread ping badge
+    const badge = $("phone-unread-badge");
+    badge.classList.toggle("hidden", this.phone.unreadPings <= 0);
+    badge.textContent = String(this.phone.unreadPings);
+
+    // Powerup display
+    const puEl = $("hud-powerup-slot");
+    if (this.activePowerup) {
+      const m = POWERUP_META[this.activePowerup] || {};
+      puEl.innerHTML = `<span class="pu-active">${m.icon || "✦"} ${m.label || this.activePowerup} (${this.powerupRemaining.toFixed(0)}s)</span>`;
+    } else if (this.heldPowerup) {
+      const m = POWERUP_META[this.heldPowerup] || {};
+      puEl.innerHTML = `<span class="pu-held">${m.icon || "✦"} ${m.label || this.heldPowerup} · [${prettyKeyCode(this.settings.getKey("usePowerup"))}]</span>`;
+    } else {
+      puEl.innerHTML = `<span class="pu-empty">No Powerup</span>`;
+    }
+  }
+
+  _showToast(text, kind = "info", secs = 3.2) {
+    const el = $("hud-toast");
+    el.textContent = text;
+    el.className = `hud-toast kind-${kind}`;
+    el.classList.remove("hidden");
+    this.toastTimer = secs;
+  }
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  window.__manhunt = new ManhuntApp();
+});
