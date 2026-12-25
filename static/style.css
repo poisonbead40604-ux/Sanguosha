@@ -2263,3 +2263,272 @@ body.ui-move-mode [data-move-id].ui-dragging-now {
   transform: translateY(-3px);
 }
 
+/* ================= SANGUOSHA IDENTITY ROLES (FLIPPABLE CARD + HOVER GOALS) ================= */
+.lobby-mode-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  text-align: left;
+}
+.role-preview-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.25px;
+  cursor: help;
+  position: relative;
+  user-select: none;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.role-badge.role-emperor {
+  background: linear-gradient(135deg, rgba(202, 138, 4, 0.92), rgba(161, 98, 7, 0.92));
+  border-color: #fef08a;
+  color: #fffbeb;
+  box-shadow: 0 0 12px rgba(234, 179, 8, 0.4);
+}
+.role-badge.role-loyalist {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.9), rgba(29, 78, 216, 0.9));
+  border-color: #93c5fd;
+  color: #eff6ff;
+}
+.role-badge.role-rebel {
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.92), rgba(153, 27, 27, 0.92));
+  border-color: #fca5a5;
+  color: #fef2f2;
+}
+.role-badge.role-spy {
+  background: linear-gradient(135deg, rgba(147, 51, 234, 0.92), rgba(107, 33, 168, 0.92));
+  border-color: #d8b4fe;
+  color: #faf5ff;
+}
+.role-badge.role-hidden {
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
+}
+
+/* Physical 3D Click-to-Flip Identity Role Card */
+.role-card-wrap {
+  position: relative;
+  width: 96px;
+  height: 122px;
+  perspective: 750px;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+.role-card-wrap.compact {
+  width: 82px;
+  height: 102px;
+}
+.role-card-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.42s cubic-bezier(0.22, 0.9, 0.36, 1);
+}
+.role-card-wrap.is-flipped .role-card-inner {
+  transform: rotateY(180deg);
+}
+.role-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 6px 6px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.role-card-front.role-emperor {
+  background: radial-gradient(circle at 50% 25%, #b45309 0%, #713f12 65%, #3b1d07 100%);
+  border: 2px solid #fde047;
+}
+.role-card-front.role-loyalist {
+  background: radial-gradient(circle at 50% 25%, #1d4ed8 0%, #1e3a8a 65%, #0f172a 100%);
+  border: 2px solid #93c5fd;
+}
+.role-card-front.role-rebel {
+  background: radial-gradient(circle at 50% 25%, #dc2626 0%, #7f1d1d 65%, #3b0a0a 100%);
+  border: 2px solid #fca5a5;
+}
+.role-card-front.role-spy {
+  background: radial-gradient(circle at 50% 25%, #7e22ce 0%, #4c1d95 65%, #230c47 100%);
+  border: 2px solid #d8b4fe;
+}
+.role-card-back {
+  transform: rotateY(180deg);
+  background: repeating-linear-gradient(
+    45deg,
+    #25130f,
+    #25130f 7px,
+    #1c0e0b 7px,
+    #1c0e0b 14px
+  );
+  border: 2px solid rgba(217, 165, 86, 0.72);
+  justify-content: center;
+  gap: 5px;
+}
+.role-card-seal {
+  width: 34px;
+  height: 34px;
+  border-radius: 4px;
+  border: 1.5px solid rgba(254, 240, 138, 0.65);
+  background: rgba(0, 0, 0, 0.34);
+  color: #fef08a;
+  font-size: 16px;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.role-card-top-tag {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.85);
+}
+.role-card-emo {
+  font-size: 28px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.55));
+}
+.role-card-wrap.compact .role-card-emo {
+  font-size: 22px;
+}
+.role-card-title {
+  font-size: 12.5px;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: 0.5px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  text-align: center;
+}
+.role-card-zh {
+  font-size: 10px;
+  font-weight: 800;
+  color: #fef08a;
+  opacity: 0.92;
+}
+.role-card-hint {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.78);
+  background: rgba(0, 0, 0, 0.38);
+  padding: 2px 5px;
+  border-radius: 3px;
+  text-align: center;
+  width: 100%;
+}
+
+/* Sleek Hover Goal Definition Card (appears automatically when hovering your Role Card!) */
+.role-hover-tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 260;
+  width: 268px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(11, 14, 21, 0.96);
+  backdrop-filter: blur(14px);
+  border: 1.5px solid rgba(250, 204, 21, 0.65);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
+  color: #f8fafc;
+  text-align: left;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.role-card-wrap:hover .role-hover-tip,
+.role-card-wrap:focus-within .role-hover-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+.role-card-wrap.tip-down .role-hover-tip {
+  bottom: auto;
+  top: calc(100% + 8px);
+  left: auto;
+  right: 0;
+}
+.role-tip-title {
+  font-size: 13px;
+  font-weight: 900;
+  color: #fde047;
+  margin-bottom: 4px;
+}
+.role-tip-goal {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.4;
+  margin-bottom: 5px;
+}
+.role-tip-rule {
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+/* Fallen Players Revealed-Role Strip */
+.fallen-roles-strip {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.fallen-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: rgba(10, 12, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+/* Game Over All Roles Reveal Grid */
+.gameover-roles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+.gameover-role-item {
+  padding: 9px 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.gameover-role-item.is-winner {
+  border-color: #fde047;
+  background: rgba(234, 179, 8, 0.14);
+}
+

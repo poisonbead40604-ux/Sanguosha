@@ -13,6 +13,13 @@ from server.cards import build_deck, CARD_DEFS
 from server.roster import ROSTER, ROSTER_BY_ID
 from server import db
 
+ROLE_LABELS = {
+    "emperor": ("Emperor", "主公", "👑"),
+    "loyalist": ("Loyalist", "忠臣", "🛡️"),
+    "rebel": ("Rebel", "反贼", "🗡️"),
+    "spy": ("Spy", "内奸", "🐍"),
+}
+
 MAX_PLAYERS = 4
 STARTING_BUDGET = 30
 SQUAD_SIZE = 5
@@ -57,6 +64,8 @@ class Player:
         self.disconnected_at: float | None = None
         self.gender = gender if gender in ("male", "female", "neutral") else "male"
         self.shirt_color = shirt_color or "#2563eb"
+        self.role: str | None = None  # emperor | loyalist | rebel | spy
+        self.role_revealed: bool = False
         self.user_id = user_id
         self.wins = wins
 
@@ -147,8 +156,10 @@ class Player:
         # Flexible squad size (1-5): players can spend their full budget however they like!
         return self.budget
 
-    def serialize(self, viewer_id: str | None = None) -> dict:
+    def serialize(self, viewer_id: str | None = None, reveal_all: bool = False) -> dict:
         is_self = viewer_id == self.id
+        can_see_role = is_self or reveal_all or self.role == "emperor" or self.role_revealed
+        visible_role = self.role if can_see_role else ("hidden" if self.role else None)
         return {
             "id": self.id,
             "name": self.name,
@@ -156,6 +167,8 @@ class Player:
             "connected": self.connected,
             "gender": self.gender,
             "shirt_color": self.shirt_color,
+            "role": visible_role,
+            "role_revealed": bool(self.role and (reveal_all or self.role == "emperor" or self.role_revealed)),
             "user_id": self.user_id,
             "wins": self.wins,
             "budget": self.budget,
@@ -191,6 +204,9 @@ class Room:
         self.code = code
         self.on_state_change = on_state_change
         self.host_id: str | None = None
+        self.roles_enabled: bool = True
+        self.winning_role: str | None = None
+        self.winner_ids: list[str] = []
         self.phase = "lobby"  # lobby | auction | battle | transfer | gameover
         self.players: list[Player] = []
         self.deck: list[dict] = []
@@ -487,8 +503,29 @@ class Room:
         self.discard_pile = []
         self.free_agents = [copy.deepcopy(p) for p in ROSTER]
         random.shuffle(self.free_agents)
+        self.winner_id = None
+        self.winning_role = None
+        self.winner_ids = []
 
-        for p in self.players:
+        # Assign authentic Sanguosha Identity Roles (3p: Emperor/Rebel/Spy, 4p: +Loyalist, 2p: Emperor/Rebel)
+        if self.roles_enabled:
+            n = len(self.players)
+            if n == 2:
+                role_pool = ["emperor", "rebel"]
+            elif n == 3:
+                role_pool = ["emperor", "rebel", "spy"]
+            else:
+                role_pool = ["emperor", "loyalist", "rebel", "spy"]
+            random.shuffle(role_pool)
+        else:
+            role_pool = [None] * len(self.players)
+
+        emperor_player = None
+        for idx, p in enumerate(self.players):
+            p.role = role_pool[idx] if idx < len(role_pool) else None
+            p.role_revealed = (p.role == "emperor")
+            if p.role == "emperor":
+                emperor_player = p
             p.budget = STARTING_BUDGET
             p.squad = []
             p.bench = []
@@ -502,6 +539,12 @@ class Room:
         self.phase = "auction"
         self.last_sale = None
         self.first_bidder_counter = 0
+        if self.roles_enabled and emperor_player:
+            self.log(
+                f"Roles dealt! {emperor_player.name} is the Emperor (public). All other roles are secret!",
+                f"身份已分配！{emperor_player.name} 是【主公】（明置），其余玩家身份保密！",
+                "highlight",
+            )
         self.log(
             "Auction begins! 30 each — recruit 1 to 5 generals.",
             "武将拍卖开始！每人 30 — 自由竞拍 1 至 5 名武将。",
@@ -730,7 +773,9 @@ class Room:
         self.last_played = None
         self.phase = "battle"
         self.round_num = 1
-        self.turn_idx = 0
+        # In Roles Mode, the Emperor always acts first!
+        emp_idx = next((i for i, p in enumerate(self.players) if p.role == "emperor" and p.alive), 0)
+        self.turn_idx = emp_idx
         self.log(
             "Auction complete! Round 1 begins!",
             "拍卖结束！第 1 轮开始！",
@@ -862,9 +907,7 @@ class Room:
     # ================= BATTLE TURN FLOW =================
 
     def _start_turn(self):
-        alive = self.alive_players()
-        if len(alive) <= 1:
-            self._end_game(alive[0] if alive else None)
+        if self._check_victory():
             return
 
         while not self.players[self.turn_idx].alive:
@@ -1014,9 +1057,7 @@ class Room:
         self._advance_to_next_turn()
 
     def _advance_to_next_turn(self):
-        alive = self.alive_players()
-        if len(alive) <= 1:
-            self._end_game(alive[0] if alive else None)
+        if self._check_victory():
             return
 
         prev_idx = self.turn_idx
@@ -1051,20 +1092,76 @@ class Room:
 
         self._start_turn()
 
-    def _end_game(self, winner: Player | None):
+    def _check_victory(self) -> bool:
+        alive = self.alive_players()
+        if not self.roles_enabled:
+            if len(alive) <= 1:
+                self._end_game(alive[0] if alive else None)
+                return True
+            return False
+
+        emp = next((p for p in self.players if p.role == "emperor"), None)
+        if emp and not emp.alive:
+            # Emperor fell! If ONLY the Spy survived -> Spy wins! Otherwise Rebel wins!
+            if len(alive) == 1 and alive[0].role == "spy":
+                self._end_game(alive[0], winning_role="spy", winners=[alive[0]])
+                return True
+            rebels = [p for p in self.players if p.role == "rebel"]
+            lead = next((p for p in rebels if p.alive), rebels[0] if rebels else (alive[0] if alive else None))
+            self._end_game(lead, winning_role="rebel", winners=rebels or ([lead] if lead else []))
+            return True
+
+        # Emperor is still alive: if ALL Rebels and Spies are eliminated -> Emperor (+ Loyalist) wins!
+        if emp and emp.alive and not any(p.role in ("rebel", "spy") for p in alive):
+            team = [p for p in self.players if p.role in ("emperor", "loyalist")]
+            self._end_game(emp, winning_role="emperor", winners=team)
+            return True
+
+        if len(alive) <= 1:
+            self._end_game(alive[0] if alive else None)
+            return True
+        return False
+
+    def _end_game(self, winner: Player | None, winning_role: str | None = None, winners: list[Player] | None = None):
         if self.phase == "gameover":
             return
         self.phase = "gameover"
-        self.winner_id = winner.id if winner else None
+        win_list = winners if winners is not None else ([winner] if winner else [])
+        self.winner_id = winner.id if winner else (win_list[0].id if win_list else None)
+        self.winning_role = winning_role
+        self.winner_ids = [p.id for p in win_list]
         self.pending = None
+        for p in self.players:
+            p.role_revealed = True
         # Persist wins/games for logged-in accounts
         participant_uids = [p.user_id for p in self.players if p.user_id is not None]
-        winner_uid = winner.user_id if (winner and winner.user_id is not None) else None
         if participant_uids:
-            db.record_match_result(participant_uids, winner_uid)
-            if winner and winner.user_id is not None:
-                winner.wins += 1
-        if winner:
+            if len(win_list) <= 1:
+                winner_uid = win_list[0].user_id if (win_list and win_list[0].user_id is not None) else None
+                db.record_match_result(participant_uids, winner_uid)
+                if win_list and win_list[0].user_id is not None:
+                    win_list[0].wins += 1
+            else:
+                # Team win (Emperor + Loyalist): record match once and award win to each winning account!
+                first_uid = next((w.user_id for w in win_list if w.user_id is not None), None)
+                db.record_match_result(participant_uids, first_uid)
+                for w in win_list:
+                    if w.user_id is not None:
+                        w.wins += 1
+                        if w.user_id != first_uid:
+                            db.record_match_result([], w.user_id)
+        if winning_role == "emperor":
+            has_loy = any(p.role == "loyalist" for p in win_list)
+            self.log(
+                "Emperor & Loyalist win Sanguosha!" if has_loy else "Emperor wins Sanguosha!",
+                "主公与忠臣赢得胜利！" if has_loy else "主公赢得胜利！",
+                "highlight",
+            )
+        elif winning_role == "rebel":
+            self.log("Rebels overthrew the Emperor and win!", "反贼击杀主公，赢得胜利！", "highlight")
+        elif winning_role == "spy":
+            self.log("The Spy outlasted everyone and wins!", "内奸笑到最后，赢得胜利！", "highlight")
+        elif winner:
             self.log(
                 f"{winner.name} wins Sanguosha!",
                 f"{winner.name} 赢得了《三国杀》胜利！",
@@ -2426,19 +2523,45 @@ class Room:
             if responder:
                 last_gen = responder.squad[0] if responder.squad else None
                 responder.alive = False
+                responder.role_revealed = True
                 self.discard_pile.extend(responder.hand)
                 responder.hand.clear()
-                en_k = f"{source.name} eliminated {responder.name}!" if (source and source.id != responder.id) else f"{responder.name} has been eliminated!"
-                zh_k = f"{source.name} 击杀了 {responder.name}！" if (source and source.id != responder.id) else f"{responder.name} 阵亡出局！"
+                r_tag_en = ""
+                r_tag_zh = ""
+                if self.roles_enabled and responder.role in ROLE_LABELS:
+                    ren, rzh, remo = ROLE_LABELS[responder.role]
+                    r_tag_en = f" ({remo} {ren})"
+                    r_tag_zh = f"（{remo}{rzh}）"
+                en_k = f"{source.name} eliminated {responder.name}{r_tag_en}!" if (source and source.id != responder.id) else f"{responder.name}{r_tag_en} has been eliminated!"
+                zh_k = f"{source.name} 击杀了 {responder.name}{r_tag_zh}！" if (source and source.id != responder.id) else f"{responder.name}{r_tag_zh} 阵亡出局！"
                 self.log(en_k, zh_k, "damage")
                 self.emit_event("kill", en_k, zh_k)
                 if source and source.alive and source.id != responder.id:
-                    source.budget += 6
-                    self.draw_cards(source, 2)
-                    self.log(f"{source.name} earns +6 bounty & draws 2 cards.", f"{source.name} 击杀对手，获得 +6 并摸2张牌。", "highlight")
-            alive = self.alive_players()
-            if len(alive) <= 1:
-                self._end_game(alive[0] if alive else None)
+                    # Classic Sanguosha: Emperor killing Loyalist discards all hand & equipment!
+                    if self.roles_enabled and source.role == "emperor" and responder.role == "loyalist":
+                        self.discard_pile.extend(source.hand)
+                        source.hand.clear()
+                        for slot_k, eq_c in list(source.equipment.items()):
+                            if eq_c:
+                                self.discard_pile.append(eq_c)
+                                source.equipment[slot_k] = None
+                        self.log(
+                            f"Emperor {source.name} killed a Loyalist and discards all cards & equipment!",
+                            f"主公 {source.name} 误杀忠臣，弃置所有手牌与装备！",
+                            "damage",
+                        )
+                    else:
+                        draw_n = 3 if (self.roles_enabled and responder.role == "rebel") else 2
+                        source.budget += 6
+                        self.draw_cards(source, draw_n)
+                        bounty_en = "Rebel Bounty!" if draw_n == 3 else "Bounty!"
+                        bounty_zh = "击杀反贼奖赏！" if draw_n == 3 else "击杀奖赏！"
+                        self.log(
+                            f"{bounty_en} {source.name} earns +6 & draws {draw_n} cards.",
+                            f"{bounty_zh}{source.name} 获得 +6 并摸 {draw_n} 张牌。",
+                            "highlight",
+                        )
+            if self._check_victory():
                 return
             if responder and last_gen and source and source.alive and source.id != responder.id and not source.is_bot:
                 self._set_pending({
@@ -2623,12 +2746,14 @@ class Room:
         from server.bots import run_bot_step
 
         try:
+            last_t = time.time()
             while self.phase != "gameover":
                 await asyncio.sleep(0.2)
+                now = time.time()
+                dt_real = max(0.05, min(0.5, now - last_t))
+                last_t = now
                 changed = False
                 async with self._lock:
-                    now = time.time()
-
                     if self.phase == "transfer" and self.transfer_stage == "sell":
                         if now >= self.transfer_ends_at:
                             self._begin_transfer_auction()
@@ -2705,12 +2830,16 @@ class Room:
                 if p.alive and p.id != viewer.id:
                     distances[p.id] = self.distance(viewer, p)
 
+        reveal_all = self.phase == "gameover"
         return {
-            "app_version": "v41",
+            "app_version": "v48",
             "code": self.code,
             "host_id": self.host_id,
+            "roles_enabled": self.roles_enabled,
+            "winning_role": self.winning_role,
+            "winner_ids": self.winner_ids,
             "phase": self.phase,
-            "players": [p.serialize(viewer_id) for p in self.players],
+            "players": [p.serialize(viewer_id, reveal_all=reveal_all) for p in self.players],
             "free_agents_left": len(self.free_agents),
             "deck_count": len(self.deck),
             "auction": auction_view,

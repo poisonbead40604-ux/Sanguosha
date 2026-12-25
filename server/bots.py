@@ -146,6 +146,19 @@ def _bot_discard(room: Room, bot: Player) -> bool:
 
 def _bot_play(room: Room, bot: Player) -> bool:
     enemies = [p for p in room.alive_players() if p.id != bot.id]
+    # Role-aware bot targeting so Loyalist protects Emperor, Rebel targets Emperor, Spy balances!
+    if room.roles_enabled and bot.role and len(enemies) >= 2:
+        if bot.role == "loyalist":
+            non_emp = [e for e in enemies if e.role != "emperor"]
+            if non_emp:
+                enemies = non_emp
+        elif bot.role == "rebel":
+            enemies.sort(key=lambda e: 0 if e.role == "emperor" else 1)
+        elif bot.role == "spy":
+            # Spy wants Emperor alive until 1v1!
+            non_emp = [e for e in enemies if e.role != "emperor"]
+            if non_emp:
+                enemies = non_emp
     # Cap bots to at most 2 plays per turn so they never combo-chain 6 cards and overwhelm family players!
     if not enemies or room.bot_actions_this_turn >= 2:
         room.end_play_phase(bot.id)

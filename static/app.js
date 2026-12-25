@@ -1,5 +1,5 @@
 // Sanguosha (三国杀) Auction Edition — Multiplayer Client
-const CLIENT_VERSION = "v41";
+const CLIENT_VERSION = "v48";
 
 function checkVersionAndReload(serverVer) {
   if (!serverVer || serverVer === CLIENT_VERSION) return;
@@ -45,6 +45,7 @@ const state = {
   serverInfo: null,
 
   // Local UI state
+  roleCardHidden: false,
   selectedCards: [],
   selectedTargetId: null,
   selectedGeneralId: null, // for Universal Ability Button
@@ -307,6 +308,8 @@ function closeModal() {
   state.activeModalType = "";
   $modalBackdrop.classList.add("hidden");
 }
+window.openModal = openModal;
+window.closeModal = closeModal;
 
 document.getElementById("modal-close").onclick = closeModal;
 $modalBackdrop.onclick = (e) => {
@@ -1106,7 +1109,7 @@ function getShareUrl(code) {
         ? `http://${state.serverInfo.lan_ip}:${state.serverInfo.port}`
         : location.origin
       : location.origin;
-  return code ? `${base}/?room=${code}` : base;
+  return code ? `${base}/sanguosha?room=${code}` : `${base}/sanguosha`;
 }
 
 function copyText(text) {
@@ -1256,6 +1259,126 @@ function updateChatDock() {
   }
 }
 
+// ================= SANGUOSHA IDENTITY ROLE DEFINITIONS & FLIPPABLE CARD =================
+
+const ROLE_META = {
+  emperor: {
+    emo: "👑",
+    en: "Emperor",
+    zh: "主公",
+    goal_en: "Eliminate the Rebel and Spy to win! (Your Loyalist wins with you.)",
+    goal_zh: "消灭所有反贼和内奸即可获胜！（忠臣与你共同获胜）",
+    rule_en: "Public role — everyone knows you are the Emperor and you act FIRST. Penalty: if you accidentally kill your Loyalist, you discard all cards & gear!",
+    rule_zh: "明置身份，全场可见且首回合先手。注意：若误杀忠臣，须弃置全部手牌与装备！",
+  },
+  loyalist: {
+    emo: "🛡️",
+    en: "Loyalist",
+    zh: "忠臣",
+    goal_en: "Protect the 👑 Emperor! Help eliminate the Rebel and Spy.",
+    goal_zh: "保护【👑主公】！协助消灭反贼与内奸。",
+    rule_en: "Secret role! You win together with the Emperor even if you fall in battle. Help the Emperor recognize you without getting killed by mistake!",
+    rule_zh: "暗置身份！只要主公获胜，即使你阵亡也会一起赢得胜利。",
+  },
+  rebel: {
+    emo: "🗡️",
+    en: "Rebel",
+    zh: "反贼",
+    goal_en: "Eliminate the 👑 Emperor! You win the instant the Emperor dies (unless only the Spy survives).",
+    goal_zh: "击杀【👑主公】！主公阵亡即刻获胜（除非场上只剩内奸一人）。",
+    rule_en: "Secret role! Anyone who kills a Rebel draws +3 bonus cards and earns +6 gold.",
+    rule_zh: "暗置身份！任何击杀反贼的玩家都会摸3张牌并获得+6赏金。",
+  },
+  spy: {
+    emo: "🐍",
+    en: "Spy",
+    zh: "内奸",
+    goal_en: "Be the LAST SURVIVOR standing! First eliminate the Rebel (& Loyalist), then defeat the 👑 Emperor 1-on-1.",
+    goal_zh: "成为最后唯一的幸存者！先消灭反贼与忠臣，最后单挑击败【👑主公】。",
+    rule_en: "Secret role! Careful: if the Emperor dies while the Rebel is still alive, the Rebel wins—not you!",
+    rule_zh: "暗置身份！小心：若反贼还活着时主公先阵亡，则是反贼获胜！",
+  },
+};
+
+function renderRoleBadge(p, g) {
+  if (!g || !g.roles_enabled || !p || !p.role) return "";
+  const zh = state.lang === "zh";
+  if (p.role === "hidden") {
+    const aliveUnrevealed = (g.players || []).filter((x) => x.alive && !x.role_revealed).length;
+    const totalP = (g.players || []).length;
+    const poolTxt =
+      totalP >= 4
+        ? (zh ? "未知身份（可能：忠臣 / 反贼 / 内奸）" : "Secret Role (Loyalist, Rebel, or Spy)")
+        : totalP === 3
+        ? (zh ? "未知身份（可能：反贼 / 内奸）" : "Secret Role (Rebel or Spy)")
+        : (zh ? "未知身份" : "Secret Role");
+    return `<span class="role-badge role-hidden" title="${escapeHtml(`${poolTxt} · ${aliveUnrevealed} ${zh ? "名暗置玩家存活" : "hidden alive"}`)}">❓ ${zh ? "暗置身份" : "Secret Role"}</span>`;
+  }
+  const m = ROLE_META[p.role];
+  if (!m) return "";
+  const tip = `${m.emo} ${zh ? m.zh : m.en}: ${zh ? m.goal_zh : m.goal_en} ${zh ? m.rule_zh : m.rule_en}`;
+  return `<span class="role-badge role-${p.role}" title="${escapeHtml(tip)}">${m.emo} ${zh ? m.zh : m.en}</span>`;
+}
+
+function renderMyRoleCard(me, g, opts = {}) {
+  if (!g || !g.roles_enabled || !me || !me.role || !ROLE_META[me.role]) return "";
+  const m = ROLE_META[me.role];
+  const zh = state.lang === "zh";
+  const hidden = !!state.roleCardHidden;
+  const compactCls = opts.compact ? "compact" : "";
+  const tipPosCls = opts.tipDown ? "tip-down" : "";
+  const moveAttr = opts.moveId ? `data-move-id="${opts.moveId}"` : "";
+
+  const tipHtml = hidden
+    ? `
+      <div class="role-hover-tip">
+        <div class="role-tip-title">🔒 ${zh ? "身份牌已翻面隐藏" : "Role Card Flipped Down"}</div>
+        <div class="role-tip-goal">${zh ? "防止旁人偷看屏幕。点击卡片翻回正面查看身份与目标！" : "Hidden so nobody peeking at your screen can see your role. Click to flip face-up!"}</div>
+      </div>
+    `
+    : `
+      <div class="role-hover-tip">
+        <div class="role-tip-title">${m.emo} ${m.en.toUpperCase()} · ${m.zh}</div>
+        <div class="role-tip-goal">🎯 ${zh ? "胜利目标：" : "Goal: "}${zh ? m.goal_zh : m.goal_en}</div>
+        <div class="role-tip-rule">${zh ? m.rule_zh : m.rule_en}</div>
+      </div>
+    `;
+
+  return `
+    <div class="role-card-wrap ${compactCls} ${tipPosCls} ${hidden ? "is-flipped" : ""}" data-flip-role-card="1" ${moveAttr} tabindex="0" aria-label="${escapeHtml(m.en)}">
+      ${tipHtml}
+      <div class="role-card-inner">
+        <div class="role-card-face role-card-front role-${me.role}">
+          <div class="role-card-top-tag">${zh ? "我的身份" : "YOUR ROLE"}</div>
+          <div class="role-card-emo">${m.emo}</div>
+          <div>
+            <div class="role-card-title">${zh ? m.zh : m.en.toUpperCase()}</div>
+            <div class="role-card-zh">${zh ? m.en : m.zh}</div>
+          </div>
+          <div class="role-card-hint">${zh ? "点击翻面隐藏" : "Click to hide"}</div>
+        </div>
+        <div class="role-card-face role-card-back">
+          <div class="role-card-seal">身份</div>
+          <div class="role-card-title" style="font-size:11px; color:#fef08a;">${zh ? "已隐藏" : "HIDDEN"}</div>
+          <div class="role-card-hint">${zh ? "点击偷看" : "Click to peek"}</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function wireRoleCardFlip() {
+  document.querySelectorAll("[data-flip-role-card]").forEach((el) => {
+    el.onclick = (e) => {
+      if (state.uiMoveMode) return;
+      e.stopPropagation();
+      state.roleCardHidden = !state.roleCardHidden;
+      if (window.SFX && window.SFX.click) window.SFX.click();
+      render();
+    };
+  });
+}
+
 function render() {
   updateTopbar();
   updateChatDock();
@@ -1275,6 +1398,7 @@ function render() {
     else renderAuction();
   } else if (phase === "battle") renderBattle();
   else if (phase === "gameover") renderGameOver();
+  wireRoleCardFlip();
   applyUiOffsets();
 }
 
@@ -1554,6 +1678,37 @@ function renderLobby() {
 
         ${me ? renderAvatarPickerHtml(me.gender, me.shirt_color) : ""}
 
+        <div class="lobby-mode-box">
+          <div style="font-size:11.5px; color:var(--muted); font-weight:700; margin-bottom:6px;">
+            ${state.lang === "zh" ? "身份模式（三国杀经典玩法）" : "Identity Roles"}
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-sm ${g.roles_enabled !== false ? "btn-primary" : "btn-outline"}" style="flex:1;" data-lobby-roles="1" ${!isHost ? "disabled" : ""}>
+              👑 ${state.lang === "zh" ? "身份模式" : "Roles Mode"}
+            </button>
+            <button type="button" class="btn btn-sm ${g.roles_enabled === false ? "btn-primary" : "btn-outline"}" style="flex:1;" data-lobby-roles="0" ${!isHost ? "disabled" : ""}>
+              ⚔️ ${state.lang === "zh" ? "自由混战" : "Free-for-All"}
+            </button>
+          </div>
+          ${
+            g.roles_enabled !== false
+              ? `<div class="role-preview-strip">
+                  <span class="role-badge role-emperor" title="${escapeHtml(ROLE_META.emperor.goal_en)}">👑 ${state.lang === "zh" ? "主公" : "Emperor"}</span>
+                  ${g.players.length >= 4 ? `<span class="role-badge role-loyalist" title="${escapeHtml(ROLE_META.loyalist.goal_en)}">🛡️ ${state.lang === "zh" ? "忠臣" : "Loyalist"}</span>` : ""}
+                  <span class="role-badge role-rebel" title="${escapeHtml(ROLE_META.rebel.goal_en)}">🗡️ ${state.lang === "zh" ? "反贼" : "Rebel"}</span>
+                  ${g.players.length >= 3 ? `<span class="role-badge role-spy" title="${escapeHtml(ROLE_META.spy.goal_en)}">🐍 ${state.lang === "zh" ? "内奸" : "Spy"}</span>` : ""}
+                </div>
+                <div style="font-size:11px; color:var(--muted); margin-top:6px;">
+                  ${
+                    state.lang === "zh"
+                      ? (g.players.length >= 4 ? "4人局：主公、忠臣、反贼、内奸" : g.players.length === 3 ? "3人局：主公、反贼、内奸（4人自动加入忠臣）" : "3人局：主公/反贼/内奸 · 4人局自动加入忠臣")
+                      : (g.players.length >= 4 ? "4 players: Emperor, Loyalist, Rebel & Spy" : g.players.length === 3 ? "3 players: Emperor, Rebel & Spy (+Loyalist at 4p)" : "3p: Emperor, Rebel & Spy · 4p adds Loyalist!")
+                  }
+                </div>`
+              : `<div style="font-size:11px; color:var(--muted); margin-top:6px;">${state.lang === "zh" ? "无隐藏身份，最后存活者获胜。" : "No secret roles — last player standing wins."}</div>`
+          }
+        </div>
+
         <div class="section-header" style="margin-top:14px;">
           <span>${t("players")} (${g.players.length}/4)</span>
         </div>
@@ -1591,7 +1746,9 @@ function renderLobby() {
           isHost
             ? `
           <button class="btn btn-outline btn-block" id="btn-add-bot" ${g.players.length >= 4 ? "disabled" : ""}>${t("addBot")}</button>
-          <button class="btn btn-primary btn-block" id="btn-start" style="margin-top:10px;" ${g.players.length < 2 ? "disabled" : ""}>${t("startAuction")}</button>
+          <button class="btn btn-primary btn-block" id="btn-start" style="margin-top:10px;" ${g.players.length < 2 ? "disabled" : ""}>
+            ${t("startAuction")}
+          </button>
           ${g.players.length < 2 ? `<div style="font-size:12px; color:#fde047; text-align:center; margin-top:8px;">${t("needTwoPlayers")}</div>` : ""}
         `
             : `<div style="text-align:center; color:var(--muted); padding:14px 0;">${t("waitingHost")}</div>`
@@ -1659,6 +1816,9 @@ function renderLobby() {
   });
 
   if (isHost) {
+    document.querySelectorAll("[data-lobby-roles]").forEach((btn) => {
+      btn.onclick = () => sendAction({ action: "set_lobby_config", roles_enabled: btn.dataset.lobbyRoles === "1" });
+    });
     document.getElementById("btn-add-bot").onclick = () => sendAction({ action: "add_bot" });
     document.getElementById("btn-start").onclick = () => sendAction({ action: "start_game" });
     document.querySelectorAll("[data-remove-bot]").forEach((btn) => {
@@ -1695,15 +1855,17 @@ function renderCornerCard(p, auc, isMe) {
           ${renderMiniPersonSVG(p.gender, p.shirt_color, 34)}
         </div>
         <div style="min-width:0; flex:1;">
-          <div class="corner-name" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-            ${escapeHtml(p.name)}
-            ${isBidding ? `<span class="badge badge-host" style="margin-left:4px;">${t("biddingNow")}</span>` : ""}
+          <div class="corner-name" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <span>${escapeHtml(p.name)}</span>
+            ${!isMe ? renderRoleBadge(p, state.game) : ""}
+            ${isBidding ? `<span class="badge badge-host">${t("biddingNow")}</span>` : ""}
           </div>
           <div class="corner-money" style="display:flex; align-items:center; gap:6px; margin-top:2px;">
             <span style="background:rgba(234,179,8,0.22); border:1px solid rgba(234,179,8,0.65); color:#fde047; font-weight:900; padding:1px 7px; border-radius:3px; font-size:12.5px;">${p.budget}</span>
             <span>${p.squad.length + p.bench.length}/9 ${t("generalsOwned")}</span>
           </div>
         </div>
+        ${isMe ? renderMyRoleCard(p, state.game, { compact: true }) : ""}
       </div>
 
       <div class="corner-bid-pill ${bidCls}">${bidStatusHtml}</div>
@@ -2450,6 +2612,7 @@ function renderBattle() {
                     ${renderMiniPersonSVG(op.gender, op.shirt_color, 26)}
                   </div>
                   <strong style="font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(op.name)}</strong>
+                  ${renderRoleBadge(op, g)}
                   <span style="color:#fca5a5; font-weight:800; font-size:13px;">❤️ ${op.hp}/${op.max_hp}</span>
                   <span style="color:var(--muted); font-size:12px;">🃏 ${op.hand_count}</span>
                 </div>
@@ -2525,6 +2688,16 @@ function renderBattle() {
 
       <!-- CENTER: Open Wooden Table ("Where cards go") -->
       <div class="board-center ${canDropCenter ? "drop-zone-active" : ""}" id="board-center-drop">
+        ${
+          g.roles_enabled && opponents.some((o) => !o.alive)
+            ? `<div class="fallen-roles-strip">
+                ${opponents
+                  .filter((o) => !o.alive)
+                  .map((dead) => `<div class="fallen-pill">💀 ${escapeHtml(dead.name)} ${renderRoleBadge(dead, g)}</div>`)
+                  .join("")}
+              </div>`
+            : ""
+        }
         <div class="center-play-row">
           <div class="deck-stack-wrap" data-move-id="center_deck">
             <div class="deck-stack-physical ${isDraw ? "can-draw" : ""}" id="physical-deck-stack">
@@ -2542,8 +2715,9 @@ function renderBattle() {
       <!-- BOTTOM: YOUR SIDE (Exact Wireframe: HP+Judgement above Cards, Characters next to Cards, Buttons next to Characters, Weapons/Horses vertically on Right!) -->
       <div class="board-my-area">
         <div class="my-left-main">
-          <!-- Right ABOVE Cards: Health Left + Judgement -->
+          <!-- Right ABOVE Cards: Click-to-Flip Role Card + Health Left + Judgement -->
           <div class="my-above-cards">
+            ${renderMyRoleCard(me, g, { moveId: "my_role_card" })}
             <div class="my-hp-pill" data-move-id="my_hp_pill">
               <div class="mini-person-wrap" style="width:26px; height:26px; border-color:${me.shirt_color};">
                 ${renderMiniPersonSVG(me.gender, me.shirt_color, 22)}
@@ -3832,20 +4006,58 @@ function renderGameOver() {
   const g = state.game;
   const winner = g.players.find((p) => p.id === g.winner_id);
   const isHost = g.host_id === state.playerId;
+  const zh = state.lang === "zh";
+  const winIds = new Set(g.winner_ids && g.winner_ids.length ? g.winner_ids : winner ? [winner.id] : []);
+
+  let headline = winner ? `${escapeHtml(winner.name)} ${t("winsMatch")}` : t("victory");
+  if (g.roles_enabled && g.winning_role) {
+    if (g.winning_role === "emperor") {
+      const hasLoy = g.players.some((p) => p.role === "loyalist");
+      headline = hasLoy
+        ? (zh ? "👑 主公 & 🛡️ 忠臣 获胜！" : "👑 Emperor & 🛡️ Loyalist Win!")
+        : (zh ? "👑 主公 获胜！" : "👑 Emperor Wins!");
+    } else if (g.winning_role === "rebel") {
+      headline = zh ? "🗡️ 反贼 推翻主公获胜！" : "🗡️ Rebel Overthrew the Emperor!";
+    } else if (g.winning_role === "spy") {
+      headline = zh ? "🐍 内奸 笑到最后获胜！" : "🐍 Spy Outlasted Everyone & Wins!";
+    }
+  }
 
   $app.innerHTML = `
     <div class="home-grid">
       <div class="panel" style="text-align:center;">
         <div class="hero-title">${t("victory")}</div>
+        <p style="font-size:18px; font-weight:800; color:#fde047; margin:8px 0 12px;">${headline}</p>
         ${
-          winner
+          g.roles_enabled
+            ? `
+          <div style="font-size:12px; color:var(--muted); font-weight:700; margin-bottom:6px;">
+            ${zh ? "全场身份揭晓" : "All Identities Revealed"}
+          </div>
+          <div class="gameover-roles-grid">
+            ${g.players
+              .map((p) => {
+                const isWin = winIds.has(p.id);
+                return `
+                  <div class="gameover-role-item ${isWin ? "is-winner" : ""}">
+                    <div class="mini-person-wrap" style="width:42px; height:42px; border-color:${p.shirt_color};">
+                      ${renderMiniPersonSVG(p.gender, p.shirt_color, 36)}
+                    </div>
+                    <strong style="font-size:13px;">${escapeHtml(p.name)} ${isWin ? "🏆" : ""}</strong>
+                    ${renderRoleBadge(p, g)}
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        `
+            : winner
             ? `
           <div style="display:flex; justify-content:center; margin:12px 0;">
             <div class="mini-person-wrap" style="width:60px; height:60px; border-color:${winner.shirt_color};">
               ${renderMiniPersonSVG(winner.gender, winner.shirt_color, 52)}
             </div>
           </div>
-          <p style="font-size:17px; font-weight:700; margin:6px 0;">${escapeHtml(winner.name)} ${t("winsMatch")}</p>
           <div class="corner-roster" style="justify-content:center; margin:12px 0;">
             ${winner.squad.map((s) => `<span class="roster-chip">${localized(s, "name")}</span>`).join("")}
           </div>
