@@ -24,6 +24,9 @@ class ManhuntApp {
 
     this.ws = null;
     this.state = null;
+    this.authToken = localStorage.getItem("pk_auth_token") || "";
+    this.authUser = null;
+    this.mhAuthMode = "login";
     this.city = null;
     this.buses = null;
     this.physics = new PlayerPhysics();
@@ -97,6 +100,7 @@ class ManhuntApp {
 
     this._initPhone();
     this._wireUI();
+    this._initAuth();
     this._wireInput();
     this._buildPreviewCity();
     this._checkUrlRoom();
@@ -403,29 +407,122 @@ class ManhuntApp {
     }
   }
 
+  // ==================== SHARED ACCOUNT AUTH ====================
+  async _initAuth() {
+    $("btn-close-mh-auth").addEventListener("click", () => $("mh-auth-modal").classList.add("hidden"));
+    $("mh-tab-login").addEventListener("click", () => this._setMhAuthMode("login"));
+    $("mh-tab-register").addEventListener("click", () => this._setMhAuthMode("register"));
+    $("mh-auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      $("mh-auth-err").classList.add("hidden");
+      const username = $("mh-auth-user").value.trim();
+      const password = $("mh-auth-pass").value;
+      const ep = this.mhAuthMode === "login" ? "/api/auth/login" : "/api/auth/register";
+      $("mh-auth-submit").disabled = true;
+      try {
+        const res = await fetch(ep, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          $("mh-auth-err").textContent = data.error || "Sign in failed.";
+          $("mh-auth-err").classList.remove("hidden");
+        } else {
+          this.authToken = data.token;
+          this.authUser = data.user;
+          localStorage.setItem("pk_auth_token", data.token);
+          localStorage.setItem("pk_name", data.user.username);
+          $("mh-auth-modal").classList.add("hidden");
+          this._renderAuthUI();
+        }
+      } catch (_) {
+        $("mh-auth-err").textContent = "Network error.";
+        $("mh-auth-err").classList.remove("hidden");
+      } finally {
+        $("mh-auth-submit").disabled = false;
+      }
+    });
+
+    if (this.authToken) {
+      try {
+        const res = await fetch("/api/auth/me", {
+          headers: { Authorization: `Bearer ${this.authToken}` },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          this.authUser = data.user;
+        } else {
+          this.authToken = "";
+          localStorage.removeItem("pk_auth_token");
+        }
+      } catch (_) {}
+    }
+    this._renderAuthUI();
+  }
+
+  _setMhAuthMode(mode) {
+    this.mhAuthMode = mode;
+    $("mh-tab-login").classList.toggle("active", mode === "login");
+    $("mh-tab-register").classList.toggle("active", mode === "register");
+    $("mh-auth-submit").textContent = mode === "login" ? "Sign In" : "Create Account";
+    $("mh-auth-err").classList.add("hidden");
+  }
+
+  _renderAuthUI() {
+    const bar = $("mh-auth-bar");
+    const nameInp = $("input-name");
+    const nameLbl = $("lbl-player-name");
+    if (this.authUser) {
+      bar.innerHTML = `
+        <span class="mh-user-pill"><span class="mh-user-dot"></span>${this.authUser.username}</span>
+        <button id="btn-mh-logout" type="button" class="ghost-btn">Sign Out</button>
+      `;
+      $("btn-mh-logout").addEventListener("click", () => {
+        this.authToken = "";
+        this.authUser = null;
+        localStorage.removeItem("pk_auth_token");
+        this._renderAuthUI();
+      });
+      nameInp.value = this.authUser.username;
+      nameInp.readOnly = true;
+      nameLbl.textContent = "Signed In Account";
+    } else {
+      bar.innerHTML = `<button id="btn-mh-login" type="button" class="ghost-btn">Sign In</button>`;
+      $("btn-mh-login").addEventListener("click", () => {
+        this._setMhAuthMode("login");
+        $("mh-auth-modal").classList.remove("hidden");
+        setTimeout(() => $("mh-auth-user").focus(), 40);
+      });
+      nameInp.readOnly = false;
+      nameLbl.textContent = "Your Name (Guest)";
+    }
+  }
+
   // ==================== LOBBY & SETTINGS UI ====================
   _wireUI() {
     $("btn-create-room").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Wreavo";
-      this._connect(() => this._send({ action: "create_room", name }));
+      this._connect(() => this._send({ action: "create_room", name, auth_token: this.authToken || null }));
     });
     $("btn-join-room").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Player";
       const code = $("input-room-code").value.trim().toUpperCase();
       if (!code) return this._showToast("Enter a 4-letter room code!", "warn");
-      this._connect(() => this._send({ action: "join_room", name, code }));
+      this._connect(() => this._send({ action: "join_room", name, code, auth_token: this.authToken || null }));
     });
     $("btn-solo-runner").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Wreavo";
       this._connect(() => {
-        this._send({ action: "create_room", name });
+        this._send({ action: "create_room", name, auth_token: this.authToken || null });
         setTimeout(() => this._send({ action: "start_match", solo_role: "runner" }), 180);
       });
     });
     $("btn-solo-hunter").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Wreavo";
       this._connect(() => {
-        this._send({ action: "create_room", name });
+        this._send({ action: "create_room", name, auth_token: this.authToken || null });
         setTimeout(() => this._send({ action: "start_match", solo_role: "hunter" }), 180);
       });
     });

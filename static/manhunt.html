@@ -25,7 +25,12 @@
     <div class="lobby-card">
       <div class="lobby-top">
         <a href="/" class="back-home">← Wreavo</a>
-        <button id="btn-lobby-settings" type="button" class="ghost-btn">⚙ Settings &amp; Keybinds</button>
+        <div class="lobby-top-right">
+          <div id="mh-auth-bar" class="mh-auth-bar">
+            <button id="btn-mh-login" type="button" class="ghost-btn">Sign In</button>
+          </div>
+          <button id="btn-lobby-settings" type="button" class="ghost-btn">⚙ Settings</button>
+        </div>
       </div>
 
       <div class="brand-row">
@@ -39,7 +44,7 @@
       <!-- Step 1: Create / Join / Solo Practice -->
       <div id="lobby-join-pane" class="pane">
         <div class="field-row">
-          <label for="input-name">Your Name</label>
+          <label for="input-name" id="lbl-player-name">Your Name</label>
           <input id="input-name" type="text" maxlength="18" placeholder="Wreavo" value="Wreavo" />
         </div>
 
@@ -267,6 +272,32 @@
         <div id="go-wait-host" class="wait-note hidden">Waiting for host to return to lobby...</div>
         <a href="/" class="secondary-btn" style="text-decoration:none; text-align:center;">Home</a>
       </div>
+    </div>
+  </div>
+
+  <!-- ================= ACCOUNT SIGN-IN MODAL ================= -->
+  <div id="mh-auth-modal" class="overlay hidden">
+    <div class="settings-card" style="width:min(400px,100%);">
+      <div class="settings-head">
+        <h2>NIGHTFALL Account</h2>
+        <button id="btn-close-mh-auth" type="button" class="ghost-btn">✕ Close</button>
+      </div>
+      <div class="auth-tabs-mh">
+        <button id="mh-tab-login" type="button" class="secondary-btn active">Sign In</button>
+        <button id="mh-tab-register" type="button" class="secondary-btn">Create Account</button>
+      </div>
+      <form id="mh-auth-form" class="pane">
+        <div class="field-row">
+          <label for="mh-auth-user">Username</label>
+          <input id="mh-auth-user" type="text" maxlength="20" required placeholder="Wreavo" />
+        </div>
+        <div class="field-row">
+          <label for="mh-auth-pass">Password</label>
+          <input id="mh-auth-pass" type="password" required placeholder="••••••••" />
+        </div>
+        <div id="mh-auth-err" class="mh-auth-err hidden"></div>
+        <button id="mh-auth-submit" type="submit" class="primary-btn full">Sign In</button>
+      </form>
     </div>
   </div>
 

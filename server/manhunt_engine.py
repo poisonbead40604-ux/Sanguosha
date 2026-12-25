@@ -154,6 +154,7 @@ def generate_world_pickups(seed: int) -> dict[str, dict[str, Any]]:
 class ManhuntPlayer:
     id: str
     name: str
+    user_id: int | None = None
     is_bot: bool = False
     connected: bool = True
     role: str = "hunter"  # "runner" or "hunter"
@@ -277,11 +278,11 @@ class ManhuntRoom:
                 return p
         return None
 
-    def add_player(self, name: str, is_bot: bool = False) -> ManhuntPlayer:
+    def add_player(self, name: str, is_bot: bool = False, user_id: int | None = None) -> ManhuntPlayer:
         pid = f"{'bot' if is_bot else 'p'}_{random.randint(10000, 99999)}"
         while self.get_player(pid):
             pid = f"{'bot' if is_bot else 'p'}_{random.randint(10000, 99999)}"
-        p = ManhuntPlayer(id=pid, name=name[:18].strip() or "Player", is_bot=is_bot)
+        p = ManhuntPlayer(id=pid, name=name[:18].strip() or "Player", user_id=user_id, is_bot=is_bot)
         self.players.append(p)
         if not self.host_id:
             self.host_id = pid

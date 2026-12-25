@@ -64,6 +64,34 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.lobby-top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mh-auth-bar { display: inline-flex; align-items: center; gap: 6px; }
+.mh-user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 800;
+}
+.mh-user-dot { width: 6px; height: 6px; border-radius: 2px; background: #22c55e; }
+.auth-tabs-mh { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.auth-tabs-mh .active { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.6); color: #fff; }
+.mh-auth-err {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  padding: 7px 10px;
+  border-radius: 4px;
 }
 
 .back-home, .ghost-btn {

@@ -53,6 +53,189 @@
       padding-bottom: 28px;
     }
 
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .auth-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .user-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #e0f2fe;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+
+    .auth-btn {
+      padding: 6px 12px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.06);
+      color: #f8fafc;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+
+    .auth-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+
+    .auth-btn.primary {
+      background: #f8fafc;
+      color: #0b0d12;
+      border-color: transparent;
+    }
+
+    .auth-btn.primary:hover {
+      background: #facc15;
+    }
+
+    /* Minimalist Auth Modal */
+    .auth-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(6, 8, 13, 0.82);
+    }
+
+    .auth-modal-backdrop.hidden { display: none; }
+
+    .auth-modal {
+      width: min(400px, 100%);
+      background: #12151d;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 22px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .auth-modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .auth-modal-head h2 {
+      font-size: 18px;
+      font-weight: 800;
+    }
+
+    .auth-modal-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: -6px;
+    }
+
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .auth-tab {
+      padding: 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .auth-tab.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #ffffff;
+    }
+
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .auth-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .auth-field label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .auth-field input {
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px 12px;
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      outline: none;
+    }
+
+    .auth-field input:focus { border-color: #38bdf8; }
+
+    .auth-error {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      padding: 7px 10px;
+      border-radius: 4px;
+    }
+
+    .auth-error.hidden { display: none; }
+
+    .auth-guest-row {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      text-align: center;
+    }
+
+    .auth-guest-link {
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    .auth-guest-link:hover { color: #fde047; }
+
     .handle-pill {
       display: inline-flex;
       align-items: center;
@@ -288,7 +471,13 @@
 <body>
   <main class="page">
     <header class="hero">
-      <div class="handle-pill"><span class="dot"></span>WREAVO</div>
+      <div class="hero-top">
+        <div class="handle-pill"><span class="dot"></span>WREAVO</div>
+        <div class="auth-bar" id="landing-auth-bar">
+          <button type="button" class="auth-btn primary" id="btn-open-login">Sign In</button>
+          <button type="button" class="auth-btn" id="btn-open-register">Create Account</button>
+        </div>
+      </div>
       <h1>Xiao</h1>
       <p class="aka">Known online as <strong>Wreavo</strong></p>
     </header>
@@ -316,7 +505,7 @@
           <div class="play-cta">Play →</div>
         </a>
 
-        <a class="creation-card" href="/manhunt">
+        <a class="creation-card" id="card-nightfall" href="/manhunt">
           <div class="manhunt-seal">⌖</div>
           <div>
             <div class="creation-title-row">
@@ -350,6 +539,39 @@
     </section>
   </main>
 
+  <!-- Unified Account Sign In / Register Modal (shared across Landing, NIGHTFALL & Sanguosha) -->
+  <div id="auth-modal-backdrop" class="auth-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="auth-modal">
+      <div class="auth-modal-head">
+        <h2 id="auth-modal-title">Account Sign In</h2>
+        <button type="button" class="auth-btn" id="btn-close-auth">✕</button>
+      </div>
+      <p class="auth-modal-sub" id="auth-modal-sub">One account for NIGHTFALL &amp; Sanguosha.</p>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" id="tab-login">Sign In</button>
+        <button type="button" class="auth-tab" id="tab-register">Create Account</button>
+      </div>
+
+      <form id="auth-form" class="auth-form">
+        <div class="auth-field">
+          <label for="auth-username">Username</label>
+          <input id="auth-username" type="text" maxlength="20" autocomplete="username" required placeholder="Wreavo" />
+        </div>
+        <div class="auth-field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" autocomplete="current-password" required placeholder="••••••••" />
+        </div>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button type="submit" class="auth-btn primary" id="auth-submit-btn" style="padding:10px 14px;">Sign In</button>
+      </form>
+
+      <div id="auth-guest-row" class="auth-guest-row" style="display:none;">
+        <a id="auth-guest-link" class="auth-guest-link" href="/manhunt">Continue to NIGHTFALL as Guest →</a>
+      </div>
+    </div>
+  </div>
+
   <script>
     const btn = document.getElementById("btn-copy-email");
     btn.onclick = async () => {
@@ -361,6 +583,137 @@
         window.location.href = "mailto:poisonbead40604@gmail.com";
       }
     };
+
+    // Unified Neon Postgres Account Login (shared token key pk_auth_token with Sanguosha & NIGHTFALL)
+    let currentUser = null;
+    let authMode = "login";
+    let pendingRedirect = null;
+
+    const authBar = document.getElementById("landing-auth-bar");
+    const modalBackdrop = document.getElementById("auth-modal-backdrop");
+    const authForm = document.getElementById("auth-form");
+    const authErr = document.getElementById("auth-error");
+    const authTitle = document.getElementById("auth-modal-title");
+    const authSub = document.getElementById("auth-modal-sub");
+    const authSubmitBtn = document.getElementById("auth-submit-btn");
+    const guestRow = document.getElementById("auth-guest-row");
+    const guestLink = document.getElementById("auth-guest-link");
+
+    function setAuthMode(mode) {
+      authMode = mode;
+      document.getElementById("tab-login").classList.toggle("active", mode === "login");
+      document.getElementById("tab-register").classList.toggle("active", mode === "register");
+      authSubmitBtn.textContent = mode === "login"
+        ? (pendingRedirect === "/manhunt" ? "Sign In & Play NIGHTFALL →" : "Sign In")
+        : (pendingRedirect === "/manhunt" ? "Create Account & Play NIGHTFALL →" : "Create Account");
+      authErr.classList.add("hidden");
+    }
+
+    function openAuthModal(mode = "login", redirectTo = null) {
+      pendingRedirect = redirectTo;
+      if (redirectTo === "/manhunt") {
+        authTitle.textContent = "Sign in to NIGHTFALL";
+        authSub.textContent = "Log in with your Wreavo / Sanguosha account to track your name & wins.";
+        guestRow.style.display = "block";
+        guestLink.href = "/manhunt";
+      } else {
+        authTitle.textContent = "Account";
+        authSub.textContent = "One account for NIGHTFALL & Sanguosha.";
+        guestRow.style.display = "none";
+      }
+      setAuthMode(mode);
+      modalBackdrop.classList.remove("hidden");
+      setTimeout(() => document.getElementById("auth-username").focus(), 40);
+    }
+
+    function closeAuthModal() {
+      modalBackdrop.classList.add("hidden");
+      pendingRedirect = null;
+    }
+
+    function renderAuthBar() {
+      if (currentUser) {
+        authBar.innerHTML = `
+          <span class="user-chip"><span class="dot"></span>${currentUser.username}</span>
+          <button type="button" class="auth-btn" id="btn-logout">Sign Out</button>
+        `;
+        document.getElementById("btn-logout").onclick = () => {
+          localStorage.removeItem("pk_auth_token");
+          currentUser = null;
+          renderAuthBar();
+        };
+      } else {
+        authBar.innerHTML = `
+          <button type="button" class="auth-btn primary" id="btn-open-login">Sign In</button>
+          <button type="button" class="auth-btn" id="btn-open-register">Create Account</button>
+        `;
+        document.getElementById("btn-open-login").onclick = () => openAuthModal("login", null);
+        document.getElementById("btn-open-register").onclick = () => openAuthModal("register", null);
+      }
+    }
+
+    document.getElementById("tab-login").onclick = () => setAuthMode("login");
+    document.getElementById("tab-register").onclick = () => setAuthMode("register");
+    document.getElementById("btn-close-auth").onclick = closeAuthModal;
+    modalBackdrop.onclick = (e) => { if (e.target === modalBackdrop) closeAuthModal(); };
+
+    // Clicking NIGHTFALL when logged out prompts login right from your landing page (with 1-click Guest option!)
+    document.getElementById("card-nightfall").addEventListener("click", (e) => {
+      if (!currentUser) {
+        e.preventDefault();
+        openAuthModal("login", "/manhunt");
+      }
+    });
+
+    authForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      authErr.classList.add("hidden");
+      const username = document.getElementById("auth-username").value.trim();
+      const password = document.getElementById("auth-password").value;
+      const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+      authSubmitBtn.disabled = true;
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          authErr.textContent = data.error || "Sign in failed.";
+          authErr.classList.remove("hidden");
+        } else {
+          localStorage.setItem("pk_auth_token", data.token);
+          localStorage.setItem("pk_name", data.user.username);
+          currentUser = data.user;
+          renderAuthBar();
+          const dest = pendingRedirect;
+          closeAuthModal();
+          if (dest) window.location.href = dest;
+        }
+      } catch (_) {
+        authErr.textContent = "Network error. Try again.";
+        authErr.classList.remove("hidden");
+      } finally {
+        authSubmitBtn.disabled = false;
+      }
+    });
+
+    // Auto-restore existing session on load!
+    (async () => {
+      const tok = localStorage.getItem("pk_auth_token");
+      if (!tok) { renderAuthBar(); return; }
+      try {
+        const res = await fetch("/api/auth/me", { headers: { Authorization: `Bearer ${tok}` } });
+        if (res.ok) {
+          const data = await res.json();
+          currentUser = data.user;
+        } else {
+          localStorage.removeItem("pk_auth_token");
+        }
+      } catch (_) {}
+      renderAuthBar();
+    })();
   </script>
 </body>
 </html>

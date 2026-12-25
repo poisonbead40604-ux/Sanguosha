@@ -616,7 +616,10 @@ async def ws_manhunt_endpoint(ws: WebSocket):
             if action == "create_room":
                 code = gen_manhunt_code(set(MANHUNT_ROOMS.keys()))
                 room = ManhuntRoom(code=code, host_id="")
-                p = room.add_player(str(data.get("name", "Player")))
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                pname = auth_user["username"] if auth_user else str(data.get("name", "Player"))
+                uid = auth_user["id"] if auth_user else None
+                p = room.add_player(pname, user_id=uid)
                 player_id = p.id
                 MANHUNT_ROOMS[code] = room
                 MANHUNT_CONNS[code] = {player_id: ws}
@@ -636,7 +639,10 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                     await send_err("Room is full (max 6 players).")
                     continue
                 room = target
-                p = room.add_player(str(data.get("name", "Player")))
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                pname = auth_user["username"] if auth_user else str(data.get("name", "Player"))
+                uid = auth_user["id"] if auth_user else None
+                p = room.add_player(pname, user_id=uid)
                 player_id = p.id
                 MANHUNT_CONNS.setdefault(code, {})[player_id] = ws
                 await broadcast_manhunt(room)
@@ -687,6 +693,11 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 err = room.send_phone_chat(player_id, str(data.get("text", "")))
             elif action == "spot_runner":
                 err = room.attempt_spot(player_id, float(data.get("dist", 999)))
+                if not err and room.phase == "gameover":
+                    part_ids = [pl.user_id for pl in room.players if pl.user_id is not None]
+                    spotter = room.get_player(player_id)
+                    if part_ids:
+                        db.record_match_result(part_ids, spotter.user_id if spotter else None)
             elif action == "rematch":
                 if player_id != room.host_id:
                     err = "Only host can return to lobby."
