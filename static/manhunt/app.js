@@ -35,44 +35,42 @@ const SKIN_OPTIONS = [
   { id: "suit",     label: "🕶️ Suit" },
 ];
 
-function makeNametagSprite(name, accentHex) {
+function makeNametagSprite(label, accentHex) {
   const c = document.createElement("canvas");
-  c.width = 256;
+  c.width = 320;
   c.height = 64;
   const g = c.getContext("2d");
-  g.clearRect(0, 0, 256, 64);
-  g.font = "800 24px Plus Jakarta Sans, sans-serif";
-  const tw = Math.min(220, g.measureText(name).width + 38);
-  const bx = (256 - tw) / 2;
-  g.fillStyle = "rgba(8, 12, 20, 0.86)";
+  g.clearRect(0, 0, 320, 64);
+  g.font = "800 22px Plus Jakarta Sans, sans-serif";
+  const tw = Math.min(296, g.measureText(label).width + 40);
+  const bx = (320 - tw) / 2;
+  g.fillStyle = "rgba(8, 12, 20, 0.88)";
   g.beginPath();
   g.roundRect(bx, 12, tw, 40, 8);
   g.fill();
   g.strokeStyle = accentHex || "#38bdf8";
   g.lineWidth = 3;
   g.stroke();
-  // Color dot
   g.fillStyle = accentHex || "#38bdf8";
   g.beginPath();
   g.arc(bx + 16, 32, 6, 0, Math.PI * 2);
   g.fill();
-  // Name text
   g.fillStyle = "#f8fafc";
   g.textAlign = "left";
   g.textBaseline = "middle";
-  g.fillText(name.slice(0, 14), bx + 28, 33);
+  g.fillText(label.slice(0, 22), bx + 28, 33);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
-    depthTest: true,  // NEVER renders through solid walls!
+    depthTest: true,
     depthWrite: false,
   });
   const spr = new THREE.Sprite(mat);
-  spr.scale.set(1.65, 0.41, 1);
-  spr.position.set(0, 2.22, 0);
+  spr.scale.set(2.0, 0.40, 1);
+  spr.position.set(0, 2.24, 0);
   spr.visible = false;
   return spr;
 }
@@ -93,27 +91,26 @@ class ManhuntApp {
     this.phone = null;
     this.atmosphere = null;
 
-    // Ultra-fast Three.js core (hardware Early-Z depth + capped pixelRatio + throttled shadow updates!)
+    // Ultra-fast Three.js core (dynamic fill-rate cap for high-res PCs + fast shadow updates!)
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(this.settings.data.fov, window.innerWidth / window.innerHeight, 0.35, 420);
+    this.camera = new THREE.PerspectiveCamera(this.settings.data.fov, window.innerWidth / window.innerHeight, 0.35, 380);
     this.renderer = new THREE.WebGLRenderer({
       canvas: $("game-canvas"),
-      antialias: true,
+      antialias: false, // Huge fill-rate speedup on 1440p/4K laptops & monitors!
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
+    this._applyGraphicsQuality();
 
     this._lastPhoneRenderTs = 0;
-    this._lastShadowTs = 0;
+    this._lastShadowX = 99999;
+    this._lastShadowZ = 99999;
     this._lastLobbyRenderTs = 0;
     this._lastLampUpdateTs = 0;
+    this._doorLocalLocks = new Map();
+    this._lastRenderedAlertSig = "";
 
     // Smoothed camera look targets (eliminates trackpad jitter & spikes!)
     this.targetYaw = 0;
@@ -143,10 +140,11 @@ class ManhuntApp {
     this.activePowerup = null;
     this.powerupRemaining = 0;
 
-    // Spotting state (Hunters!)
+    // Spotting state (Hunters — strict <= 50m!)
     this.spotLockProgress = 0;
     this.spotTargetVisible = false;
     this.spotTargetDist = 999;
+    this.spotTargetRunnerId = null;
     this.spotTickAccum = 0;
     this.spotSent = false;
 
@@ -230,7 +228,9 @@ class ManhuntApp {
     this.ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === "manhunt_state") {
+        if (msg.type === "manhunt_pos") {
+          this._onFastPos(msg);
+        } else if (msg.type === "manhunt_state") {
           this._onState(msg);
         } else if (msg.type === "error") {
           this._showToast(msg.message || "Error", "warn");
@@ -250,6 +250,73 @@ class ManhuntApp {
     }
   }
 
+  _applyGraphicsQuality() {
+    const q = this.settings.data.graphicsQuality || "balanced";
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    // Cap pixel fill-rate on 1440p/4K displays so good high-DPI PCs NEVER lag!
+    const maxPixels = q === "fast" ? 900000 : q === "high" ? 2100000 : 1280000; // ~1280x1000 balanced cap
+    const rawPixels = w * h;
+    const dprCap = q === "fast" ? 0.85 : q === "high" ? 1.25 : 1.0;
+    const scaleForRes = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1.0;
+    const pr = Math.max(0.65, Math.min(window.devicePixelRatio || 1, dprCap) * scaleForRes);
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(w, h);
+    this.renderer.shadowMap.enabled = q !== "fast";
+    this.renderer.shadowMap.type = q === "high" ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
+    this.renderer.shadowMap.needsUpdate = true;
+    if (this.atmosphere?.sun) {
+      this.atmosphere.sun.castShadow = q !== "fast";
+    }
+  }
+
+  // Ultra-fast 10Hz position packet handler — ZERO DOM rebuilds, ZERO map lag!
+  _onFastPos(msg) {
+    if (!this.state || this.state.phase !== "playing") return;
+    this.localElapsed = msg.elapsed_sec || this.localElapsed;
+    this.lastServerSyncTime = performance.now();
+    this.state.elapsed_sec = msg.elapsed_sec;
+    this.state.time_left_sec = msg.time_left_sec;
+    this.state.headstart_left_sec = msg.headstart_left_sec;
+    this.state.night_progress = msg.night_progress;
+    this.state.next_ping_in_sec = msg.next_ping_in_sec;
+    this.state.bot_spot_warning = msg.bot_spot_warning;
+    if (msg.my_battery_pct !== undefined) {
+      this.batteryPct = msg.my_battery_pct;
+      if (this.batteryPct <= 0.1) this.flashlightOn = false;
+    }
+
+    const byId = new Map((msg.players || []).map((p) => [p.id, p]));
+    for (const pl of this.state.players || []) {
+      const upd = byId.get(pl.id);
+      if (!upd) continue;
+      pl.x = upd.x;
+      pl.y = upd.y;
+      pl.z = upd.z;
+      pl.yaw = upd.yaw;
+      pl.flashlight_on = upd.flashlight_on;
+      pl.in_bus_id = upd.in_bus_id;
+      pl.invisible = upd.invisible;
+      pl.caught = upd.caught;
+      pl.active_powerup = upd.active_powerup;
+      pl.powerup_remaining = upd.powerup_remaining;
+      if (pl.id === this.state.you_id) {
+        this.activePowerup = pl.active_powerup || null;
+        this.powerupRemaining = pl.powerup_remaining || 0;
+      }
+      const av = this.remoteAvatars.get(pl.id);
+      if (av) {
+        av.data = pl;
+        av.targetPos.set(pl.x, pl.y, pl.z);
+        av.yaw = pl.yaw || 0;
+        const opacity = pl.invisible ? 0.06 : 1.0;
+        for (const m of av.mats) m.opacity = opacity;
+        av.group.visible = !pl.in_bus_id && !pl.caught && !(pl.invisible && this.state.you_role !== pl.role);
+        if (av.flashCone) av.flashCone.visible = !!(pl.flashlight_on && !pl.in_bus_id && !pl.invisible && !pl.caught);
+      }
+    }
+  }
+
   _onState(st) {
     const prevPhase = this.state?.phase;
     const prevSeed = this.state?.city_seed;
@@ -262,8 +329,8 @@ class ManhuntApp {
       this._buildPreviewCity(st.city_seed);
     }
 
-    // Sync doors & pickups
-    this.city.syncDoors(st.doors || {});
+    // Sync doors (respecting optimistic local door locks!) & pickups
+    this.city.syncDoors(st.doors || {}, this._doorLocalLocks);
     this._syncPickups(st.pickups || []);
 
     // Sync my authoritative inventory/role stats
@@ -332,21 +399,47 @@ class ManhuntApp {
       this._showToast(`🔔 GPS PING #${lp.id}: ${lp.street} (${lp.district})`, "gps", 5.0);
     }
     const alerts = st.alerts || [];
-    if (alerts.length > 0) {
-      const latest = alerts[alerts.length - 1];
-      if (latest.id !== this.lastAlertId) {
-        if (this.lastAlertId && latest.kind !== "gps") {
-          sfx.phonePing();
-          if (latest.kind === "transit" || latest.kind === "powerup" || latest.kind === "chat") {
-            this._showToast(`${latest.title}: ${latest.body}`, "info", 4.5);
+    const alertSig = `${alerts.length}:${alerts[alerts.length - 1]?.id || ""}`;
+    if (alertSig !== this._lastRenderedAlertSig) {
+      this._lastRenderedAlertSig = alertSig;
+      if (alerts.length > 0) {
+        const latest = alerts[alerts.length - 1];
+        if (latest.id !== this.lastAlertId) {
+          if (this.lastAlertId && latest.kind !== "gps") {
+            sfx.phonePing();
+            if (latest.kind === "transit" || latest.kind === "powerup" || latest.kind === "chat" || latest.kind === "spot") {
+              this._showToast(`${latest.title}: ${latest.body}`, latest.kind === "spot" ? "gps" : "info", 4.5);
+            }
           }
+          this.lastAlertId = latest.id;
         }
-        this.lastAlertId = latest.id;
       }
       this.phone.renderAlerts(alerts);
     }
 
+    this._renderHunterRosterBar(st);
     this._syncRemoteAvatars(st);
+  }
+
+  _renderHunterRosterBar(st) {
+    const bar = $("hunter-roster-bar");
+    if (!bar) return;
+    if (st.phase !== "playing" || st.you_role !== "hunter") {
+      bar.classList.add("hidden");
+      return;
+    }
+    const runners = (st.players || []).filter((p) => p.role === "runner");
+    const teammates = (st.players || []).filter((p) => p.role === "hunter" && p.id !== st.you_id);
+    let html = "";
+    for (const r of runners) {
+      const sk = (SKIN_OPTIONS.find((s) => s.id === r.skin_style)?.label || "").split(" ")[0] || "";
+      html += `<span class="hr-tag runner ${r.caught ? "caught" : ""}"><i class="hr-swatch" style="background:${r.coat_color || "#dc2626"}"></i>🎯 RUNNER: ${r.name} ${sk}${r.caught ? " (CAUGHT)" : ""}</span>`;
+    }
+    for (const h of teammates) {
+      html += `<span class="hr-tag hunter"><i class="hr-swatch" style="background:${h.coat_color || "#38bdf8"}"></i>🛡️ HUNTER: ${h.name}</span>`;
+    }
+    bar.innerHTML = html;
+    bar.classList.remove("hidden");
   }
 
   // ==================== 3D PICKUPS & REMOTE AVATARS ====================
@@ -396,14 +489,14 @@ class ManhuntApp {
     }
   }
 
-  _buildAvatarGroup(pl) {
+  _buildAvatarGroup(pl, viewerRole = "runner") {
     const g = new THREE.Group();
     const coatHex = pl.coat_color || (pl.role === "runner" ? "#dc2626" : "#0ea5e9");
     const skinStyle = pl.skin_style || "trench";
-    const coatMat = new THREE.MeshStandardMaterial({ color: coatHex, roughness: 0.62, transparent: true, opacity: 1 });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1b202b, roughness: 0.8, transparent: true, opacity: 1 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.5, transparent: true, opacity: 1 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2c3a4, roughness: 0.7, transparent: true, opacity: 1 });
+    const coatMat = new THREE.MeshLambertMaterial({ color: coatHex, transparent: true, opacity: 1 });
+    const darkMat = new THREE.MeshLambertMaterial({ color: 0x1b202b, transparent: true, opacity: 1 });
+    const trimMat = new THREE.MeshLambertMaterial({ color: 0xf1f5f9, transparent: true, opacity: 1 });
+    const skinMat = new THREE.MeshLambertMaterial({ color: 0xe2c3a4, transparent: true, opacity: 1 });
     const mats = [coatMat, darkMat, trimMat, skinMat];
 
     const legL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
@@ -416,18 +509,15 @@ class ManhuntApp {
     head.position.set(0, 1.68, 0);
     g.add(legL, legR, torso, head);
 
-    // Distinct 3D Skin Accessories so players are instantly recognizable down the street!
     if (skinStyle === "trench") {
-      // Wide-brim detective fedora + lower trench tail
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 0.32), coatMat);
       tail.position.set(0, 0.72, 0);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.05, 10), darkMat);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.05, 8), darkMat);
       brim.position.set(0, 1.86, 0);
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.16, 10), coatMat);
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.16, 8), coatMat);
       crown.position.set(0, 1.94, 0);
       g.add(tail, brim, crown);
     } else if (skinStyle === "hoodie") {
-      // Street hoodie chest stripe + baseball cap + backpack
       const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.11, 0.32), trimMat);
       stripe.position.set(0, 1.24, 0);
       const cap = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.36), coatMat);
@@ -436,7 +526,6 @@ class ManhuntApp {
       pack.position.set(0, 1.18, 0.22);
       g.add(stripe, cap, pack);
     } else if (skinStyle === "tactical") {
-      // Night-ops armored shoulder pads + glowing visor helmet
       const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.24, 0.38), darkMat);
       helmet.position.set(0, 1.79, 0);
       const visorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 1 });
@@ -449,7 +538,6 @@ class ManhuntApp {
       padR.position.set(0.34, 1.44, 0);
       g.add(helmet, visor, padL, padR);
     } else if (skinStyle === "suit") {
-      // Crisp white shirt/tie + dark sunglasses
       const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.42, 0.32), trimMat);
       shirt.position.set(0, 1.28, -0.01);
       const shades = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.09, 0.08), darkMat);
@@ -457,18 +545,27 @@ class ManhuntApp {
       g.add(shirt, shades);
     }
 
-    const flash = new THREE.SpotLight(0xfff3d4, 0, 52, Math.PI * 0.22, 0.45, 1.4);
-    flash.position.set(0.24, 1.35, -0.2);
-    const flashTgt = new THREE.Object3D();
-    flashTgt.position.set(0.24, 1.1, -18);
-    flash.target = flashTgt;
-    g.add(flash, flashTgt);
+    // Zero-GPU-cost translucent 3D volumetric flashlight cone (replaces heavy per-player SpotLight!)
+    const coneGeo = new THREE.ConeGeometry(2.1, 13.0, 10, 1, true);
+    coneGeo.rotateX(Math.PI / 2);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3c4, transparent: true, opacity: 0.11, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const flashCone = new THREE.Mesh(coneGeo, coneMat);
+    flashCone.position.set(0.24, 1.32, -6.8);
+    flashCone.visible = false;
+    g.add(flashCone);
 
-    // Close-range non-wallhack 3D nametag sprite!
-    const nametag = makeNametagSprite(pl.name, coatHex);
+    // Clear team-aware nametag: Hunters see "🛡️ HUNTER · Dad" on fellow Hunters so teammates NEVER chase each other!
+    const tagText = (viewerRole === "hunter" && pl.role === "hunter")
+      ? `🛡️ HUNTER · ${pl.name}`
+      : (viewerRole === "hunter" && pl.role === "runner")
+        ? `🎯 ${pl.name}`
+        : pl.name;
+    const nametag = makeNametagSprite(tagText, coatHex);
     g.add(nametag);
 
-    return { group: g, legL, legR, mats, flash, nametag, coatHex, skinStyle };
+    return { group: g, legL, legR, mats, flashCone, nametag, coatHex, skinStyle, tagText };
   }
 
   _syncRemoteAvatars(st) {
@@ -479,13 +576,18 @@ class ManhuntApp {
       let av = this.remoteAvatars.get(pl.id);
       const desiredColor = pl.coat_color || (pl.role === "runner" ? "#dc2626" : "#0ea5e9");
       const desiredSkin = pl.skin_style || "trench";
-      if (av && (av.coatHex !== desiredColor || av.skinStyle !== desiredSkin || av.name !== pl.name)) {
+      const desiredTag = (st.you_role === "hunter" && pl.role === "hunter")
+        ? `🛡️ HUNTER · ${pl.name}`
+        : (st.you_role === "hunter" && pl.role === "runner")
+          ? `🎯 ${pl.name}`
+          : pl.name;
+      if (av && (av.coatHex !== desiredColor || av.skinStyle !== desiredSkin || av.tagText !== desiredTag)) {
         this.scene.remove(av.group);
         this.remoteAvatars.delete(pl.id);
         av = null;
       }
       if (!av) {
-        const built = this._buildAvatarGroup(pl);
+        const built = this._buildAvatarGroup(pl, st.you_role);
         this.scene.add(built.group);
         av = {
           id: pl.id,
@@ -509,8 +611,8 @@ class ManhuntApp {
       }
       const opacity = pl.invisible ? 0.06 : 1.0;
       for (const m of av.mats) m.opacity = opacity;
-      av.group.visible = !pl.in_bus_id && !(pl.invisible && st.you_role !== pl.role);
-      av.flash.intensity = pl.flashlight_on && !pl.in_bus_id && !pl.invisible ? 30.0 : 0.0;
+      av.group.visible = !pl.in_bus_id && !pl.caught && !(pl.invisible && st.you_role !== pl.role);
+      if (av.flashCone) av.flashCone.visible = !!(pl.flashlight_on && !pl.in_bus_id && !pl.invisible && !pl.caught);
     }
 
     for (const [pid, av] of this.remoteAvatars.entries()) {
@@ -690,7 +792,7 @@ class ManhuntApp {
       });
     });
 
-    // Lobby Host Settings + Fair AI Bots
+    // Lobby Host Settings + Fair AI Bots + 1 or 2 Runners
     const pushConfig = () => {
       this._send({
         action: "configure",
@@ -699,10 +801,12 @@ class ManhuntApp {
         ping_delay_sec: Number($("cfg-ping-delay").value),
         headstart_sec: Number($("cfg-headstart").value),
         bot_difficulty: $("cfg-bot-diff").value,
+        runner_count: Number($("cfg-runner-count").value),
         preferred_runner_id: $("cfg-runner-pick").value || null,
+        preferred_runner_id_2: $("cfg-runner-pick-2").value || null,
       });
     };
-    ["cfg-duration", "cfg-ping-interval", "cfg-ping-delay", "cfg-headstart", "cfg-bot-diff", "cfg-runner-pick"].forEach((id) => {
+    ["cfg-duration", "cfg-ping-interval", "cfg-ping-delay", "cfg-headstart", "cfg-bot-diff", "cfg-runner-count", "cfg-runner-pick", "cfg-runner-pick-2"].forEach((id) => {
       $(id).addEventListener("change", pushConfig);
     });
     $("btn-add-bot").addEventListener("click", () => this._send({ action: "add_bot" }));
@@ -758,6 +862,12 @@ class ManhuntApp {
       $("set-bob-val").textContent = `${Math.round(this.settings.data.headBob * 100)}%`;
       this.settings.save();
     });
+    $("set-graphics").addEventListener("change", (e) => {
+      this.settings.data.graphicsQuality = e.target.value;
+      $("set-graphics-val").textContent = e.target.value.toUpperCase();
+      this.settings.save();
+      this._applyGraphicsQuality();
+    });
     $("set-aim-assist").addEventListener("change", (e) => {
       this.settings.data.aimAssist = e.target.checked;
       this.settings.save();
@@ -786,6 +896,8 @@ class ManhuntApp {
     $("set-fov-val").textContent = `${d.fov}°`;
     $("set-bob").value = d.headBob;
     $("set-bob-val").textContent = `${Math.round(d.headBob * 100)}%`;
+    $("set-graphics").value = d.graphicsQuality || "balanced";
+    $("set-graphics-val").textContent = (d.graphicsQuality || "balanced").toUpperCase();
     $("set-aim-assist").checked = this.settings.data.aimAssist !== false;
     $("set-invert-y").checked = !!d.invertY;
     $("set-muted").checked = !!d.muted;
@@ -840,7 +952,10 @@ class ManhuntApp {
     $("cfg-ping-delay").value = st.config.ping_delay_sec;
     $("cfg-headstart").value = st.config.headstart_sec;
     $("cfg-bot-diff").value = st.config.bot_difficulty || "balanced";
-    ["cfg-duration", "cfg-ping-interval", "cfg-ping-delay", "cfg-headstart", "cfg-bot-diff", "cfg-runner-pick"].forEach((id) => {
+    const rCount = st.config.runner_count || 1;
+    $("cfg-runner-count").value = String(rCount);
+    $("cfg-runner2-wrap").classList.toggle("hidden", rCount < 2);
+    ["cfg-duration", "cfg-ping-interval", "cfg-ping-delay", "cfg-headstart", "cfg-bot-diff", "cfg-runner-count", "cfg-runner-pick", "cfg-runner-pick-2"].forEach((id) => {
       $(id).disabled = !isHost;
     });
     $("btn-add-bot").classList.toggle("hidden", !isHost);
@@ -849,8 +964,11 @@ class ManhuntApp {
     const pList = $("lobby-players-list");
     pList.innerHTML = "";
     const runnerSel = $("cfg-runner-pick");
+    const runnerSel2 = $("cfg-runner-pick-2");
     const curSel = st.config.preferred_runner_id || "";
-    runnerSel.innerHTML = `<option value="">Random Runner</option>`;
+    const curSel2 = st.config.preferred_runner_id_2 || "";
+    runnerSel.innerHTML = `<option value="">Random Runner #1</option>`;
+    runnerSel2.innerHTML = `<option value="">Random Runner #2</option>`;
     for (const pl of st.players) {
       const li = document.createElement("div");
       li.className = `lobby-player-chip ${pl.is_bot ? "bot" : ""}`;
@@ -859,9 +977,14 @@ class ManhuntApp {
       pList.appendChild(li);
       const opt = document.createElement("option");
       opt.value = pl.id;
-      opt.textContent = `${pl.name} as Runner`;
+      opt.textContent = `${pl.name} as Runner #1`;
       if (pl.id === curSel) opt.selected = true;
       runnerSel.appendChild(opt);
+      const opt2 = document.createElement("option");
+      opt2.value = pl.id;
+      opt2.textContent = `${pl.name} as Runner #2`;
+      if (pl.id === curSel2) opt2.selected = true;
+      runnerSel2.appendChild(opt2);
     }
 
     $("btn-start-match").classList.toggle("hidden", !isHost);
@@ -877,7 +1000,7 @@ class ManhuntApp {
     window.addEventListener("resize", () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this._applyGraphicsQuality();
     });
 
     // Click canvas during match -> lock pointer (with safe promise catch) OR click-drag look fallback!
@@ -1062,7 +1185,22 @@ class ManhuntApp {
     const py = this.physics.y;
     const pz = this.physics.z;
 
-    // 1. Nearby Pickup (Battery or Powerup)
+    // 1. Nearby Closed Door FIRST (so an indoor battery behind a closed door NEVER steals [E]!)
+    let bestDoor = null;
+    let bestDD = 4.35;
+    for (const dObj of this.city.doors.values()) {
+      if (Math.abs(py - dObj.y) > 2.4) continue;
+      const d = Math.hypot(dObj.x - px, dObj.z - pz);
+      if (d < bestDD) {
+        bestDD = d;
+        bestDoor = dObj;
+      }
+    }
+    if (bestDoor && !bestDoor.open && bestDD < 3.6) {
+      return { kind: "door", id: bestDoor.id, text: "Open Building Door", open: false };
+    }
+
+    // 2. Nearby Pickup (Battery or Powerup)
     let bestPickup = null;
     let bestPD = 3.2;
     for (const p of this.pickupMeshes.values()) {
@@ -1080,29 +1218,19 @@ class ManhuntApp {
       return { kind: "pickup", id: bestPickup.id, text: label, isPowerup: bestPickup.kind !== "battery" };
     }
 
-    // 2. Nearby Fire-Escape Ladder
+    // 3. Nearby Fire-Escape Ladder
     const lad = this.physics.findNearbyLadder(this.city);
     if (lad) {
       return { kind: "ladder", id: lad.id, text: "Climb Fire-Escape Ladder" };
     }
 
-    // 3. Nearby City Bus
+    // 4. Nearby City Bus
     const bus = this.buses.findBoardableBus(px, py, pz);
     if (bus) {
       return { kind: "board_bus", id: bus.id, text: `Board ${bus.route.name}` };
     }
 
-    // 4. Nearby Building Door
-    let bestDoor = null;
-    let bestDD = 3.35;
-    for (const dObj of this.city.doors.values()) {
-      if (Math.abs(py - dObj.y) > 2.2) continue;
-      const d = Math.hypot(dObj.x - px, dObj.z - pz);
-      if (d < bestDD) {
-        bestDD = d;
-        bestDoor = dObj;
-      }
-    }
+    // 5. Open/Close Building Door (wider 4.35m reach!)
     if (bestDoor) {
       return { kind: "door", id: bestDoor.id, text: bestDoor.open ? "Close Door" : "Open Building Door", open: bestDoor.open };
     }
@@ -1132,8 +1260,12 @@ class ManhuntApp {
       this._send({ action: "pickup", pickup_id: target.id });
       sfx.pickup(target.isPowerup);
     } else if (target.kind === "door") {
+      // INSTANT optimistic open/close so doors NEVER feel stuck or delayed!
+      const nextOpen = !target.open;
+      this.city.setDoorOpenLocal(target.id, nextOpen);
+      this._doorLocalLocks.set(target.id, performance.now() + 900);
       this._send({ action: "toggle_door", door_id: target.id });
-      sfx.door(!target.open);
+      sfx.door(nextOpen);
     }
   }
 
@@ -1179,6 +1311,7 @@ class ManhuntApp {
     this._updateNametags();
 
     this.spotTargetVisible = false;
+    this.spotTargetRunnerId = null;
     const reticle = $("spot-reticle");
     const ring = $("spot-progress-fill");
     const aimBox = $("aim-lock-box");
@@ -1194,57 +1327,51 @@ class ManhuntApp {
       return;
     }
 
-    let runnerAv = null;
-    for (const av of this.remoteAvatars.values()) {
-      if (av.role === "runner") {
-        runnerAv = av;
-        break;
-      }
-    }
-    if (!runnerAv || runnerAv.data?.invisible || runnerAv.data?.in_bus_id) {
-      hideAll();
-      return;
-    }
-
     const camPos = this.camera.position;
-    const runnerChest = new THREE.Vector3(runnerAv.curPos.x, runnerAv.curPos.y + 1.25, runnerAv.curPos.z);
-    const toRunner = runnerChest.clone().sub(camPos);
-    const dist = toRunner.length();
-    this.spotTargetDist = dist;
-
-    // Generous clear-sight range (scales gently with Dusk -> Midnight + Flashlight)
-    const night = this.state.night_progress || 0;
-    const maxSight = this.flashlightOn ? 92 : (84 - night * 28);
-    if (dist > maxSight) {
-      hideAll();
-      return;
-    }
-
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const dir = toRunner.clone().normalize();
-    const dot = forward.dot(dir);
-
-    // Wide, super-forgiving Aim-Assist cone (~40 deg cone when Aim Assist ON; ~22 deg when OFF)!
+    const night = this.state.night_progress || 0;
+    // STRICT <= 50m spotting cap! (50m at dusk/flashlight, ~36m dark midnight without flashlight)
+    const maxSight = Math.min(50.0, this.flashlightOn ? 50.0 : (50.0 - night * 14.0));
     const aimAssistOn = this.settings.data.aimAssist !== false;
     const minDot = aimAssistOn ? 0.76 : 0.92;
-    if (dot < minDot) {
+
+    // Supports 1 OR 2 Runners: pick the best visible uncaught Runner within 50m!
+    let bestRunner = null;
+    let bestVisiblePt = null;
+    let bestDot = -1;
+    let bestDist = 999;
+    let bestToRunner = null;
+
+    for (const av of this.remoteAvatars.values()) {
+      if (av.role !== "runner" || av.data?.caught || av.data?.invisible || av.data?.in_bus_id) continue;
+      const chest = new THREE.Vector3(av.curPos.x, av.curPos.y + 1.25, av.curPos.z);
+      const toR = chest.clone().sub(camPos);
+      const d = toR.length();
+      if (d > maxSight) continue;
+      const dot = forward.dot(toR.clone().normalize());
+      if (dot < minDot) continue;
+      const visPt = this._hasClearSightToAvatar(camPos, av);
+      if (!visPt) continue;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestDist = d;
+        bestRunner = av;
+        bestVisiblePt = visPt;
+        bestToRunner = toR;
+      }
+    }
+
+    if (!bestRunner) {
       hideAll();
       return;
     }
 
-    // Multi-point unobstructed line-of-sight verification!
-    const visiblePt = this._hasClearSightToAvatar(camPos, runnerAv);
-    if (!visiblePt) {
-      hideAll();
-      return;
-    }
-
-    // TARGET CLEARLY VISIBLE -> SNAP AIM-ASSIST LOCK DIAMOND OVER RUNNER!
     this.spotTargetVisible = true;
+    this.spotTargetDist = bestDist;
+    this.spotTargetRunnerId = bestRunner.id;
     reticle.classList.remove("hidden");
 
-    // Project Runner's 3D body position cleanly to 2D screen coordinates for the Aim-Assist Lock Diamond
-    const proj = visiblePt.clone().project(this.camera);
+    const proj = bestVisiblePt.clone().project(this.camera);
     if (proj.z < 1) {
       const sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
       const sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
@@ -1253,11 +1380,10 @@ class ManhuntApp {
       aimBox.classList.remove("hidden");
     }
 
-    // Gentle Magnetic Aim-Assist Pull (softly guides crosshair toward the visible Runner for trackpad players!)
-    if (aimAssistOn && dot > 0.80 && !this.phone.focused && !this.settingsOpen) {
-      const desiredYaw = Math.atan2(-toRunner.x, -toRunner.z);
-      const horiz = Math.hypot(toRunner.x, toRunner.z);
-      const desiredPitch = Math.max(-1.35, Math.min(1.35, Math.atan2(toRunner.y, Math.max(0.1, horiz))));
+    if (aimAssistOn && bestDot > 0.80 && !this.phone.focused && !this.settingsOpen) {
+      const desiredYaw = Math.atan2(-bestToRunner.x, -bestToRunner.z);
+      const horiz = Math.hypot(bestToRunner.x, bestToRunner.z);
+      const desiredPitch = Math.max(-1.35, Math.min(1.35, Math.atan2(bestToRunner.y, Math.max(0.1, horiz))));
       let yawDiff = ((desiredYaw - this.targetYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
       const pitchDiff = desiredPitch - this.targetPitch;
       const pull = Math.min(1, dt * 3.8);
@@ -1265,8 +1391,7 @@ class ManhuntApp {
       this.targetPitch += pitchDiff * pull;
     }
 
-    // Ultra-responsive auto-lock (~0.36s when close to center, ~0.60s near edge) OR instant on Click / [C]!
-    const lockSpeed = dot > 0.93 ? 2.75 : 1.75;
+    const lockSpeed = bestDot > 0.93 ? 2.75 : 1.75;
     this.spotLockProgress = Math.min(1.0, this.spotLockProgress + dt * lockSpeed);
     ring.style.width = `${Math.round(this.spotLockProgress * 100)}%`;
 
@@ -1279,6 +1404,13 @@ class ManhuntApp {
     if (this.spotLockProgress >= 1.0 && !this.spotSent) {
       this._confirmSpot();
     }
+  }
+
+  _confirmSpot() {
+    if (this.spotSent) return;
+    this.spotSent = true;
+    this._send({ action: "spot_runner", dist: this.spotTargetDist, runner_id: this.spotTargetRunnerId });
+    setTimeout(() => (this.spotSent = false), 900);
   }
 
   _isLineBlocked(a, b) {
@@ -1300,13 +1432,6 @@ class ManhuntApp {
       }
     }
     return false;
-  }
-
-  _confirmSpot() {
-    if (this.spotSent) return;
-    this.spotSent = true;
-    this._send({ action: "spot_runner", dist: this.spotTargetDist });
-    setTimeout(() => (this.spotSent = false), 1500);
   }
 
   // ==================== MAIN GAME LOOP ====================
@@ -1403,9 +1528,10 @@ class ManhuntApp {
         this.city.updateStreetLampLights(this.physics.x, this.physics.z, nightP);
       }
       this.atmosphere.update(dt, nightP, this.flashlightOn, this.batteryPct, this.reloadingTimer > 0, this.physics.x, this.physics.z);
-      // Throttle directional shadow-map re-rasterization to ~8 Hz (huge GPU savings!)
-      if (now - this._lastShadowTs > 125) {
-        this._lastShadowTs = now;
+      // Only re-rasterize directional shadow map when player moves >3m (massive GPU savings!)
+      if (this.renderer.shadowMap.enabled && Math.hypot(this.physics.x - this._lastShadowX, this.physics.z - this._lastShadowZ) > 3.0) {
+        this._lastShadowX = this.physics.x;
+        this._lastShadowZ = this.physics.z;
         this.renderer.shadowMap.needsUpdate = true;
       }
 
@@ -1433,9 +1559,9 @@ class ManhuntApp {
         }
       }
 
-      // Handheld Phone sway while running + throttled 15 FPS Google Maps render!
+      // Handheld Phone sway while running + snappy 30 FPS zero-delay Google Maps render!
       this.phone.updateHandSway(this.physics.bobPhase, this.physics.bobAmount, this.physics.sprinting);
-      if (now - this._lastPhoneRenderTs > 66) {
+      if (now - this._lastPhoneRenderTs > 33) {
         this._lastPhoneRenderTs = now;
         this.phone.renderMap(this.state, this.physics, this.city, this.buses);
       }

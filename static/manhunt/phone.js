@@ -304,82 +304,109 @@ export class HandheldPhone {
 
     const myRole = state?.you_role || "runner";
 
-    // 7. HUNTERS ONLY: Delayed Google Maps Red Runner Pins + Dotted Historical Trail!
-    // (Runner NEVER sees Hunter positions — "NO not at all"!)
+    // 7. HUNTERS ONLY: Delayed Runner Pins color-coded with EACH Runner's EXACT coat color!
+    // Supports 1 OR 2 Runners cleanly so Hunters always know exactly WHO and WHAT COLOR they are tracking!
     const pings = state?.runner_pings || [];
     if (pings.length > 0 && (myRole === "hunter" || state?.phase === "gameover")) {
-      // Dotted trail linking older pings -> latest ping
-      ctx.save();
-      ctx.strokeStyle = "rgba(239,68,68,0.65)";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      pings.forEach((p, idx) => {
-        if (idx === 0) ctx.moveTo(toSX(p.x), toSY(p.z));
-        else ctx.lineTo(toSX(p.x), toSY(p.z));
-      });
-      ctx.stroke();
-      ctx.restore();
+      const byRunner = new Map();
+      for (const p of pings) {
+        const rid = p.runner_id || "runner";
+        if (!byRunner.has(rid)) byRunner.set(rid, []);
+        byRunner.get(rid).push(p);
+      }
 
-      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
-      pings.forEach((p, idx) => {
-        const isLatest = idx === pings.length - 1;
-        const px = toSX(p.x);
-        const py = toSY(p.z);
-        if (isLatest) {
-          // Animated Google Maps radar ring around latest delayed Runner pin!
-          ctx.beginPath();
-          ctx.arc(px, py, 10 + pulse * 10, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(239,68,68,${0.28 - pulse * 0.18})`;
-          ctx.fill();
-        }
-        // Teardrop / red pin dot
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.007);
+      for (const [rid, rPings] of byRunner.entries()) {
+        // Skip caught runners in 2-runner mode
+        const rPlayer = (state?.players || []).find((pl) => pl.id === rid);
+        const isCaught = !!rPlayer?.caught;
+        const rCol = rPlayer?.coat_color || rPings[rPings.length - 1].coat_color || "#ef4444";
+        const rName = rPlayer?.name || rPings[rPings.length - 1].runner_name || "RUNNER";
+
+        // Dotted trail linking older pings -> latest ping in Runner's coat color
+        ctx.save();
+        ctx.strokeStyle = rCol;
+        ctx.globalAlpha = isCaught ? 0.25 : 0.72;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
         ctx.beginPath();
-        ctx.arc(px, py, isLatest ? 6.5 : 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = isLatest ? "#ef4444" : "rgba(239,68,68,0.55)";
-        ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = isLatest ? 1.8 : 1;
+        rPings.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(toSX(p.x), toSY(p.z));
+          else ctx.lineTo(toSX(p.x), toSY(p.z));
+        });
         ctx.stroke();
+        ctx.restore();
 
-        if (isLatest) {
-          const delayLbl = p.delay_sec >= 60 && p.delay_sec % 60 === 0
-            ? `${p.delay_sec / 60}m ago`
-            : `${p.delay_sec}s ago`;
-          const tag = `RUNNER · ${delayLbl}`;
-          ctx.font = "800 8.5px Plus Jakarta Sans, sans-serif";
-          const tw = ctx.measureText(tag).width + 10;
-          ctx.fillStyle = "rgba(15,23,42,0.92)";
+        rPings.forEach((p, idx) => {
+          const isLatest = idx === rPings.length - 1;
+          const px = toSX(p.x);
+          const py = toSY(p.z);
+          if (isLatest && !isCaught) {
+            // Pulsing red target ring around Runner's coat-colored pin!
+            ctx.beginPath();
+            ctx.arc(px, py, 10 + pulse * 10, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(239,68,68,${0.85 - pulse * 0.45})`;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
           ctx.beginPath();
-          ctx.roundRect(px - tw / 2, py - 24, tw, 15, 3);
+          ctx.arc(px, py, isLatest ? 7 : 4, 0, Math.PI * 2);
+          ctx.fillStyle = rCol;
+          ctx.globalAlpha = isCaught ? 0.35 : (isLatest ? 1 : 0.55);
           ctx.fill();
-          ctx.strokeStyle = "#ef4444";
-          ctx.lineWidth = 1;
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = isLatest ? "#ef4444" : "#ffffff";
+          ctx.lineWidth = isLatest ? 2.2 : 1;
           ctx.stroke();
-          ctx.fillStyle = "#fecaca";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(tag, px, py - 16.5);
-        }
-      });
+
+          if (isLatest) {
+            const delayLbl = p.delay_sec >= 60 && p.delay_sec % 60 === 0
+              ? `${p.delay_sec / 60}m ago`
+              : `${p.delay_sec}s ago`;
+            const tag = isCaught ? `✓ CAUGHT · ${rName}` : `🎯 RUNNER · ${rName} (${delayLbl})`;
+            ctx.font = "800 8.5px Plus Jakarta Sans, sans-serif";
+            const tw = ctx.measureText(tag).width + 12;
+            ctx.fillStyle = "rgba(11,15,24,0.94)";
+            ctx.beginPath();
+            ctx.roundRect(px - tw / 2, py - 26, tw, 16, 3);
+            ctx.fill();
+            ctx.strokeStyle = isCaught ? "#64748b" : rCol;
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            ctx.fillStyle = isCaught ? "#94a3b8" : "#ffffff";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(tag, px, py - 18);
+          }
+        });
+      }
     }
 
-    // 8. HUNTERS ONLY: Fellow Hunter live pins & Shared Team Waypoints
+    // 8. HUNTERS ONLY: Fellow Hunter live pins (clearly marked as TEAM / HUNTER in their own coat color!)
     if (myRole === "hunter" && state?.players) {
       for (const pl of state.players) {
         if (pl.id === state.you_id || pl.role !== "hunter" || pl.x === undefined) continue;
         const hx = toSX(pl.x);
         const hy = toSY(pl.z);
-        ctx.beginPath();
-        ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = "#14b8a6";
-        ctx.fill();
+        const hCol = pl.coat_color || "#38bdf8";
+        // Square shield icon (distinct from circular Runner target!)
+        ctx.fillStyle = hCol;
+        ctx.fillRect(hx - 5.5, hy - 5.5, 11, 11);
         ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-        ctx.fillStyle = "#ccfbf1";
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(hx - 5.5, hy - 5.5, 11, 11);
+
+        const tag = `🛡️ HUNTER · ${pl.name}`;
         ctx.font = "700 8px Plus Jakarta Sans, sans-serif";
-        ctx.fillText(pl.name, hx, hy - 10);
+        const tw = ctx.measureText(tag).width + 8;
+        ctx.fillStyle = "rgba(8,15,28,0.88)";
+        ctx.beginPath();
+        ctx.roundRect(hx - tw / 2, hy - 22, tw, 13, 3);
+        ctx.fill();
+        ctx.fillStyle = "#bae6fd";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, hx, hy - 15.5);
       }
 
       for (const wp of state.hunter_waypoints || []) {

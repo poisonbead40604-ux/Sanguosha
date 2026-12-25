@@ -16,20 +16,20 @@ export class AtmosphereAndFlashlight {
     this.hemi = new THREE.HemisphereLight(0xd98a6c, 0x1e2230, 0.85);
     this.scene.add(this.hemi);
 
-    // Low setting sun / moonlight directional key with fast crisp 1024x1024 shadows!
+    // Low setting sun / moonlight directional key with fast crisp 512x512 shadows!
     this.sun = new THREE.DirectionalLight(0xff9c6b, 1.45);
     this.sun.position.set(-140, 78, -110);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.width = 1024;
-    this.sun.shadow.mapSize.height = 1024;
+    this.sun.shadow.mapSize.width = 512;
+    this.sun.shadow.mapSize.height = 512;
     this.sun.shadow.camera.near = 10;
-    this.sun.shadow.camera.far = 280;
-    const d = 78;
+    this.sun.shadow.camera.far = 250;
+    const d = 68;
     this.sun.shadow.camera.left = -d;
     this.sun.shadow.camera.right = d;
     this.sun.shadow.camera.top = d;
     this.sun.shadow.camera.bottom = -d;
-    this.sun.shadow.bias = -0.0008;
+    this.sun.shadow.bias = -0.0012;
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sun, this.sunTarget);
     this.sun.target = this.sunTarget;

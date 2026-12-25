@@ -168,6 +168,7 @@ class ManhuntPlayer:
     is_bot: bool = False
     connected: bool = True
     role: str = "hunter"  # "runner" or "hunter"
+    caught: bool = False  # True when a Runner has been spotted in 2-Runner mode!
     coat_color: str = "#dc2626"
     skin_style: str = "trench"
     x: float = 0.0
@@ -220,6 +221,7 @@ class ManhuntPlayer:
             "is_bot": self.is_bot,
             "connected": self.connected,
             "role": self.role,
+            "caught": self.caught,
             "coat_color": self.coat_color,
             "skin_style": self.skin_style,
             "flashlight_on": self.flashlight_on,
@@ -252,13 +254,15 @@ class ManhuntRoom:
     city_seed: int = field(default_factory=lambda: random.randint(10000, 999999))
     phase: str = "lobby"  # "lobby" | "playing" | "gameover"
     players: list[ManhuntPlayer] = field(default_factory=list)
-    # Match config (customizable in lobby)
+    # Match config (customizable in lobby — snappy defaults so map is NEVER stale!)
     match_duration_sec: int = 900      # 15 min default (Dusk -> Midnight)
-    ping_interval_sec: int = 180       # Every 3 minutes default!
-    ping_delay_sec: int = 120          # Tags where they were 2 minutes ago!
-    headstart_sec: int = 20            # 20s initial head start for Runner
+    ping_interval_sec: int = 30        # Every 30s default (customizable up to 3m!)
+    ping_delay_sec: int = 10           # Tags where they were 10s ago (customizable up to 2m!)
+    headstart_sec: int = 15            # 15s initial head start for Runners
     bot_difficulty: str = "balanced"   # "chill" | "balanced" (never OP!)
+    runner_count: int = 1              # 1 or 2 Runners!
     preferred_runner_id: str | None = None
+    preferred_runner_id_2: str | None = None
     bot_spot_warning: float = 0.0      # 0..1 warning shown to Runner if a bot is locking on!
     # Runtime match state
     started_at: float = 0.0
@@ -267,8 +271,8 @@ class ManhuntRoom:
     win_reason: str = ""
     spotted_by_name: str = ""
     spotted_location: str = ""
-    # Delayed GPS tracking
-    runner_history: list[dict[str, Any]] = field(default_factory=list)
+    # Delayed GPS tracking (per Runner!)
+    runner_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     runner_pings: list[dict[str, Any]] = field(default_factory=list)
     next_ping_at: float = 0.0
     last_history_ts: float = 0.0
@@ -286,11 +290,12 @@ class ManhuntRoom:
                 return p
         return None
 
+    def get_runners(self, include_caught: bool = False) -> list[ManhuntPlayer]:
+        return [p for p in self.players if p.role == "runner" and (include_caught or not p.caught)]
+
     def get_runner(self) -> ManhuntPlayer | None:
-        for p in self.players:
-            if p.role == "runner":
-                return p
-        return None
+        rs = self.get_runners(include_caught=False)
+        return rs[0] if rs else None
 
     def add_player(
         self,
@@ -372,9 +377,14 @@ class ManhuntRoom:
             bd = str(data["bot_difficulty"]).lower()
             if bd in ("chill", "balanced"):
                 self.bot_difficulty = bd
+        if "runner_count" in data:
+            self.runner_count = 2 if int(data["runner_count"]) >= 2 else 1
         if "preferred_runner_id" in data:
             rid = data["preferred_runner_id"]
             self.preferred_runner_id = rid if (rid and self.get_player(rid)) else None
+        if "preferred_runner_id_2" in data:
+            rid2 = data["preferred_runner_id_2"]
+            self.preferred_runner_id_2 = rid2 if (rid2 and self.get_player(rid2) and rid2 != self.preferred_runner_id) else None
         return None
 
     def add_ai_bot(self) -> str | None:
@@ -411,15 +421,25 @@ class ManhuntRoom:
         if len(self.players) < 2:
             return "Need at least 2 players (or click Solo Practice)."
 
-        # Assign 1 Runner and everyone else as Hunters
-        runner: ManhuntPlayer | None = None
-        if self.preferred_runner_id:
-            runner = self.get_player(self.preferred_runner_id)
-        if not runner:
-            runner = random.choice(self.players)
+        # Assign 1 or 2 Runners (always leave at least 1 Hunter!)
+        want_runners = min(self.runner_count, max(1, len(self.players) - 1))
+        chosen_runners: list[ManhuntPlayer] = []
+        for pref_id in (self.preferred_runner_id, self.preferred_runner_id_2):
+            if len(chosen_runners) >= want_runners:
+                break
+            if pref_id:
+                cand = self.get_player(pref_id)
+                if cand and cand not in chosen_runners:
+                    chosen_runners.append(cand)
+        remaining = [p for p in self.players if p not in chosen_runners]
+        random.shuffle(remaining)
+        while len(chosen_runners) < want_runners and remaining:
+            chosen_runners.append(remaining.pop())
+        runner_ids = {r.id for r in chosen_runners}
 
         for p in self.players:
-            p.role = "runner" if p.id == runner.id else "hunter"
+            p.role = "runner" if p.id in runner_ids else "hunter"
+            p.caught = False
             p.flashlight_on = False
             p.battery_pct = 100.0
             p.spare_batteries = 1
@@ -434,16 +454,22 @@ class ManhuntRoom:
             p.bot_spot_progress = 0.0
         self.bot_spot_warning = 0.0
 
-        # Spawn Runner on raised sidewalk of 104 St in Old Whyte (south of river)
+        # Spawn Runners on raised sidewalks of 104 St in Old Whyte (south of river)
         # and Hunters on raised sidewalks of 104 St in Downtown Core (north of river).
-        # Compact 6x6 city roads are at multiples of 78m (0, +-78, +-156, +-234);
-        # raised sidewalks sit cleanly at road_coord +- 8.8m!
-        runner.x = 8.8
-        runner.y = 0.24
-        runner.z = BLOCK_PITCH * 2.0 + 14.0  # 104 St & 87 Ave (Old Whyte)
-        runner.yaw = 0.0  # Facing North (-Z) straight down 104 St!
-        runner.bot_target_x = runner.x
-        runner.bot_target_z = runner.z
+        runner_spawns = [
+            (8.8, BLOCK_PITCH * 2.0 + 14.0),
+            (-8.8, BLOCK_PITCH * 2.0 + 14.0),
+        ]
+        ri = 0
+        for p in chosen_runners:
+            rx, rz = runner_spawns[ri % len(runner_spawns)]
+            ri += 1
+            p.x = rx
+            p.y = 0.24
+            p.z = rz
+            p.yaw = 0.0
+            p.bot_target_x = rx
+            p.bot_target_z = rz
 
         hunter_spawns = [
             (-8.8, -BLOCK_PITCH * 1.0 - 14.0),   # 104 St & Jasper Ave (Downtown Core)
@@ -457,7 +483,7 @@ class ManhuntRoom:
                 sx, sz = hunter_spawns[hi % len(hunter_spawns)]
                 hi += 1
                 p.x = sx
-                p.y = 0.22
+                p.y = 0.24
                 p.z = sz
                 p.yaw = math.pi  # Facing South (+Z) down 104 St toward Jasper Ave!
                 p.bot_target_x = sx
@@ -471,24 +497,26 @@ class ManhuntRoom:
         self.win_reason = ""
         self.spotted_by_name = ""
         self.spotted_location = ""
-        self.runner_history = [{
-            "ts": now,
-            "x": runner.x,
-            "y": runner.y,
-            "z": runner.z,
-            "district": get_district_name(runner.x, runner.z),
-            "street": get_nearest_intersection(runner.x, runner.z),
-        }]
+        self.runner_history = {}
+        for r in chosen_runners:
+            self.runner_history[r.id] = [{
+                "ts": now,
+                "x": r.x,
+                "y": r.y,
+                "z": r.z,
+                "district": get_district_name(r.x, r.z),
+                "street": get_nearest_intersection(r.x, r.z),
+            }]
         self.runner_pings = []
-        # First GPS ping fires at ping_interval_sec (or after delay + 10s if shorter)
-        first_ping = max(self.ping_delay_sec + 5, self.ping_interval_sec)
-        self.next_ping_at = now + first_ping
+        # Fire FIRST GPS ping shortly after headstart ends so Hunters immediately have a real trail!
+        self.next_ping_at = now + self.headstart_sec + min(12, self.ping_interval_sec)
         self.last_history_ts = now
         self.doors = {}
         self.pickups = generate_world_pickups(self.city_seed)
         self.hunter_waypoints = []
         self.alerts = []
 
+        r_names = " & ".join(r.name for r in chosen_runners)
         self.add_alert(
             "MANHUNT STARTED",
             f"Dusk falls over the city. Survive {self.match_duration_sec // 60} min without being spotted!",
@@ -497,7 +525,7 @@ class ManhuntRoom:
         )
         self.add_alert(
             "MANHUNT STARTED",
-            f"Locate & spot {runner.name}. GPS updates every {self.ping_interval_sec}s ({self.ping_delay_sec}s delay).",
+            f"Hunt & spot {r_names} (within 50m). GPS pings every {self.ping_interval_sec}s ({self.ping_delay_sec}s delay).",
             audience="hunters",
             kind="info",
         )
@@ -669,55 +697,82 @@ class ManhuntRoom:
         self.add_alert(f"MSG · {p.name}", clean, audience=audience, kind="chat")
         return None
 
-    def attempt_spot(self, hunter_id: str, reported_dist: float) -> str | None:
+    def attempt_spot(self, hunter_id: str, reported_dist: float, target_runner_id: str | None = None) -> str | None:
         if self.phase != "playing":
             return "Match not active."
         hunter = self.get_player(hunter_id)
-        runner = self.get_runner()
-        if not hunter or hunter.role != "hunter" or not runner:
-            return "Only Hunters can spot the Runner."
+        active_runners = self.get_runners(include_caught=False)
+        if not hunter or hunter.role != "hunter" or not active_runners:
+            return "Only Hunters can spot a Runner."
         now = time.time()
         if now - self.started_at < self.headstart_sec:
             return "Still in headstart countdown."
+
+        # Pick targeted Runner (or closest uncaught visible Runner within 50m!)
+        runner = None
+        if target_runner_id:
+            cand = self.get_player(target_runner_id)
+            if cand and cand.role == "runner" and not cand.caught:
+                runner = cand
+        if not runner:
+            runner = min(active_runners, key=lambda r: math.hypot(r.x - hunter.x, r.z - hunter.z))
+
         if runner.is_invisible(now):
             return "Target is cloaked — cannot confirm sighting!"
 
-        # Server-side sanity distance check (generous 115m when clear LOS confirmed!)
+        # Strict 50m spotting limit (51.5m tiny latency tolerance)
         dx = runner.x - hunter.x
         dy = runner.y - hunter.y
         dz = runner.z - hunter.z
         actual_dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-        if actual_dist > 115.0:
-            return "Too far away to positively identify!"
+        if actual_dist > 51.5:
+            return "Too far away! Must be within 50m to spot."
+
+        runner.caught = True
+        loc = f"{get_nearest_intersection(runner.x, runner.z)} ({get_district_name(runner.x, runner.z)})"
+        remaining_runners = self.get_runners(include_caught=False)
+        if remaining_runners:
+            # 2-Runner mode: 1 caught, match continues until ALL runners are spotted!
+            self.add_alert(
+                f"RUNNER CAUGHT · {runner.name}",
+                f"{hunter.name} spotted {runner.name} from {int(round(actual_dist))}m! {len(remaining_runners)} Runner left!",
+                audience="all",
+                kind="spot",
+                x=runner.x,
+                z=runner.z,
+            )
+            return None
 
         self.phase = "gameover"
         self.ended_at = now
         self.winner_team = "hunters"
         self.spotted_by_name = hunter.name
-        self.spotted_location = f"{get_nearest_intersection(runner.x, runner.z)} ({get_district_name(runner.x, runner.z)})"
-        self.win_reason = f"{hunter.name} spotted {runner.name} from {int(round(actual_dist))}m away near {self.spotted_location}!"
-        self.add_alert("RUNNER SPOTTED!", self.win_reason, audience="all", kind="spot", x=runner.x, z=runner.z)
+        self.spotted_location = loc
+        self.win_reason = f"{hunter.name} spotted {runner.name} from {int(round(actual_dist))}m away near {loc}!"
+        self.add_alert("ALL RUNNERS SPOTTED!", self.win_reason, audience="all", kind="spot", x=runner.x, z=runner.z)
         return None
 
     def tick(self, dt: float) -> bool:
-        """Advance match clock, battery drain, delayed GPS history, respawns, and practice bots."""
+        """Advance match clock, battery drain, delayed GPS history, respawns, and bots.
+        Returns True when a major state event happened (ping, respawn, gameover) requiring full broadcast!"""
         if self.phase != "playing":
             return False
         now = time.time()
         elapsed = now - self.started_at
+        major_event = False
 
         # 1. Check survival win
         if elapsed >= self.match_duration_sec:
-            runner = self.get_runner()
+            alive_runners = self.get_runners(include_caught=False)
             self.phase = "gameover"
             self.ended_at = now
             self.winner_team = "runner"
-            rname = runner.name if runner else "The Runner"
-            self.win_reason = f"{rname} survived until midnight without being spotted!"
-            self.add_alert("RUNNER ESCAPED!", self.win_reason, audience="all", kind="spot")
+            rnames = " & ".join(r.name for r in alive_runners) or "The Runner"
+            self.win_reason = f"{rnames} survived until midnight without being spotted!"
+            self.add_alert("RUNNERS ESCAPED!", self.win_reason, audience="all", kind="spot")
             return True
 
-        # 2. Drain flashlight batteries (100% -> 0% in ~115s of continuous ON time)
+        # 2. Drain flashlight batteries
         for p in self.players:
             if p.flashlight_on:
                 p.battery_pct = max(0.0, p.battery_pct - dt * 0.87)
@@ -725,60 +780,71 @@ class ManhuntRoom:
                     p.flashlight_on = False
             if p.active_powerup and now >= p.powerup_until:
                 p.active_powerup = None
+                major_event = True
 
         # 3. Respawn pickups
         for item in self.pickups.values():
             if not item["available"] and item["respawn_at"] > 0 and now >= item["respawn_at"]:
                 item["available"] = True
                 item["respawn_at"] = 0.0
+                major_event = True
 
         # 4. Tick practice bots along street grid
-        self._tick_bots(dt, now, elapsed)
+        if self._tick_bots(dt, now, elapsed):
+            major_event = True
 
-        # 5. Record Runner GPS history once per second
-        runner = self.get_runner()
-        if runner and (now - self.last_history_ts) >= 1.0:
+        # 5. Record each active Runner's GPS history once per second
+        active_runners = self.get_runners(include_caught=False)
+        if active_runners and (now - self.last_history_ts) >= 1.0:
             self.last_history_ts = now
-            self.runner_history.append({
-                "ts": now,
-                "x": runner.x,
-                "y": runner.y,
-                "z": runner.z,
-                "district": get_district_name(runner.x, runner.z),
-                "street": get_nearest_intersection(runner.x, runner.z),
-            })
-            # Keep enough history for max delay + buffer
             cutoff = now - max(600.0, self.ping_delay_sec + 120.0)
-            if len(self.runner_history) > 700:
-                self.runner_history = [h for h in self.runner_history if h["ts"] >= cutoff]
+            for r in active_runners:
+                hist = self.runner_history.setdefault(r.id, [])
+                hist.append({
+                    "ts": now,
+                    "x": r.x,
+                    "y": r.y,
+                    "z": r.z,
+                    "district": get_district_name(r.x, r.z),
+                    "street": get_nearest_intersection(r.x, r.z),
+                })
+                if len(hist) > 700:
+                    self.runner_history[r.id] = [h for h in hist if h["ts"] >= cutoff]
 
-        # 6. Fire delayed GPS ping to Hunters!
-        if runner and now >= self.next_ping_at:
+        # 6. Fire delayed GPS ping to Hunters for EVERY uncaught Runner!
+        if active_runners and now >= self.next_ping_at:
             self.next_ping_at = now + self.ping_interval_sec
-            if runner.has_jammer(now):
-                # Jammer scrambles this ping!
-                self.add_alert(
-                    "GPS SIGNAL JAMMED",
-                    "Runner's signal was scrambled during this ping cycle!",
-                    audience="hunters",
-                    kind="gps",
-                )
-                self.add_alert(
-                    "JAMMER SUCCESS",
-                    "Your Signal Jammer blocked the Hunters' GPS update!",
-                    audience="runner",
-                    kind="gps",
-                )
-            else:
-                target_ts = now - self.ping_delay_sec
-                chosen = self.runner_history[0]
-                for entry in self.runner_history:
+            target_ts = now - self.ping_delay_sec
+            delay_lbl = f"{self.ping_delay_sec // 60}m" if self.ping_delay_sec >= 60 and self.ping_delay_sec % 60 == 0 else f"{self.ping_delay_sec}s"
+            for r in active_runners:
+                if r.has_jammer(now):
+                    self.add_alert(
+                        "GPS SIGNAL JAMMED",
+                        f"{r.name}'s signal was scrambled during this ping cycle!",
+                        audience="hunters",
+                        kind="gps",
+                    )
+                    self.add_alert(
+                        "JAMMER SUCCESS",
+                        "Your Signal Jammer blocked the Hunters' GPS update!",
+                        audience="runner",
+                        kind="gps",
+                    )
+                    continue
+                hist = self.runner_history.get(r.id) or []
+                if not hist:
+                    continue
+                chosen = hist[0]
+                for entry in hist:
                     if entry["ts"] <= target_ts:
                         chosen = entry
                     else:
                         break
                 ping = {
                     "id": len(self.runner_pings) + 1,
+                    "runner_id": r.id,
+                    "runner_name": r.name,
+                    "coat_color": r.coat_color,
                     "sent_at": round(elapsed, 1),
                     "delay_sec": self.ping_delay_sec,
                     "x": round(chosen["x"], 1),
@@ -787,26 +853,25 @@ class ManhuntRoom:
                     "street": chosen["street"],
                 }
                 self.runner_pings.append(ping)
-                if len(self.runner_pings) > 25:
-                    self.runner_pings = self.runner_pings[-25:]
-                delay_lbl = f"{self.ping_delay_sec // 60}m" if self.ping_delay_sec >= 60 and self.ping_delay_sec % 60 == 0 else f"{self.ping_delay_sec}s"
                 self.add_alert(
-                    f"GPS PING #{ping['id']}",
-                    f"Runner was at {ping['street']} ({ping['district']}) {delay_lbl} ago.",
+                    f"GPS PING · {r.name}",
+                    f"Runner {r.name} was at {ping['street']} ({ping['district']}) {delay_lbl} ago.",
                     audience="hunters",
                     kind="gps",
                     x=ping["x"],
                     z=ping["z"],
                 )
-                self.add_alert(
-                    "LOCATION LEAKED",
-                    f"Hunters just received your position from {delay_lbl} ago ({ping['street']}).",
-                    audience="runner",
-                    kind="gps",
-                )
-            return True
+            if len(self.runner_pings) > 36:
+                self.runner_pings = self.runner_pings[-36:]
+            self.add_alert(
+                "LOCATION LEAKED",
+                f"Hunters just received your position from {delay_lbl} ago.",
+                audience="runner",
+                kind="gps",
+            )
+            major_event = True
 
-        return False
+        return major_event
 
     def _tick_bots(self, dt: float, now: float, elapsed: float):
         """Fair, non-OP street-grid AI bots with realistic vision cone & buildup warning."""
@@ -892,12 +957,49 @@ class ManhuntRoom:
                 if can_see:
                     p.bot_spot_progress = min(1.0, p.bot_spot_progress + dt * spot_fill_rate)
                     if p.bot_spot_progress >= 1.0:
-                        self.attempt_spot(p.id, math.hypot(runner.x - p.x, runner.z - p.z))
+                        self.attempt_spot(p.id, math.hypot(runner.x - p.x, runner.z - p.z), runner.id)
+                        return True
                 else:
                     p.bot_spot_progress = max(0.0, p.bot_spot_progress - dt * 0.85)
                 max_warning = max(max_warning, p.bot_spot_progress)
 
         self.bot_spot_warning = round(max_warning, 2)
+        return False
+
+    def pos_snapshot_for(self, viewer_id: str) -> dict[str, Any]:
+        """Ultra-lightweight (~220 byte) 10Hz transform packet — eliminates WebSocket lag & map delay!"""
+        now = time.time()
+        viewer = self.get_player(viewer_id)
+        v_role = viewer.role if viewer else "hunter"
+        elapsed = (now - self.started_at) if self.phase == "playing" else 0.0
+        time_left = max(0.0, self.match_duration_sec - elapsed) if self.phase == "playing" else 0.0
+        night_progress = min(1.0, elapsed / max(1.0, self.match_duration_sec * 0.85)) if self.phase == "playing" else 0.2
+        return {
+            "type": "manhunt_pos",
+            "elapsed_sec": round(elapsed, 2),
+            "time_left_sec": round(time_left, 1),
+            "headstart_left_sec": round(max(0.0, self.headstart_sec - elapsed), 1),
+            "night_progress": round(night_progress, 4),
+            "next_ping_in_sec": round(max(0.0, self.next_ping_at - now), 1),
+            "bot_spot_warning": self.bot_spot_warning if v_role == "runner" else 0.0,
+            "my_battery_pct": round(viewer.battery_pct, 1) if viewer else 100.0,
+            "players": [
+                {
+                    "id": p.id,
+                    "x": round(p.x, 2),
+                    "y": round(p.y, 2),
+                    "z": round(p.z, 2),
+                    "yaw": round(p.yaw, 3),
+                    "flashlight_on": p.flashlight_on,
+                    "in_bus_id": p.in_bus_id,
+                    "invisible": p.is_invisible(now),
+                    "caught": p.caught,
+                    "active_powerup": p.active_powerup if now < p.powerup_until else None,
+                    "powerup_remaining": max(0.0, round(p.powerup_until - now, 1)),
+                }
+                for p in self.players
+            ],
+        }
 
     def snapshot_for(self, viewer_id: str) -> dict[str, Any]:
         now = time.time()
@@ -936,7 +1038,9 @@ class ManhuntRoom:
                 "ping_delay_sec": self.ping_delay_sec,
                 "headstart_sec": self.headstart_sec,
                 "bot_difficulty": self.bot_difficulty,
+                "runner_count": self.runner_count,
                 "preferred_runner_id": self.preferred_runner_id,
+                "preferred_runner_id_2": self.preferred_runner_id_2,
             },
             "bot_spot_warning": self.bot_spot_warning if v_role == "runner" else 0.0,
             "elapsed_sec": round(elapsed, 2),

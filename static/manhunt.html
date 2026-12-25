@@ -125,27 +125,29 @@
           <label class="cfg-item">
             <span>GPS Update Every</span>
             <select id="cfg-ping-interval">
-              <option value="30">30 Seconds (Fast)</option>
+              <option value="15">15 Seconds (Live)</option>
+              <option value="30" selected>30 Seconds (Snappy)</option>
               <option value="60">1 Minute</option>
               <option value="120">2 Minutes</option>
-              <option value="180" selected>3 Minutes (Classic)</option>
+              <option value="180">3 Minutes (Classic)</option>
             </select>
           </label>
           <label class="cfg-item">
             <span>GPS Location Delay</span>
             <select id="cfg-ping-delay">
-              <option value="15">15 Seconds Ago</option>
+              <option value="5">5 Seconds Ago</option>
+              <option value="10" selected>10 Seconds Ago (Snappy)</option>
               <option value="30">30 Seconds Ago</option>
               <option value="60">1 Minute Ago</option>
-              <option value="120" selected>2 Minutes Ago (Classic)</option>
+              <option value="120">2 Minutes Ago (Classic)</option>
             </select>
           </label>
           <label class="cfg-item">
             <span>Runner Headstart</span>
             <select id="cfg-headstart">
               <option value="10">10 Seconds</option>
-              <option value="20" selected>20 Seconds</option>
-              <option value="45">45 Seconds</option>
+              <option value="15" selected>15 Seconds</option>
+              <option value="30">30 Seconds</option>
               <option value="60">60 Seconds</option>
             </select>
           </label>
@@ -157,9 +159,22 @@
             </select>
           </label>
           <label class="cfg-item">
-            <span>Who Plays Runner?</span>
+            <span>Number of Runners</span>
+            <select id="cfg-runner-count">
+              <option value="1" selected>1 Runner</option>
+              <option value="2">2 Runners (3+ Players)</option>
+            </select>
+          </label>
+          <label class="cfg-item">
+            <span>Runner #1</span>
             <select id="cfg-runner-pick">
               <option value="">Random Runner</option>
+            </select>
+          </label>
+          <label class="cfg-item hidden" id="cfg-runner2-wrap">
+            <span>Runner #2</span>
+            <select id="cfg-runner-pick-2">
+              <option value="">Random Runner #2</option>
             </select>
           </label>
         </div>
@@ -185,6 +200,8 @@
       </div>
     </div>
 
+    <!-- Hunter Target & Teammate Color Bar (so Hunters ALWAYS know which coat color is Runner vs Teammate!) -->
+    <div id="hunter-roster-bar" class="hunter-roster-bar hidden"></div>
     <div id="headstart-banner" class="headstart-banner hidden"></div>
     <div id="bot-danger-banner" class="bot-danger-banner hidden">
       <div class="bd-lbl">⚠ HUNTER SPOTTING YOU — DUCK INTO A BUILDING OR ALLEY!</div>
@@ -363,6 +380,15 @@
             <span>Walking Head-Bob</span>
             <input id="set-bob" type="range" min="0" max="1.5" step="0.1" value="1.0" />
             <strong id="set-bob-val">100%</strong>
+          </label>
+          <label class="slider-row">
+            <span>Graphics Quality (FPS)</span>
+            <select id="set-graphics" style="padding:5px 8px; font-size:12.5px;">
+              <option value="fast">Ultra Fast (Max FPS · No Shadows)</option>
+              <option value="balanced" selected>Balanced (Fast &amp; Crisp)</option>
+              <option value="high">High (Soft Shadows)</option>
+            </select>
+            <strong id="set-graphics-val">AUTO</strong>
           </label>
           <div class="check-row">
             <label><input id="set-aim-assist" type="checkbox" checked /> Aim Assist (Forgiving Catch)</label>

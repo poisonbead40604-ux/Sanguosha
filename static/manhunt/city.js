@@ -366,43 +366,33 @@ export class CityWorld {
     const crb = makeCurbTextures();
 
     this.mats = {
-      asphalt: new THREE.MeshStandardMaterial({
-        map: asp.map, bumpMap: asp.bump, bumpScale: 0.08, roughness: 0.9, metalness: 0.06,
-      }),
-      sidewalk: new THREE.MeshStandardMaterial({
-        map: sw.map, bumpMap: sw.bump, bumpScale: 0.13, roughness: 0.85, metalness: 0.04,
-      }),
-      curb: new THREE.MeshStandardMaterial({
-        map: crb.map, bumpMap: crb.bump, bumpScale: 0.15, roughness: 0.78, metalness: 0.05,
-      }),
-      plinth: new THREE.MeshStandardMaterial({ color: 0x262a33, roughness: 0.88, metalness: 0.08 }),
-      pilaster: new THREE.MeshStandardMaterial({ color: 0x3b414d, roughness: 0.82, metalness: 0.1 }),
-      ledge: new THREE.MeshStandardMaterial({ color: 0x565e6d, roughness: 0.78, metalness: 0.12 }),
-      grass: new THREE.MeshStandardMaterial({ color: 0x273b2b, roughness: 0.95 }),
-      water: new THREE.MeshStandardMaterial({ color: 0x0f273c, roughness: 0.22, metalness: 0.58 }),
-      roadYellow: new THREE.MeshStandardMaterial({ color: 0xd9a832, roughness: 0.8 }),
-      roadWhite: new THREE.MeshStandardMaterial({ color: 0xd0d7e2, roughness: 0.82 }),
-      roof: new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.92 }),
-      parapet: new THREE.MeshStandardMaterial({ color: 0x4b5260, roughness: 0.84 }),
-      interiorWall: new THREE.MeshStandardMaterial({ color: 0x4f5563, roughness: 0.88 }),
-      interiorFloor: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture(), roughness: 0.76 }),
-      wood: new THREE.MeshStandardMaterial({ color: 0x634836, roughness: 0.76 }),
-      metalDark: new THREE.MeshStandardMaterial({ color: 0x1f242d, roughness: 0.42, metalness: 0.78 }),
-      metalLight: new THREE.MeshStandardMaterial({ color: 0x818c9e, roughness: 0.38, metalness: 0.72 }),
-      hydrant: new THREE.MeshStandardMaterial({ color: 0x992626, roughness: 0.52, metalness: 0.35 }),
-      dumpster: new THREE.MeshStandardMaterial({ color: 0x1e4c3b, roughness: 0.65, metalness: 0.3 }),
-      awning: new THREE.MeshStandardMaterial({ color: 0x61262c, roughness: 0.84 }),
-      doorFrame: new THREE.MeshStandardMaterial({ color: 0x191d25, roughness: 0.5, metalness: 0.6 }),
-      doorGlass: new THREE.MeshStandardMaterial({
-        color: 0x73a6bf, roughness: 0.18, metalness: 0.32, transparent: true, opacity: 0.58,
-      }),
-      lampPole: new THREE.MeshStandardMaterial({ color: 0x1e242e, roughness: 0.45, metalness: 0.75 }),
-      lampBulb: new THREE.MeshStandardMaterial({
-        color: 0xffe4a8, emissive: 0xffb84d, emissiveIntensity: 0.9, roughness: 0.25,
-      }),
+      asphalt: new THREE.MeshLambertMaterial({ map: asp.map, bumpMap: asp.bump, bumpScale: 0.08 }),
+      sidewalk: new THREE.MeshLambertMaterial({ map: sw.map, bumpMap: sw.bump, bumpScale: 0.13 }),
+      curb: new THREE.MeshLambertMaterial({ map: crb.map, bumpMap: crb.bump, bumpScale: 0.15 }),
+      plinth: new THREE.MeshLambertMaterial({ color: 0x262a33 }),
+      pilaster: new THREE.MeshLambertMaterial({ color: 0x3b414d }),
+      ledge: new THREE.MeshLambertMaterial({ color: 0x565e6d }),
+      grass: new THREE.MeshLambertMaterial({ color: 0x273b2b }),
+      water: new THREE.MeshLambertMaterial({ color: 0x11314c }),
+      roadYellow: new THREE.MeshLambertMaterial({ color: 0xd9a832 }),
+      roadWhite: new THREE.MeshLambertMaterial({ color: 0xd0d7e2 }),
+      roof: new THREE.MeshLambertMaterial({ color: 0x2b3038 }),
+      parapet: new THREE.MeshLambertMaterial({ color: 0x4b5260 }),
+      interiorWall: new THREE.MeshLambertMaterial({ color: 0x525866 }),
+      interiorFloor: new THREE.MeshLambertMaterial({ map: makeInteriorFloorTexture() }),
+      wood: new THREE.MeshLambertMaterial({ color: 0x634836 }),
+      metalDark: new THREE.MeshLambertMaterial({ color: 0x222833 }),
+      metalLight: new THREE.MeshLambertMaterial({ color: 0x818c9e }),
+      hydrant: new THREE.MeshLambertMaterial({ color: 0x992626 }),
+      dumpster: new THREE.MeshLambertMaterial({ color: 0x1e4c3b }),
+      awning: new THREE.MeshLambertMaterial({ color: 0x61262c }),
+      doorFrame: new THREE.MeshLambertMaterial({ color: 0x191d25 }),
+      doorGlass: new THREE.MeshLambertMaterial({ color: 0x73a6bf, transparent: true, opacity: 0.56 }),
+      lampPole: new THREE.MeshLambertMaterial({ color: 0x1e242e }),
+      lampBulb: new THREE.MeshLambertMaterial({ color: 0xffe4a8, emissive: 0xffb84d, emissiveIntensity: 0.95 }),
       interiorLightMat: new THREE.MeshBasicMaterial({ color: 0xffefc9 }),
-      foliage: new THREE.MeshStandardMaterial({ color: 0x203a28, roughness: 0.92 }),
-      trunk: new THREE.MeshStandardMaterial({ color: 0x3f2f24, roughness: 0.95 }),
+      foliage: new THREE.MeshLambertMaterial({ color: 0x203a28 }),
+      trunk: new THREE.MeshLambertMaterial({ color: 0x3f2f24 }),
     };
 
     const palettes = [
@@ -414,12 +404,10 @@ export class CityWorld {
     ];
     this.facadeMats = palettes.map(([b, a], i) => {
       const f = makeFacadeTextures(b, a, this.seed + i * 97);
-      return new THREE.MeshStandardMaterial({
+      return new THREE.MeshLambertMaterial({
         map: f.map,
         bumpMap: f.bump,
-        bumpScale: 0.28,
-        roughness: 0.76,
-        metalness: i === 0 || i === 4 ? 0.28 : 0.08,
+        bumpScale: 0.26,
       });
     });
   }
@@ -816,8 +804,8 @@ export class CityWorld {
     const baseY = SIDEWALK_H;
     const groundH = 4.2;
     const wallT = 0.85; // Thick rock-solid ground walls -> zero noclipping!
-    const doorW = 2.8;
-    const doorH = 2.85;
+    const doorW = 3.2;  // Spacious doorway for easy entry!
+    const doorH = 2.9;
     const hw = w / 2;
     const hd = d / 2;
 
@@ -1090,13 +1078,23 @@ export class CityWorld {
     return grp;
   }
 
-  syncDoors(serverDoors) {
+  syncDoors(serverDoors, localLocks = null) {
+    const now = performance.now();
     for (const [doorId, dObj] of this.doors.entries()) {
+      if (localLocks && (localLocks.get(doorId) || 0) > now) continue;
       const isOpen = !!serverDoors[doorId];
       dObj.open = isOpen;
       dObj.targetAngle = isOpen ? (dObj.zSign < 0 ? 1.48 : -1.48) : 0;
       dObj.collider.disabled = isOpen;
     }
+  }
+
+  setDoorOpenLocal(doorId, isOpen) {
+    const dObj = this.doors.get(doorId);
+    if (!dObj) return;
+    dObj.open = !!isOpen;
+    dObj.targetAngle = dObj.open ? (dObj.zSign < 0 ? 1.48 : -1.48) : 0;
+    dObj.collider.disabled = dObj.open;
   }
 
   animateDoors(dt) {
@@ -1138,8 +1136,8 @@ export class CityWorld {
   }
 
   _buildLampLightPool() {
-    // 4 pooled local streetlamp PointLights (huge fragment-shader speedup!)
-    for (let i = 0; i < 4; i++) {
+    // 2 pooled closest streetlamp PointLights (massive high-DPI fill-rate speedup!)
+    for (let i = 0; i < 2; i++) {
       const pt = new THREE.PointLight(0xffbd66, 0.0, 28, 1.5);
       pt.position.set(0, -100, 0);
       this.scene.add(pt);

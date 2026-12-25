@@ -564,16 +564,41 @@ async def manhunt_app(request):
     return FileResponse(STATIC_DIR / "manhunt.html", media_type="text/html")
 
 
+async def _send_ws_safe(ws: WebSocket, payload_str: str) -> bool:
+    try:
+        await asyncio.wait_for(ws.send_text(payload_str), timeout=1.5)
+        return True
+    except Exception:
+        return False
+
+
 async def broadcast_manhunt(room: ManhuntRoom):
     conns = MANHUNT_CONNS.get(room.code, {})
-    dead = []
-    for pid, ws in list(conns.items()):
-        try:
-            await ws.send_text(json.dumps(room.snapshot_for(pid)))
-        except Exception:
-            dead.append(pid)
-    for pid in dead:
-        conns.pop(pid, None)
+    items = list(conns.items())
+    if not items:
+        return
+    results = await asyncio.gather(
+        *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid))) for pid, ws in items),
+        return_exceptions=True,
+    )
+    for (pid, _), ok in zip(items, results):
+        if ok is not True:
+            conns.pop(pid, None)
+
+
+async def broadcast_manhunt_pos(room: ManhuntRoom):
+    """Ultra-lightweight (~220B) concurrent broadcast — zero backlog on Render!"""
+    conns = MANHUNT_CONNS.get(room.code, {})
+    items = list(conns.items())
+    if not items:
+        return
+    results = await asyncio.gather(
+        *(_send_ws_safe(ws, json.dumps(room.pos_snapshot_for(pid))) for pid, ws in items),
+        return_exceptions=True,
+    )
+    for (pid, _), ok in zip(items, results):
+        if ok is not True:
+            conns.pop(pid, None)
 
 
 def _ensure_manhunt_loop(room: ManhuntRoom):
@@ -584,12 +609,15 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
         last_t = time.time()
         try:
             while room.phase == "playing" and room.code in MANHUNT_ROOMS:
-                await asyncio.sleep(0.08)  # ~12.5 Hz crisp real-time multiplayer tick
+                await asyncio.sleep(0.10)  # Clean 10 Hz lightweight tick -> zero WebSocket congestion!
                 now = time.time()
-                dt = min(0.2, now - last_t)
+                dt = min(0.25, now - last_t)
                 last_t = now
-                room.tick(dt)
-                await broadcast_manhunt(room)
+                major_event = room.tick(dt)
+                if major_event or room.phase != "playing":
+                    await broadcast_manhunt(room)
+                else:
+                    await broadcast_manhunt_pos(room)
         except asyncio.CancelledError:
             pass
 
@@ -704,7 +732,7 @@ async def ws_manhunt_endpoint(ws: WebSocket):
             elif action == "phone_chat":
                 err = room.send_phone_chat(player_id, str(data.get("text", "")))
             elif action == "spot_runner":
-                err = room.attempt_spot(player_id, float(data.get("dist", 999)))
+                err = room.attempt_spot(player_id, float(data.get("dist", 999)), data.get("runner_id"))
                 if not err and room.phase == "gameover":
                     part_ids = [pl.user_id for pl in room.players if pl.user_id is not None]
                     spotter = room.get_player(player_id)

@@ -386,9 +386,42 @@ input[type="text"]:focus, select:focus { border-color: var(--accent); }
 }
 .hud-icon-btn:hover { border-color: var(--border-hi); color: #fff; }
 
+.hunter-roster-bar {
+  position: absolute;
+  top: 52px;
+  left: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  background: rgba(8, 12, 20, 0.86);
+  border: 1px solid var(--border-hi);
+  padding: 5px 10px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+.hr-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 3px;
+}
+.hr-tag.runner { background: rgba(239, 68, 68, 0.22); border: 1px solid rgba(239, 68, 68, 0.55); color: #fecaca; }
+.hr-tag.runner.caught { opacity: 0.45; text-decoration: line-through; }
+.hr-tag.hunter { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #bae6fd; }
+.hr-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.75);
+}
+
 .headstart-banner {
   position: absolute;
-  top: 56px;
+  top: 88px;
   left: 50%;
   transform: translateX(-50%);
   background: rgba(185, 28, 28, 0.9);
