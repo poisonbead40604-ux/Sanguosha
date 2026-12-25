@@ -260,80 +260,101 @@ export function createBlockyPlayer(appearance, kit, options = {}) {
     }
   }
 
-  // Arms (Left & Right) — Short sleeve vs Long sleeve + Gloves On/Off
+  // Arms (Left & Right) — Articulated shoulder + elbow for fluid athletic swing!
   const buildArm = (side) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.34, 0.56, 0);
     hips.add(pivot);
 
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.25, 0);
+    pivot.add(elbow);
+
     if (app.sleeveLength === 'long') {
-      const fullSleeve = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.49, 0.17), sleeveMat));
-      fullSleeve.position.y = -0.22;
-      pivot.add(fullSleeve);
-    } else {
-      const upperSleeve = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.24, 0.175), sleeveMat));
-      upperSleeve.position.y = -0.10;
+      const upperSleeve = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.26, 0.17), sleeveMat));
+      upperSleeve.position.y = -0.12;
       pivot.add(upperSleeve);
 
-      const forearm = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.26, 0.15), skinMat));
-      forearm.position.y = -0.34;
-      pivot.add(forearm);
+      const lowerSleeve = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, 0.16), sleeveMat));
+      lowerSleeve.position.y = -0.11;
+      elbow.add(lowerSleeve);
+    } else {
+      const upperSleeve = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.25, 0.175), sleeveMat));
+      upperSleeve.position.y = -0.11;
+      pivot.add(upperSleeve);
+
+      const forearm = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.25, 0.15), skinMat));
+      forearm.position.y = -0.11;
+      elbow.add(forearm);
     }
 
     const handMat = app.gloves ? gloveMat : skinMat;
     const handSize = app.gloves ? [0.165, 0.14, 0.165] : [0.145, 0.12, 0.145];
     const hand = castShadow(new THREE.Mesh(new THREE.BoxGeometry(...handSize), handMat));
-    hand.position.y = -0.52;
-    pivot.add(hand);
+    hand.position.y = -0.27;
+    elbow.add(hand);
 
-    return pivot;
+    return { pivot, elbow };
   };
 
-  const leftArm = buildArm(-1);
-  const rightArm = buildArm(1);
+  const leftArmObj = buildArm(-1);
+  const rightArmObj = buildArm(1);
+  const leftArm = leftArmObj.pivot;
+  const rightArm = rightArmObj.pivot;
 
-  // Legs (Left & Right) — Low / Mid / High socks + Boots
+  // Legs (Left & Right) — Articulated Hip + Knee + Boot for smooth realistic kicking & running!
   const buildLeg = (side) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.135, -0.05, 0);
     hips.add(pivot);
 
-    // Shorts leg
-    const shortsLeg = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.28, 0.21), shortsMat));
-    shortsLeg.position.y = -0.14;
+    // Upper thigh + shorts
+    const shortsLeg = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.30, 0.21), shortsMat));
+    shortsLeg.position.y = -0.15;
     pivot.add(shortsLeg);
 
-    // Leg lower segment (y from -0.28 to -0.73 = 0.45m) split between skin & sock depending on sockHeight
-    const sockRatio = app.sockHeight === 'low' ? 0.34 : app.sockHeight === 'high' ? 0.88 : 0.62;
-    const totalLower = 0.45;
+    // Knee pivot at y = -0.34
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.34, 0);
+    pivot.add(knee);
+
+    // Lower leg segment (y from 0 down to -0.40 inside knee group)
+    const sockRatio = app.sockHeight === 'low' ? 0.36 : app.sockHeight === 'high' ? 0.90 : 0.64;
+    const totalLower = 0.40;
     const sockH = totalLower * sockRatio;
     const skinH = totalLower - sockH;
 
     if (skinH > 0.01) {
-      const calfSkin = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.165, skinH + 0.01, 0.165), skinMat));
-      calfSkin.position.y = -0.28 - skinH / 2;
-      pivot.add(calfSkin);
+      const calfSkin = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.165, skinH + 0.02, 0.165), skinMat));
+      calfSkin.position.y = -skinH / 2;
+      knee.add(calfSkin);
     }
 
     const sockMesh = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.175, sockH + 0.01, 0.175), sockMat));
-    sockMesh.position.y = -0.73 + sockH / 2;
-    pivot.add(sockMesh);
+    sockMesh.position.y = -totalLower + sockH / 2;
+    knee.add(sockMesh);
 
     // Top sock cuff stripe
     const cuff = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.035, 0.18), bootAccentMat));
-    cuff.position.y = -0.73 + sockH - 0.015;
-    pivot.add(cuff);
+    cuff.position.y = -totalLower + sockH - 0.015;
+    knee.add(cuff);
 
-    // Cleat / Boot (elongated slightly forward along -Z)
-    const boot = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 0.27), bootMat));
-    boot.position.set(0, -0.78, -0.045);
-    pivot.add(boot);
+    // Cleat / Boot (elongated forward along -Z with visible instep/laces stripe)
+    const boot = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 0.28), bootMat));
+    boot.position.set(0, -0.44, -0.05);
+    knee.add(boot);
 
-    return pivot;
+    const bootStripe = castShadow(new THREE.Mesh(new THREE.BoxGeometry(0.185, 0.035, 0.14), bootAccentMat));
+    bootStripe.position.set(0, -0.42, -0.08);
+    knee.add(bootStripe);
+
+    return { pivot, knee };
   };
 
-  const leftLeg = buildLeg(-1);
-  const rightLeg = buildLeg(1);
+  const leftLegObj = buildLeg(-1);
+  const rightLegObj = buildLeg(1);
+  const leftLeg = leftLegObj.pivot;
+  const rightLeg = rightLegObj.pivot;
 
   // Subtle ground contact shadow disc
   const shadowDisc = new THREE.Mesh(
@@ -351,8 +372,12 @@ export function createBlockyPlayer(appearance, kit, options = {}) {
     headGroup,
     leftArm,
     rightArm,
+    leftElbow: leftArmObj.elbow,
+    rightElbow: rightArmObj.elbow,
     leftLeg,
     rightLeg,
+    leftKnee: leftLegObj.knee,
+    rightKnee: rightLegObj.knee,
     dominantFoot: app.dominantFoot,
     animState: 'idle',
     animTime: 0,
@@ -368,12 +393,16 @@ function damp(curr, target, lambda, dt) {
   return THREE.MathUtils.lerp(curr, target, 1 - Math.exp(-lambda * dt));
 }
 
-// Smooth procedural animation update for blocky characters (zero snapping between poses!)
+// Smooth articulated procedural animation update (hip + knee + elbow + torso lean!)
 export function updatePlayerRig(rig, dt, state = {}) {
   rig.animTime += dt;
   const t = rig.animTime;
   const mode = state.mode || rig.animState || 'idle';
-  const blend = mode === 'kick' ? 22 : mode === 'gk_dive' ? 16 : 13;
+  const blend =
+    mode === 'kick_impact' ? 32 :
+    mode === 'kick' || mode === 'kick_follow' ? 22 :
+    mode === 'tackle' ? 24 :
+    mode === 'gk_dive' ? 16 : 14;
 
   // Compute target pose values, then smoothly damp every joint toward them
   let bodyPosY = 0;
@@ -381,10 +410,12 @@ export function updatePlayerRig(rig, dt, state = {}) {
   let hipsY = 0.88;
   let hipsRotX = 0;
   let hipsRotY = 0;
+  let hipsRotZ = 0;
   let headRotX = 0;
-  let lArmX = 0.08, lArmZ = 0.14;
-  let rArmX = 0.08, rArmZ = -0.14;
+  let lArmX = 0.08, lArmZ = 0.14, lElbowX = 0.18;
+  let rArmX = 0.08, rArmZ = -0.14, rElbowX = 0.18;
   let lLegX = 0, rLegX = 0;
+  let lKneeX = 0.05, rKneeX = 0.05;
 
   if (mode === 'idle') {
     hipsY = 0.88 + Math.sin(t * 2.6) * 0.014;
@@ -392,55 +423,126 @@ export function updatePlayerRig(rig, dt, state = {}) {
     rArmX = 0.08 - Math.sin(t * 2.6) * 0.03;
     lArmZ = 0.14;
     rArmZ = -0.14;
+    lElbowX = 0.22;
+    rElbowX = 0.22;
+    lKneeX = 0.06;
+    rKneeX = 0.06;
   } else if (mode === 'windup') {
-    const p = Math.min(1, state.power || 0.5);
+    // Athletic plant-foot setup: standing knee slightly bent, kicking leg cocked back with deep knee flexion!
+    const p = Math.min(1.25, state.power || 0.7);
     const isLeft = rig.dominantFoot === 'left';
-    hipsY = 0.84;
-    hipsRotX = -0.12 * p;
-    hipsRotY = (isLeft ? 1 : -1) * 0.34 * p;
+    hipsY = 0.83;
+    hipsRotX = -0.14 * Math.min(1, p);
+    hipsRotY = (isLeft ? 1 : -1) * 0.42 * Math.min(1.15, p);
+    hipsRotZ = (isLeft ? -1 : 1) * 0.16 * Math.min(1.1, p); // Lean away onto plant leg!
     if (isLeft) {
-      lLegX = -0.92 * p;
-      rLegX = 0.24 * p;
+      lLegX = -0.78 * Math.min(1.2, p);
+      lKneeX = -1.18 * Math.min(1.15, p); // Heel cocked toward glute!
+      rLegX = 0.24;
+      rKneeX = -0.24; // Bent plant knee!
     } else {
-      rLegX = -0.92 * p;
-      lLegX = 0.24 * p;
+      rLegX = -0.78 * Math.min(1.2, p);
+      rKneeX = -1.18 * Math.min(1.15, p);
+      lLegX = 0.24;
+      lKneeX = -0.24;
     }
-    lArmX = -0.35 * p;
-    rArmX = -0.35 * p;
-    lArmZ = 0.42 + 0.35 * p;
-    rArmZ = -0.42 - 0.35 * p;
-  } else if (mode === 'kick') {
+    lArmX = isLeft ? -0.35 : 0.45;
+    rArmX = isLeft ? 0.45 : -0.35;
+    lArmZ = 0.52 + 0.28 * Math.min(1, p);
+    rArmZ = -0.52 - 0.28 * Math.min(1, p);
+    lElbowX = 0.55;
+    rElbowX = 0.55;
+  } else if (mode === 'kick_impact') {
+    // Explosive hip-lead whip down into the ball: knee snaps straight right at u = 1.0 (boot-to-ball contact!)
+    const u = Math.max(0, Math.min(1, state.progress || 0));
+    const isLeft = rig.dominantFoot === 'left';
+    const ease = u * u;
+    const hipSwing = THREE.MathUtils.lerp(-0.78, 0.56, ease);
+    const kneeSnap = THREE.MathUtils.lerp(-1.18, -0.06, Math.pow(u, 1.45));
+    hipsY = THREE.MathUtils.lerp(0.83, 0.87, u);
+    hipsRotX = THREE.MathUtils.lerp(-0.14, -0.18, u);
+    hipsRotY = (isLeft ? 1 : -1) * THREE.MathUtils.lerp(0.42, -0.12, ease);
+    hipsRotZ = (isLeft ? -1 : 1) * 0.18;
+    if (isLeft) {
+      lLegX = hipSwing;
+      lKneeX = kneeSnap;
+      rLegX = 0.20;
+      rKneeX = -0.22;
+    } else {
+      rLegX = hipSwing;
+      rKneeX = kneeSnap;
+      lLegX = 0.20;
+      lKneeX = -0.22;
+    }
+    lArmX = (isLeft ? -0.45 : 0.72);
+    rArmX = (isLeft ? 0.72 : -0.45);
+    lArmZ = 0.72;
+    rArmZ = -0.72;
+    lElbowX = 0.42;
+    rElbowX = 0.42;
+  } else if (mode === 'kick' || mode === 'kick_follow') {
+    // Full follow-through from boot contact (hip +0.56) -> high follow-through (+1.28) -> smooth landing recovery!
     const p = Math.min(1, state.progress || 0);
     const isLeft = rig.dominantFoot === 'left';
-    // Smooth sine-eased whip from backswing (-0.95) through ball (+1.18) into balanced follow-through
-    const swing = p < 0.32
-      ? THREE.MathUtils.lerp(-0.92, 1.18, Math.sin((p / 0.32) * Math.PI * 0.5))
-      : THREE.MathUtils.lerp(1.18, 0.12, 1 - Math.pow(1 - (p - 0.32) / 0.68, 2));
+    const swing = p < 0.28
+      ? THREE.MathUtils.lerp(0.56, 1.28, Math.sin((p / 0.28) * Math.PI * 0.5))
+      : THREE.MathUtils.lerp(1.28, 0.08, 1 - Math.pow(1 - (p - 0.28) / 0.72, 2));
+    const kneeFollow = p < 0.28
+      ? THREE.MathUtils.lerp(-0.06, -0.18, p / 0.28)
+      : THREE.MathUtils.lerp(-0.18, -0.06, (p - 0.28) / 0.72);
     if (isLeft) {
       lLegX = swing;
-      rLegX = -0.18;
+      lKneeX = kneeFollow;
+      rLegX = THREE.MathUtils.lerp(-0.22, 0.0, p);
+      rKneeX = THREE.MathUtils.lerp(-0.26, -0.06, p);
     } else {
       rLegX = swing;
-      lLegX = -0.18;
+      rKneeX = kneeFollow;
+      lLegX = THREE.MathUtils.lerp(-0.22, 0.0, p);
+      lKneeX = THREE.MathUtils.lerp(-0.26, -0.06, p);
     }
-    const twist = Math.sin(Math.min(1, p * 1.1) * Math.PI);
-    hipsRotY = (isLeft ? -1 : 1) * 0.42 * twist;
-    hipsRotX = -0.14 * twist;
-    hipsY = 0.86 + twist * 0.05;
-    lArmX = (isLeft ? -0.55 : 0.65) * twist;
-    rArmX = (isLeft ? 0.65 : -0.55) * twist;
-    lArmZ = 0.58;
-    rArmZ = -0.58;
+    const twist = Math.sin(Math.min(1, p * 1.05) * Math.PI);
+    hipsRotY = (isLeft ? -1 : 1) * 0.48 * twist;
+    hipsRotX = -0.12 * twist;
+    hipsRotZ = (isLeft ? -1 : 1) * 0.16 * (1 - p);
+    hipsY = 0.87 + twist * 0.07;
+    lArmX = (isLeft ? -0.62 : 0.78) * twist;
+    rArmX = (isLeft ? 0.78 : -0.62) * twist;
+    lArmZ = 0.68 - 0.45 * p;
+    rArmZ = -0.68 + 0.45 * p;
+    lElbowX = 0.45;
+    rElbowX = 0.45;
+  } else if (mode === 'tackle') {
+    // Low defensive lunge tackle!
+    hipsY = 0.58;
+    hipsRotX = -0.36;
+    rLegX = 1.05;
+    rKneeX = -0.08;
+    lLegX = -0.58;
+    lKneeX = -0.82;
+    lArmX = -0.55;
+    rArmX = 0.45;
+    lArmZ = 0.65;
+    rArmZ = -0.65;
   } else if (mode === 'run') {
+    // Articulated sprinting stride with proper knee lift & trailing heel kick!
     const speed = state.speed || 11.5;
     const phase = t * speed;
-    hipsY = 0.87 + Math.abs(Math.sin(phase)) * 0.075;
-    hipsRotX = -0.16;
-    hipsRotY = Math.sin(phase) * 0.12;
-    lLegX = Math.sin(phase) * 0.85;
-    rLegX = -Math.sin(phase) * 0.85;
-    lArmX = -Math.sin(phase) * 0.72;
-    rArmX = Math.sin(phase) * 0.72;
+    const s = Math.sin(phase);
+    const c = Math.cos(phase);
+    hipsY = 0.87 + Math.abs(s) * 0.065;
+    hipsRotX = -0.18;
+    hipsRotY = s * 0.14;
+    hipsRotZ = -c * 0.04;
+    lLegX = s * 0.82;
+    rLegX = -s * 0.82;
+    // Knee bends deeply during back-swing & lift, straightens on ground strike!
+    lKneeX = -Math.max(0.06, -s * 0.72 + Math.max(0, c) * 0.65);
+    rKneeX = -Math.max(0.06, s * 0.72 + Math.max(0, -c) * 0.65);
+    lArmX = -s * 0.68;
+    rArmX = s * 0.68;
+    lElbowX = 0.65 + Math.max(0, -s) * 0.42;
+    rElbowX = 0.65 + Math.max(0, s) * 0.42;
     lArmZ = 0.22;
     rArmZ = -0.22;
   } else if (mode === 'celebrate') {
@@ -450,18 +552,26 @@ export function updatePlayerRig(rig, dt, state = {}) {
     rArmX = 0;
     lArmZ = 2.55 + Math.sin(t * 9) * 0.18;
     rArmZ = -2.55 - Math.sin(t * 9) * 0.18;
-    lLegX = Math.sin(t * 7.0) * 0.32;
-    rLegX = -Math.sin(t * 7.0) * 0.32;
+    lElbowX = 0.15;
+    rElbowX = 0.15;
+    lLegX = Math.sin(t * 7.0) * 0.34;
+    rLegX = -Math.sin(t * 7.0) * 0.34;
+    lKneeX = -Math.abs(Math.sin(t * 7.0)) * 0.35;
+    rKneeX = -Math.abs(Math.cos(t * 7.0)) * 0.35;
   } else if (mode === 'gk_ready') {
     const sway = Math.sin(t * 4.2) * 0.05;
-    hipsY = 0.79 + Math.abs(Math.sin(t * 4.2)) * 0.025;
-    hipsRotX = -0.20;
-    lArmX = 0.68;
-    rArmX = 0.68;
+    hipsY = 0.76 + Math.abs(Math.sin(t * 4.2)) * 0.025;
+    hipsRotX = -0.22;
+    lArmX = 0.65;
+    rArmX = 0.65;
     lArmZ = 0.68 + sway;
     rArmZ = -0.68 + sway;
-    lLegX = 0.16;
-    rLegX = 0.16;
+    lElbowX = 0.55;
+    rElbowX = 0.55;
+    lLegX = 0.26;
+    rLegX = 0.26;
+    lKneeX = -0.45;
+    rKneeX = -0.45;
   } else if (mode === 'gk_dive') {
     const dir = state.diveDir || 1;
     const p = Math.min(1, state.progress || 0);
@@ -474,6 +584,8 @@ export function updatePlayerRig(rig, dt, state = {}) {
     rArmZ = -2.85 * ease;
     lLegX = -0.25 * ease;
     rLegX = 0.25 * ease;
+    lKneeX = -0.35 * ease;
+    rKneeX = -0.15 * ease;
   }
 
   // Smoothly damp every joint (silky organic motion, zero teleports!)
@@ -482,11 +594,16 @@ export function updatePlayerRig(rig, dt, state = {}) {
   rig.hips.position.y = damp(rig.hips.position.y, hipsY, blend, dt);
   rig.hips.rotation.x = damp(rig.hips.rotation.x, hipsRotX, blend, dt);
   rig.hips.rotation.y = damp(rig.hips.rotation.y, hipsRotY, blend, dt);
+  rig.hips.rotation.z = damp(rig.hips.rotation.z, hipsRotZ, blend, dt);
   rig.headGroup.rotation.x = damp(rig.headGroup.rotation.x, headRotX, blend, dt);
   rig.leftArm.rotation.x = damp(rig.leftArm.rotation.x, lArmX, blend, dt);
   rig.leftArm.rotation.z = damp(rig.leftArm.rotation.z, lArmZ, blend, dt);
   rig.rightArm.rotation.x = damp(rig.rightArm.rotation.x, rArmX, blend, dt);
   rig.rightArm.rotation.z = damp(rig.rightArm.rotation.z, rArmZ, blend, dt);
+  if (rig.leftElbow) rig.leftElbow.rotation.x = damp(rig.leftElbow.rotation.x, lElbowX, blend, dt);
+  if (rig.rightElbow) rig.rightElbow.rotation.x = damp(rig.rightElbow.rotation.x, rElbowX, blend, dt);
   rig.leftLeg.rotation.x = damp(rig.leftLeg.rotation.x, lLegX, blend, dt);
   rig.rightLeg.rotation.x = damp(rig.rightLeg.rotation.x, rLegX, blend, dt);
+  if (rig.leftKnee) rig.leftKnee.rotation.x = damp(rig.leftKnee.rotation.x, lKneeX, blend, dt);
+  if (rig.rightKnee) rig.rightKnee.rotation.x = damp(rig.rightKnee.rotation.x, rKneeX, blend, dt);
 }

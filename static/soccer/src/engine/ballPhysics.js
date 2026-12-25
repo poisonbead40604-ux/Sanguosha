@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import { GOAL_DEPTH, GOAL_H, GOAL_HALF_W, GOAL_Z, POST_RADIUS } from './netPhysics.js';
 
 export const BALL_RADIUS = 0.22;
-const GRAVITY = 9.81;
-const AIR_DRAG = 0.0145;      // Quadratic aerodynamic drag
-const MAGNUS_COEFF = 0.0112;  // Strong, physically grounded Magnus bend/dip!
-const SPIN_DECAY = 0.32;      // Gentle spin decay per second
+const GRAVITY = 12.6;         // Punchy, weighty match-ball gravity (no beach-ball float!)
+const AIR_DRAG = 0.0092;      // Heavy leather-ball momentum cuts cleanly through air
+const MAGNUS_COEFF = 0.0124;  // Crisp, weighty bend & topspin dip
+const SPIN_DECAY = 0.34;      // Natural aerodynamic spin decay per second
 
 // Compute launch velocity vector & angular velocity vector from aim, power, contact point, dominant foot & volley timing.
 // aimYawRad: 0 points straight along -Z (toward goal); negative aims left (-X), positive aims right (+X).
@@ -45,24 +45,32 @@ export function computeShotKinematics({
     pitchError = (Math.random() - 0.5) * 0.22;
   }
 
-  const effPower = Math.max(0.18, Math.min(1.08, power * powerMult));
+  const effPower = Math.max(0.18, Math.min(1.52, power * powerMult));
 
-  // Forward speed: 12 m/s (soft pass/chip) up to 34 m/s (thunderbolt!)
+  // Forward speed: 12 m/s (soft pass) -> 33.5 m/s (100% power) -> up to 44 m/s (full hold-overdrive thunderbolt!)
   // Hitting extreme top/bottom transfers slightly more energy into spin & loft rather than raw forward velocity
-  const offCenterPenalty = 1 - 0.14 * (cx * cx + cy * cy * 0.6);
-  const speed = (11.5 + effPower * 22.8) * offCenterPenalty;
+  const offCenterPenalty = 1 - 0.12 * (cx * cx + cy * cy * 0.55);
+  const speed = (11.8 + effPower * 21.8) * offCenterPenalty;
 
-  // Continuous Contact-Y -> Launch Elevation Angle mapping:
-  // cy = -1.0 (bottom) -> ~37° lofted lob
-  // cy = -0.5 (lower-mid) -> ~21° rising curler
-  // cy =  0.0 (center) -> ~11.5° driven strike
-  // cy = +0.5 (upper-mid) -> ~5.5° low stinger/dipper
-  // cy = +1.0 (top) -> ~1.5° ground-hugging dipping/bouncing daisy-cutter
-  const tLoft = (1 - cy) * 0.5; // 0 (top) -> 1 (bottom)
-  const basePitchDeg = 1.5 + Math.pow(tLoft, 1.48) * 35.5;
-  // Slightly higher loft on lower power when chipping, flatter on full-power center strikes
-  const powerPitchAdj = cy < -0.25 ? (1 - effPower) * 4.5 : effPower * 1.8;
-  const pitchRad = THREE.MathUtils.degToRad(Math.max(0.5, basePitchDeg + powerPitchAdj)) + pitchError;
+  // Grounded, weighty Contact-Y -> Launch Elevation Angle mapping (never beach-ball skyrocketing!):
+  // cy = +1.0 (top)       -> ~0.4° low ground-skimming / dipping daisy-cutter
+  // cy = +0.5 (upper-mid) -> ~1.6° driven grass-skimmer
+  // cy =  0.0 (MIDDLE)    -> ~3.8° stays low along the ground with slight hover/float!
+  // cy = -0.35 (low-mid)  -> ~9.2° rising corner strike
+  // cy = -0.70 (bottom)   -> ~16.8° curling free kick over the wall
+  // cy = -1.00 (scoop)    -> ~24.5° controlled weighted chip/lob
+  let basePitchDeg;
+  if (cy >= 0) {
+    // Upper half: 3.8° at center down to 0.4° at very top
+    basePitchDeg = 3.8 - Math.pow(cy, 1.15) * 3.4;
+  } else {
+    // Lower half: 3.8° at center rising smoothly to 24.5° at very bottom
+    const lowT = -cy; // 0 .. 1
+    basePitchDeg = 3.8 + Math.pow(lowT, 1.38) * 20.7;
+  }
+  // Heavier overdrive power drives slightly flatter so thunderbolts stay laser-like instead of skying!
+  const powerPitchAdj = cy < -0.45 ? Math.max(0, 1 - effPower) * 2.8 : -Math.max(0, effPower - 0.8) * 1.4;
+  const pitchRad = THREE.MathUtils.degToRad(Math.max(0.3, basePitchDeg + powerPitchAdj)) + pitchError;
 
   const yaw = aimYawRad + yawError;
   // Forward unit vector in world XZ: yaw=0 -> (0, 0, -1), positive yaw -> +X (right)
@@ -90,10 +98,10 @@ export function computeShotKinematics({
   const omegaY = cx * (16 + effPower * 30) * footSpinBonus;
 
   // Topspin / Backspin along the shot's local right axis:
-  // Local right axis = (cos(yaw), 0, sin(yaw))
-  // Striking top (+cy) => forward rolling topspin (negative rotation around local right axis => downward Magnus dip!)
-  // Striking bottom (-cy) => backspin (positive rotation around local right axis => upward float!)
-  const localTopBack = -cy * (14 + effPower * 24);
+  // Striking top (+cy) => strong topspin dip; striking bottom (-cy) => light controlled backspin (never floats upward like a balloon!)
+  const localTopBack = cy >= 0
+    ? -cy * (18 + effPower * 24)
+    : -cy * (6.5 + effPower * 8.5);
   const rightAxisX = Math.cos(yaw);
   const rightAxisZ = Math.sin(yaw);
 
@@ -151,9 +159,9 @@ export function simulatePreviewPoints(startPos, kinematics, steps = 28, dt = 0.0
 
     if (pos.y < BALL_RADIUS) {
       pos.y = BALL_RADIUS;
-      vel.y = Math.abs(vel.y) * 0.56;
-      vel.x *= 0.82;
-      vel.z *= 0.82;
+      vel.y = Math.abs(vel.y) * 0.46;
+      vel.x *= 0.84;
+      vel.z *= 0.84;
     }
     pts.push(pos.clone());
   }
@@ -260,25 +268,25 @@ export class BallPhysics {
       // Spin decay
       this.spin.multiplyScalar(Math.max(0, 1 - SPIN_DECAY * subDt));
 
-      // Ground / Turf bounce & grass friction
+      // Ground / Turf bounce & heavy match-ball grass friction
       if (this.pos.y < BALL_RADIUS) {
         this.pos.y = BALL_RADIUS;
-        if (this.vel.y < -0.65) {
+        if (this.vel.y < -0.78) {
           this.bounces++;
           const impactSpeed = Math.abs(this.vel.y);
-          // Topspin accelerates forward bounce slightly; backspin checks up!
-          this.vel.y = impactSpeed * 0.56;
-          this.vel.x *= 0.84;
-          this.vel.z *= 0.84;
-          this.spin.multiplyScalar(0.62);
+          // Solid, weighty turf bounce (no rubbery beach-ball bounce!)
+          this.vel.y = impactSpeed * 0.46;
+          this.vel.x *= 0.85;
+          this.vel.z *= 0.85;
+          this.spin.multiplyScalar(0.58);
           if (callbacks.onBounce) callbacks.onBounce(this.pos.clone(), impactSpeed);
         } else {
           this.vel.y = 0;
-          // Grass rolling friction
-          const fric = Math.max(0, 1 - 1.45 * subDt);
+          // Crisp grass rolling deceleration
+          const fric = Math.max(0, 1 - 1.62 * subDt);
           this.vel.x *= fric;
           this.vel.z *= fric;
-          this.spin.multiplyScalar(Math.max(0, 1 - 2.4 * subDt));
+          this.spin.multiplyScalar(Math.max(0, 1 - 2.6 * subDt));
         }
       }
 

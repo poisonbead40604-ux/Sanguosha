@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>DUEL ARENA · 2-Player Games · Wreavo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/duel.css" />
+</head>
+<body>
+  <div id="duel-app">
+    <!-- Top Bar (clean Sanguosha/Wreavo look) -->
+    <header class="topbar">
+      <div class="brand-group">
+        <a href="/" class="pill-btn" style="text-decoration:none;">← Wreavo</a>
+        <div class="brand-title">⚔️ DUEL ARENA <span class="brand-sub">2-PLAYER ARCADE</span></div>
+      </div>
+
+      <div class="topbar-center hidden" id="topbar-series">
+        <span class="series-p1" id="series-p1-name">P1</span>
+        <span class="series-score" id="series-score-val">0 — 0</span>
+        <span class="series-p2" id="series-p2-name">P2</span>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" class="pill-btn" id="btn-mute" title="Toggle Sound">🔊 Sound</button>
+        <button type="button" class="pill-btn hidden" id="btn-back-lobby">Games</button>
+        <button type="button" class="pill-btn leave-btn hidden" id="btn-leave-room">Leave</button>
+      </div>
+    </header>
+
+    <!-- LOBBY / HOME VIEW -->
+    <main id="lobby-view" class="lobby-view">
+      <div class="lobby-shell">
+        <div class="hero-card">
+          <div>
+            <h1>2-Player Challenge</h1>
+            <p class="muted">Play side-by-side on one device, challenge a smart AI bot, or duel online with a 4-letter Room Code.</p>
+          </div>
+          <div class="mode-tabs" id="mode-tabs">
+            <button type="button" class="mode-tab active" data-playmode="ai">🤖 vs AI</button>
+            <button type="button" class="mode-tab" data-playmode="local">👥 2P Same Device</button>
+            <button type="button" class="mode-tab" data-playmode="online">🌐 Online Room</button>
+          </div>
+        </div>
+
+        <!-- Online Room Strip (shown when Online Room tab active) -->
+        <section id="online-panel" class="panel hidden">
+          <div id="online-join-row" class="online-row">
+            <div class="field">
+              <label for="inp-player-name">Your Name</label>
+              <input id="inp-player-name" type="text" maxlength="20" placeholder="Wreavo" />
+            </div>
+            <button type="button" class="btn primary" id="btn-create-room">Create Room</button>
+            <div class="divider-v">OR</div>
+            <div class="field code-field">
+              <label for="inp-room-code">Room Code</label>
+              <input id="inp-room-code" type="text" maxlength="5" placeholder="ABCD" style="text-transform:uppercase;" />
+            </div>
+            <button type="button" class="btn secondary" id="btn-join-room">Join Room</button>
+          </div>
+
+          <div id="online-room-row" class="online-room-row hidden">
+            <div class="room-code-box">
+              <span class="room-code-lbl">ROOM CODE</span>
+              <span class="room-code-val" id="room-code-display">----</span>
+              <button type="button" class="pill-btn" id="btn-copy-code">Copy</button>
+            </div>
+            <div class="seat-pills" id="seat-pills"></div>
+            <div class="room-status" id="room-status-text">Share this code with Player 2!</div>
+          </div>
+          <div id="online-error" class="err-banner hidden"></div>
+        </section>
+
+        <!-- Game Picker Grid (5 Games — Soccer Pool featured first!) -->
+        <section class="panel">
+          <div class="section-head">
+            <span class="section-label">SELECT A GAME</span>
+            <span class="section-hint" id="mode-hint-text">Pick any game to play immediately against AI</span>
+          </div>
+
+          <div class="games-grid" id="games-grid">
+            <button type="button" class="game-card featured active" data-game="soccer_pool">
+              <div class="game-badge">⭐ FEATURED</div>
+              <div class="game-icon soccer-bg">⚽</div>
+              <div class="game-info">
+                <div class="game-name">Soccer Pool</div>
+                <div class="game-desc">Turn-based 5v5 billiards soccer! Drag any disc back to aim, bounce bank shots off rails, and slam the ball into the net. First to 3 goals.</div>
+                <div class="game-meta">Drag &amp; Flick • Real Billiards Momentum</div>
+              </div>
+              <span class="card-play-pill">Play →</span>
+            </button>
+
+            <button type="button" class="game-card" data-game="air_hockey">
+              <div class="game-icon hockey-bg">🏒</div>
+              <div class="game-info">
+                <div class="game-name">Air Hockey</div>
+                <div class="game-desc">High-speed neon ice table with real striker impulse physics and crisp wall rebounds. First to 7 goals.</div>
+                <div class="game-meta">Mouse / Touch / WASD + Arrows</div>
+              </div>
+              <span class="card-play-pill">Play →</span>
+            </button>
+
+            <button type="button" class="game-card" data-game="ping_pong">
+              <div class="game-icon pong-bg">🏓</div>
+              <div class="game-info">
+                <div class="game-name">Ping Pong</div>
+                <div class="game-desc">3D-arc table tennis with real bounces, paddle sidespin curve, and fast rallies over the net. First to 7 points.</div>
+                <div class="game-meta">Spin &amp; Smash Physics</div>
+              </div>
+              <span class="card-play-pill">Play →</span>
+            </button>
+
+            <button type="button" class="game-card" data-game="tennis">
+              <div class="game-icon tennis-bg">🎾</div>
+              <div class="game-info">
+                <div class="game-name">Tennis</div>
+                <div class="game-desc">Full court movement with 1-bounce rules, directional groundstrokes, net volleys, and high lobs. Tiebreak to 7.</div>
+                <div class="game-meta">Move + Swing / Lob • 1-Bounce Rule</div>
+              </div>
+              <span class="card-play-pill">Play →</span>
+            </button>
+
+            <button type="button" class="game-card" data-game="connect4">
+              <div class="game-icon c4-bg">🔴</div>
+              <div class="game-info">
+                <div class="game-name">Connect 4</div>
+                <div class="game-desc">Classic 7×6 tactical drop grid with gravity bounce physics and a smart minimax opponent.</div>
+                <div class="game-meta">Click Column to Drop</div>
+              </div>
+              <span class="card-play-pill">Play →</span>
+            </button>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- GAME ARENA VIEW -->
+    <main id="arena-view" class="arena-view hidden">
+      <div class="arena-hud">
+        <div class="hud-side p1-side">
+          <span class="hud-dot blue"></span>
+          <span class="hud-name" id="hud-p1-name">Player 1</span>
+          <span class="hud-score" id="hud-p1-score">0</span>
+        </div>
+
+        <div class="hud-center">
+          <div class="hud-game-title" id="hud-game-title">SOCCER POOL</div>
+          <div class="hud-status" id="hud-status-line">Blue's Turn — Drag any blue striker!</div>
+        </div>
+
+        <div class="hud-side p2-side">
+          <span class="hud-score" id="hud-p2-score">0</span>
+          <span class="hud-name" id="hud-p2-name">AI Bot</span>
+          <span class="hud-dot red"></span>
+        </div>
+      </div>
+
+      <div class="canvas-stage" id="canvas-stage">
+        <canvas id="duel-canvas"></canvas>
+
+        <!-- Dramatic Flash Banner (GOAL! / ACE! / MATCH POINT!) -->
+        <div id="arena-banner" class="arena-banner hidden">
+          <div id="arena-banner-big" class="arena-banner-big">GOAL!</div>
+          <div id="arena-banner-sub" class="arena-banner-sub">Blue scores!</div>
+        </div>
+
+        <!-- Match Over Modal -->
+        <div id="gameover-overlay" class="gameover-overlay hidden">
+          <div class="gameover-card">
+            <div class="go-kicker" id="go-kicker">MATCH COMPLETE</div>
+            <h2 id="go-title">BLUE WINS!</h2>
+            <p class="muted" id="go-reason">Final Score: 3 — 1</p>
+            <div class="go-actions">
+              <button type="button" class="btn primary" id="btn-rematch">Play Again</button>
+              <button type="button" class="btn secondary" id="btn-switch-game">Switch Game</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="arena-controls-bar" id="arena-controls-bar">
+        Drag any Blue disc backward and release to shoot. Bank shots off the walls!
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="/static/duel/app.js"></script>
+</body>
+</html>

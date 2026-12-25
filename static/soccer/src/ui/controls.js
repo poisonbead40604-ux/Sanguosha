@@ -59,11 +59,15 @@ export class ShotControls {
     // Live keyboard dribbling keys (WASD / Arrow Keys)
     this.keys = { up: false, down: false, left: false, right: false };
 
-    // Step 2 state
+    // Step 2 state + Hold-to-Overcharge extra power!
     this.contactX = 0;
-    this.contactY = -0.12;
+    this.contactY = 0.0;
     this.ballScreen = { cx: 400, cy: 300, radiusPx: 110, width: 800, height: 600 };
     this.strikePointerDown = false;
+    this.lockedBasePower = 0.7;
+    this.holdBonusPower = 0;
+    this.maxHoldBonus = 0.45; // Hold left-click on ball to boost up to +45% OVERDRIVE power (145% total)!
+    this.holdChargeRate = 0.42; // Full overdrive in ~1.07s of holding
 
     this._bindEvents();
   }
@@ -85,17 +89,32 @@ export class ShotControls {
     if (this.strikeOverlayEl) this.strikeOverlayEl.classList.add('hidden');
   }
 
-  setStep2StrikeFocus(lockedPower, defaultCx = 0, defaultCy = -0.15) {
+  setStep2StrikeFocus(lockedPower, defaultCx = 0, defaultCy = 0.0) {
     this.mode = 'strike_focus';
     this.pointerDown = false;
     this.draggingShot = false;
     this.strikePointerDown = false;
+    this.lockedBasePower = lockedPower;
+    this.holdBonusPower = 0;
     this.contactX = defaultCx;
     this.contactY = defaultCy;
 
     if (this.strikeOverlayEl) this.strikeOverlayEl.classList.remove('hidden');
-    if (this.strikeLockedPowerEl) this.strikeLockedPowerEl.textContent = `${Math.round(lockedPower * 100)}%`;
-    if (this.strikeLiveLabelEl) this.strikeLiveLabelEl.textContent = describeShotType(this.contactX, this.contactY);
+    this._refreshStrikePowerLabel();
+    if (this.strikeLiveLabelEl) this.strikeLiveLabelEl.textContent = `${describeShotType(this.contactX, this.contactY)} • Hold click for EXTRA power`;
+  }
+
+  _refreshStrikePowerLabel() {
+    if (!this.strikeLockedPowerEl) return;
+    const totalPct = Math.round((this.lockedBasePower + this.holdBonusPower) * 100);
+    if (this.holdBonusPower > 0.01) {
+      const bonusPct = Math.round(this.holdBonusPower * 100);
+      this.strikeLockedPowerEl.textContent = `${totalPct}% (+${bonusPct}%)`;
+      this.strikeLockedPowerEl.style.color = this.holdBonusPower > 0.25 ? '#fb7185' : '#facc15';
+    } else {
+      this.strikeLockedPowerEl.textContent = `${totalPct}%`;
+      this.strikeLockedPowerEl.style.color = '';
+    }
   }
 
   disable() {
@@ -133,8 +152,13 @@ export class ShotControls {
     return { x, z, active: len > 0 };
   }
 
-  // Called every animation frame: powers INFINITE screen-edge charging so you ALWAYS easily reach 100%!
+  // Called every animation frame: powers INFINITE screen-edge charging in Step 1 AND hold-to-overcharge in Step 2!
   update(dt) {
+    if (this.mode === 'strike_focus' && this.strikePointerDown) {
+      this.holdBonusPower = Math.min(this.maxHoldBonus, this.holdBonusPower + dt * this.holdChargeRate);
+      this._refreshStrikePowerLabel();
+      return;
+    }
     if (this.mode !== 'aim_pull' || !this.draggingShot) return;
 
     const h = window.innerHeight;
@@ -219,7 +243,10 @@ export class ShotControls {
       this.contactY = ry;
     }
     if (this.strikeLiveLabelEl) {
-      this.strikeLiveLabelEl.textContent = describeShotType(this.contactX, this.contactY);
+      const shotText = describeShotType(this.contactX, this.contactY);
+      this.strikeLiveLabelEl.textContent = this.strikePointerDown
+        ? `⚡ CHARGING ${shotText}... Release to FIRE!`
+        : `${shotText} • Hold click for EXTRA power`;
     }
   }
 
@@ -324,23 +351,30 @@ export class ShotControls {
       if (this.mode !== 'strike_focus') return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       this.strikePointerDown = true;
+      this.holdBonusPower = 0;
       this._mapClientToBallContact(e.clientX, e.clientY);
+      this._refreshStrikePowerLabel();
       try { this.strikeOverlayCanvas.setPointerCapture(e.pointerId); } catch {}
     });
 
-    this.strikeOverlayCanvas.addEventListener('pointerup', (e) => {
+    const releaseStrike = (e) => {
       if (this.mode !== 'strike_focus' || !this.strikePointerDown) return;
       this.strikePointerDown = false;
       try { this.strikeOverlayCanvas.releasePointerCapture(e.pointerId); } catch {}
       this._mapClientToBallContact(e.clientX, e.clientY);
+      const bonusPower = this.holdBonusPower;
+      this.holdBonusPower = 0;
 
       if (this.onConfirmStrike) {
         this.onConfirmStrike({
           contactX: this.contactX,
           contactY: this.contactY,
+          extraPower: bonusPower,
         });
       }
-    });
+    };
+    this.strikeOverlayCanvas.addEventListener('pointerup', releaseStrike);
+    this.strikeOverlayCanvas.addEventListener('pointercancel', releaseStrike);
 
     const btnReAim = document.getElementById('btn-reaim');
     if (btnReAim) {
@@ -411,15 +445,37 @@ export class ShotControls {
 
     const dotX = cx + this.contactX * R;
     const dotY = cy - this.contactY * R;
+    const chargeFrac = Math.min(1, this.holdBonusPower / this.maxHoldBonus);
+
+    // Glowing Hold-to-Overcharge ring around the ball + reticle!
+    if (this.strikePointerDown || chargeFrac > 0.01) {
+      const startAng = -Math.PI / 2;
+      const endAng = startAng + Math.PI * 2 * Math.max(0.03, chargeFrac);
+      ctx.beginPath();
+      ctx.arc(cx, cy, R + 16, startAng, endAng);
+      ctx.strokeStyle = chargeFrac > 0.68 ? '#f43f5e' : '#facc15';
+      ctx.lineWidth = 5 + chargeFrac * 3;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(dotX, dotY, 19 + chargeFrac * 14, 0, Math.PI * 2);
+      ctx.strokeStyle = chargeFrac > 0.68 ? 'rgba(244, 63, 94, 0.85)' : 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    const jitter = this.strikePointerDown ? (Math.random() - 0.5) * (1.2 + chargeFrac * 4.2) : 0;
+    const jitterY = this.strikePointerDown ? (Math.random() - 0.5) * (1.2 + chargeFrac * 4.2) : 0;
 
     ctx.beginPath();
-    ctx.arc(dotX, dotY, 17, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
+    ctx.arc(dotX + jitter, dotY + jitterY, 17 + chargeFrac * 5, 0, Math.PI * 2);
+    ctx.fillStyle = chargeFrac > 0.5 ? 'rgba(244, 63, 94, 0.35)' : 'rgba(239, 68, 68, 0.25)';
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(dotX, dotY, 8.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#ef4444';
+    ctx.arc(dotX + jitter, dotY + jitterY, 8.5 + chargeFrac * 2, 0, Math.PI * 2);
+    ctx.fillStyle = chargeFrac > 0.68 ? '#f43f5e' : '#ef4444';
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2.5;

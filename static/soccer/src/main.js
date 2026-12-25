@@ -62,6 +62,9 @@ const appState = {
   playerStrikeSpot: new THREE.Vector3(),
   dribbleTarget: null,       // THREE.Vector3 when player clicks grass to dribble
   isDribbling: false,
+  hasStartedDribble: false,
+  dribbleVelX: 0,
+  dribbleVelZ: 0,
   dribbleCooldown: 0,
   activeCarrierIdx: 0,       // Index in appState.actors.team who currently holds possession (0 = user's Career Superstar!)
   lastPasserIdx: -1,         // Index of player who passed the ball (for Assist credit!)
@@ -455,19 +458,22 @@ function positionCarrierForStrike(carrier, targetX, targetZ, distanceBehind = 1.
   if (!carrier) return;
   const toDir = new THREE.Vector3(targetX - ballPhys.pos.x, 0, targetZ - ballPhys.pos.z).normalize();
   const faceAngle = Math.atan2(toDir.x, toDir.z);
-  const stanceSide = carrier.rig.dominantFoot === 'left' ? 0.58 : -0.58;
+  const isLeft = carrier.rig.dominantFoot === 'left';
+  // Plant standing foot just beside the ball so the striking boot swings DIRECTLY through ball center!
+  const strikeSide = isLeft ? 0.16 : -0.16;
+  const runSide = isLeft ? 0.56 : -0.56;
   const rightPerpX = Math.cos(faceAngle + Math.PI);
   const rightPerpZ = -Math.sin(faceAngle + Math.PI);
 
   appState.playerStrikeSpot.set(
-    ballPhys.pos.x - toDir.x * 0.50 + rightPerpX * (stanceSide * 0.52),
+    ballPhys.pos.x - toDir.x * 0.42 + rightPerpX * strikeSide,
     0,
-    ballPhys.pos.z - toDir.z * 0.50 + rightPerpZ * (stanceSide * 0.52)
+    ballPhys.pos.z - toDir.z * 0.42 + rightPerpZ * strikeSide
   );
   appState.playerRunStart.set(
-    ballPhys.pos.x - toDir.x * distanceBehind + rightPerpX * stanceSide,
+    ballPhys.pos.x - toDir.x * distanceBehind + rightPerpX * runSide,
     0,
-    ballPhys.pos.z - toDir.z * distanceBehind + rightPerpZ * stanceSide
+    ballPhys.pos.z - toDir.z * distanceBehind + rightPerpZ * runSide
   );
   carrier.rig.root.position.copy(appState.playerRunStart);
   carrier.rig.root.rotation.y = faceAngle + Math.PI;
@@ -481,6 +487,9 @@ function loadScenario(sc) {
   appState.preStrikeTimer = 0;
   appState.dribbleTarget = null;
   appState.isDribbling = false;
+  appState.hasStartedDribble = false;
+  appState.dribbleVelX = 0;
+  appState.dribbleVelZ = 0;
   appState.dribbleCooldown = 0;
   appState.activeCarrierIdx = 0;
   appState.lastPasserIdx = -1;
@@ -574,7 +583,7 @@ function loadScenario(sc) {
     rig.root.position.set(d.x, 0, d.z);
     rig.root.rotation.y = Math.PI;
     stadium.addEntity(rig.root);
-    return { rig, data: d, homeX: d.x, homeZ: d.z };
+    return { rig, data: d, homeX: d.x, homeZ: d.z, lungeTimer: 0 };
   });
 
   appState.actors = { team, gk: gkRig, defenders };
@@ -677,7 +686,7 @@ function handleAimPreviewUpdate(aim) {
     aimYawRad: aim.aimYawRad,
     power: aim.power,
     contactX: 0,
-    contactY: -0.1,
+    contactY: 0.0,
     dominantFoot: domFoot,
     volleyQuality: 'stationary',
   });
@@ -711,14 +720,14 @@ function handleLockAimEnterStrikeFocus({ aimYawRad, power }) {
   // Zoom smoothly down into the close-up grassy ball-focus view!
   stadium.setStrikeFocusCamera(ballPhys.pos, aimYawRad);
 
-  const defC = sc.suggestedContact || { cx: 0, cy: -0.15 };
+  const defC = sc.suggestedContact || { cx: 0, cy: 0.0 };
   shotControls.setStep2StrikeFocus(power, defC.cx, defC.cy);
 
   if (sc.isMovingBall) {
     shotControls.updateVolleyMeter(true, 0, sc.movingPath.sweetMin, sc.movingPath.sweetMax);
-    document.getElementById('hud-scenario-hint').textContent = 'Tap the ball inside the green Sweet Spot!';
+    document.getElementById('hud-scenario-hint').textContent = 'Tap or hold ball in green Sweet Spot!';
   } else {
-    document.getElementById('hud-scenario-hint').textContent = 'Tap where to strike the ball';
+    document.getElementById('hud-scenario-hint').textContent = 'Click ball to strike • Hold left-click for OVERDRIVE power!';
   }
 }
 
@@ -747,7 +756,7 @@ function handleReAimBackToStep1() {
 }
 
 // End of Step 2 -> Exit smoothly back to the High Camera, run up, and watch the player STRIKE the ball!
-function handleConfirmStrikeOnBall({ contactX, contactY }) {
+function handleConfirmStrikeOnBall({ contactX, contactY, extraPower = 0 }) {
   const sc = appState.scenario;
   if (!sc || appState.scenarioPhase !== 'strike_focus' || !appState.lockedShot) return;
 
@@ -770,9 +779,11 @@ function handleConfirmStrikeOnBall({ contactX, contactY }) {
     }
   }
 
+  const totalPower = Math.min(1.48, appState.lockedShot.power + Math.max(0, extraPower));
+
   appState.pendingStrike = {
     aimYawRad: appState.lockedShot.aimYawRad,
-    power: appState.lockedShot.power,
+    power: totalPower,
     contactX,
     contactY,
     volleyQuality,
@@ -784,11 +795,11 @@ function handleConfirmStrikeOnBall({ contactX, contactY }) {
     carrier.rig.root.visible = true;
     const dirX = Math.sin(appState.lockedShot.aimYawRad);
     const dirZ = -Math.cos(appState.lockedShot.aimYawRad);
-    positionCarrierForStrike(carrier, ballPhys.pos.x + dirX * 10, ballPhys.pos.z + dirZ * 10, 1.75);
+    positionCarrierForStrike(carrier, ballPhys.pos.x + dirX * 10, ballPhys.pos.z + dirZ * 10, 1.92);
   }
   stadium.setAimCamera(ballPhys.pos, false);
   appState.scenarioPhase = 'pre_strike_exit';
-  appState.preStrikeDuration = 0.48;
+  appState.preStrikeDuration = 0.54;
   appState.preStrikeTimer = appState.preStrikeDuration;
   document.getElementById('hud-scenario-hint').textContent = '';
 }
@@ -1348,26 +1359,38 @@ function animate(now) {
 
       if (movingNow && carrier) {
         appState.isDribbling = true;
-        const dribbleSpeed = 6.9;
+        appState.hasStartedDribble = true;
+        const maxDribbleSpeed = 5.65; // Realistic ball-at-feet speed (harder to just blow past defenders!)
+        // Momentum & turning inertia: sharp direction changes briefly slow you like real footwork!
+        const targetVx = moveX * maxDribbleSpeed;
+        const targetVz = moveZ * maxDribbleSpeed;
+        const accel = 1 - Math.exp(-6.4 * dt);
+        appState.dribbleVelX = THREE.MathUtils.lerp(appState.dribbleVelX, targetVx, accel);
+        appState.dribbleVelZ = THREE.MathUtils.lerp(appState.dribbleVelZ, targetVz, accel);
+        const curSpd = Math.hypot(appState.dribbleVelX, appState.dribbleVelZ);
+
         const cp = carrier.rig.root.position;
-        cp.x = Math.max(-32, Math.min(32, cp.x + moveX * dribbleSpeed * dt));
-        cp.z = Math.max(GOAL_Z + 2.2, Math.min(20, cp.z + moveZ * dribbleSpeed * dt));
+        cp.x = Math.max(-32, Math.min(32, cp.x + appState.dribbleVelX * dt));
+        cp.z = Math.max(GOAL_Z + 2.2, Math.min(20, cp.z + appState.dribbleVelZ * dt));
 
-        // Smoothly rotate carrier in dribble direction
-        const runYaw = Math.atan2(moveX, moveZ) + Math.PI;
+        // Smoothly rotate carrier along velocity vector
+        const faceDirX = curSpd > 0.3 ? appState.dribbleVelX / curSpd : moveX;
+        const faceDirZ = curSpd > 0.3 ? appState.dribbleVelZ / curSpd : moveZ;
+        const runYaw = Math.atan2(faceDirX, faceDirZ) + Math.PI;
         const diff = Math.atan2(Math.sin(runYaw - carrier.rig.root.rotation.y), Math.cos(runYaw - carrier.rig.root.rotation.y));
-        carrier.rig.root.rotation.y += diff * (1 - Math.exp(-13 * dt));
-        updatePlayerRig(carrier.rig, dt, { mode: 'run', speed: 12.5 });
+        carrier.rig.root.rotation.y += diff * (1 - Math.exp(-10.5 * dt));
+        updatePlayerRig(carrier.rig, dt, { mode: 'run', speed: 8.5 + curSpd * 0.85 });
 
-        // Keep ball tapped smoothly ~0.62m ahead of carrier's feet with rolling spin!
-        const tapBob = 0.56 + Math.abs(Math.sin(timeSec * 12)) * 0.22;
-        const targetBX = cp.x + moveX * tapBob;
-        const targetBZ = cp.z + moveZ * tapBob;
-        ballPhys.pos.x = THREE.MathUtils.lerp(ballPhys.pos.x, targetBX, 1 - Math.exp(-16 * dt));
-        ballPhys.pos.z = THREE.MathUtils.lerp(ballPhys.pos.z, targetBZ, 1 - Math.exp(-16 * dt));
+        // Realistic foot-touch dribble spacing (ball pushes ahead on each touch so defenders can poke it if you run straight at them!)
+        const tapCycle = Math.abs(Math.sin(timeSec * 9.5));
+        const tapDist = 0.62 + tapCycle * 0.44;
+        const targetBX = cp.x + faceDirX * tapDist;
+        const targetBZ = cp.z + faceDirZ * tapDist;
+        ballPhys.pos.x = THREE.MathUtils.lerp(ballPhys.pos.x, targetBX, 1 - Math.exp(-12 * dt));
+        ballPhys.pos.z = THREE.MathUtils.lerp(ballPhys.pos.z, targetBZ, 1 - Math.exp(-12 * dt));
         ballPhys.pos.y = BALL_RADIUS;
-        const rollAxis = new THREE.Vector3(moveZ, 0, -moveX).normalize();
-        ballPhys.quat.premultiply(new THREE.Quaternion().setFromAxisAngle(rollAxis, (dribbleSpeed / BALL_RADIUS) * dt));
+        const rollAxis = new THREE.Vector3(faceDirZ, 0, -faceDirX).normalize();
+        ballPhys.quat.premultiply(new THREE.Quaternion().setFromAxisAngle(rollAxis, (curSpd / BALL_RADIUS) * dt));
         stadium.syncBall(ballPhys.pos, ballPhys.quat);
 
         // Glide high camera & baseYaw smoothly along with your dribble!
@@ -1375,6 +1398,8 @@ function animate(now) {
         shotControls.baseYaw = Math.atan2(0 - ballPhys.pos.x, -(GOAL_Z - ballPhys.pos.z));
       } else if (carrier) {
         appState.isDribbling = false;
+        appState.dribbleVelX *= Math.exp(-9 * dt);
+        appState.dribbleVelZ *= Math.exp(-9 * dt);
         updatePlayerRig(carrier.rig, dt, aim.isDragging ? { mode: 'windup', power: aim.power } : { mode: 'idle' });
       }
 
@@ -1400,48 +1425,85 @@ function animate(now) {
         }
       });
 
-      // Defenders press when you dribble (fair, beatable speed so skillful dribbling weaves past them!)
-      if (appState.isDribbling && carrier) {
+      // Aggressive, smart 2-man pressing & lunge-tackling defenders (dribbling actually takes real skill!)
+      const defendersActive = sc.allowDribble && carrier && (appState.isDribbling || (appState.hasStartedDribble && !aim.isDragging));
+      if (defendersActive) {
         const cp = carrier.rig.root.position;
-        // Find closest non-wall defender to press the ball carrier
-        let closestDef = null;
-        let closestDist = 999;
-        for (const def of appState.actors.defenders) {
-          if (def.data.isWall) continue;
-          const d = Math.hypot(cp.x - def.rig.root.position.x, cp.z - def.rig.root.position.z);
-          if (d < closestDist) {
-            closestDist = d;
-            closestDef = def;
-          }
-        }
+        const predBallX = ballPhys.pos.x + appState.dribbleVelX * 0.26;
+        const predBallZ = ballPhys.pos.z + appState.dribbleVelZ * 0.26;
+
+        // Rank non-wall defenders by distance to pick Primary Presser + Secondary Cover Defender!
+        const ranked = appState.actors.defenders
+          .filter((def) => !def.data.isWall)
+          .map((def) => ({
+            def,
+            dist: Math.hypot(cp.x - def.rig.root.position.x, cp.z - def.rig.root.position.z),
+          }))
+          .sort((a, b) => a.dist - b.dist);
+
+        const primaryDef = ranked[0]?.def || null;
+        const coverDef = ranked[1]?.def || null;
+
         for (const def of appState.actors.defenders) {
           if (def.data.isWall) continue;
           const dp = def.rig.root.position;
-          const isPresser = def === closestDef;
-          const tx = isPresser ? cp.x : THREE.MathUtils.lerp(def.homeX, cp.x, 0.25);
-          const tz = isPresser ? cp.z : Math.max(GOAL_Z + 6.5, Math.min(def.homeZ, cp.z - 4.5));
-          const dx = tx - dp.x;
-          const dz = tz - dp.z;
-          const d = Math.hypot(dx, dz);
-          if (d > 0.4) {
-            const spd = isPresser ? 4.65 : 3.2;
-            dp.x += (dx / d) * Math.min(d, spd * dt);
-            dp.z += (dz / d) * Math.min(d, spd * dt);
-            const yaw = Math.atan2(dx, dz) + Math.PI;
-            const diff = Math.atan2(Math.sin(yaw - def.rig.root.rotation.y), Math.cos(yaw - def.rig.root.rotation.y));
-            def.rig.root.rotation.y += diff * (1 - Math.exp(-8 * dt));
-            updatePlayerRig(def.rig, dt, { mode: 'run', speed: isPresser ? 10.5 : 8.0 });
+          const isPrimary = def === primaryDef;
+          const isCover = def === coverDef;
+
+          let tx, tz, spd;
+          if (isPrimary) {
+            // Primary presser anticipates your movement & closes down fast!
+            tx = predBallX;
+            tz = predBallZ;
+            spd = 5.55;
+          } else if (isCover) {
+            // Cover defender aggressively shuts down the goal-side lane!
+            tx = THREE.MathUtils.lerp(predBallX, 0, 0.28);
+            tz = Math.max(GOAL_Z + 5.5, predBallZ - 3.0);
+            spd = 4.75;
           } else {
-            updatePlayerRig(def.rig, dt, { mode: 'idle' });
+            tx = THREE.MathUtils.lerp(def.homeX, cp.x, 0.42);
+            tz = Math.max(GOAL_Z + 6.0, Math.min(def.homeZ, cp.z - 4.0));
+            spd = 3.9;
           }
-          // Tackle check!
-          if (Math.hypot(ballPhys.pos.x - dp.x, ballPhys.pos.z - dp.z) < 0.88) {
+
+          const distToBall = Math.hypot(ballPhys.pos.x - dp.x, ballPhys.pos.z - dp.z);
+          // Smart lunge tackle when defender closes inside 1.65m!
+          if ((isPrimary || isCover) && distToBall < 1.65 && distToBall > 0.2) {
+            const lx = (ballPhys.pos.x - dp.x) / distToBall;
+            const lz = (ballPhys.pos.z - dp.z) / distToBall;
+            dp.x += lx * Math.min(distToBall, 6.4 * dt);
+            dp.z += lz * Math.min(distToBall, 6.4 * dt);
+            const yaw = Math.atan2(lx, lz) + Math.PI;
+            const diff = Math.atan2(Math.sin(yaw - def.rig.root.rotation.y), Math.cos(yaw - def.rig.root.rotation.y));
+            def.rig.root.rotation.y += diff * (1 - Math.exp(-14 * dt));
+            updatePlayerRig(def.rig, dt, { mode: 'tackle' });
+          } else {
+            const dx = tx - dp.x;
+            const dz = tz - dp.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 0.35) {
+              dp.x += (dx / d) * Math.min(d, spd * dt);
+              dp.z += (dz / d) * Math.min(d, spd * dt);
+              const yaw = Math.atan2(dx, dz) + Math.PI;
+              const diff = Math.atan2(Math.sin(yaw - def.rig.root.rotation.y), Math.cos(yaw - def.rig.root.rotation.y));
+              def.rig.root.rotation.y += diff * (1 - Math.exp(-10 * dt));
+              updatePlayerRig(def.rig, dt, { mode: 'run', speed: isPrimary ? 12.2 : 9.8 });
+            } else {
+              updatePlayerRig(def.rig, dt, { mode: 'idle' });
+            }
+          }
+
+          // Tighter, realistic tackle reach!
+          const postDist = Math.hypot(ballPhys.pos.x - dp.x, ballPhys.pos.z - dp.z);
+          if (postDist < 1.08) {
             shotControls.disable();
             appState.dribbleTarget = null;
             appState.isDribbling = false;
             stadium.setTargetRing(0, 0, 0x4ade80, false);
             stadium.updateTeammateRings([]);
-            sfx.playKick(0.55, 'normal');
+            sfx.playKick(0.6, 'normal');
+            stadium.spawnGrassSpray(ballPhys.pos, 10, 0.8);
             resolveScenarioOutcome('tackled');
             break;
           }
@@ -1482,13 +1544,15 @@ function animate(now) {
       }
     }
 
-    // 3. Exit Back Up to Original High Camera + Fluid Athletic Run-Up -> Watch Player Strike the Ball!
+    // 3. Athletic Run-Up -> Plant Foot & Cock Leg -> Explosive Boot-to-Ball Impact -> Launch on Exact Contact!
     if (appState.scenarioPhase === 'pre_strike_exit') {
       appState.preStrikeTimer -= dt;
       const elapsed = appState.preStrikeDuration - appState.preStrikeTimer;
       const u = Math.max(0, Math.min(1, elapsed / appState.preStrikeDuration));
-      const easeU = u * u * (3 - 2 * u);
-      const pWind = appState.pendingStrike ? appState.pendingStrike.power : 0.7;
+      // Reach plant spot right around u = 0.78, then plant firmly while whipping boot through the ball!
+      const moveU = Math.min(1, u / 0.82);
+      const easeU = moveU * moveU * (3 - 2 * moveU);
+      const pWind = appState.pendingStrike ? appState.pendingStrike.power : 0.75;
 
       if (carrier) {
         carrier.rig.root.position.lerpVectors(
@@ -1496,10 +1560,14 @@ function animate(now) {
           appState.playerStrikeSpot,
           easeU
         );
-        if (u < 0.65) {
-          updatePlayerRig(carrier.rig, dt, { mode: 'run', speed: 13 });
-        } else {
+        if (u < 0.50) {
+          updatePlayerRig(carrier.rig, dt, { mode: 'run', speed: 13.5 });
+        } else if (u < 0.78) {
           updatePlayerRig(carrier.rig, dt, { mode: 'windup', power: pWind });
+        } else {
+          // Explosive downswing from u = 0.78 -> 1.00 so boot connects squarely with ball right at launch!
+          const impactU = (u - 0.78) / 0.22;
+          updatePlayerRig(carrier.rig, dt, { mode: 'kick_impact', progress: impactU });
         }
       }
       if (appState.actors.gk) {
@@ -1575,8 +1643,8 @@ function animate(now) {
             member.kickTimer = Math.min(1, member.kickTimer + dt * 2.6);
             updatePlayerRig(member.rig, dt, { mode: 'kick', progress: member.kickTimer });
           } else if (appState.kickAnimTimer > 0 && appState.kickAnimTimer < 1) {
-            appState.kickAnimTimer = Math.min(1, appState.kickAnimTimer + dt * 2.2);
-            updatePlayerRig(member.rig, dt, { mode: 'kick', progress: appState.kickAnimTimer });
+            appState.kickAnimTimer = Math.min(1, appState.kickAnimTimer + dt * 2.1);
+            updatePlayerRig(member.rig, dt, { mode: 'kick_follow', progress: appState.kickAnimTimer });
           } else {
             updatePlayerRig(member.rig, dt, { mode: 'idle' });
           }

@@ -18,6 +18,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from server import db
+from server.duel_engine import DuelRoom, gen_duel_code
 from server.engine import Room, gen_room_code
 from server.manhunt_engine import ManhuntRoom, gen_manhunt_code
 from server.roster import ROSTER_BY_ID
@@ -33,6 +34,8 @@ MANHUNT_CONNS: dict[str, dict[str, WebSocket]] = {}
 MANHUNT_WS_LOCKS: dict[int, asyncio.Lock] = {}
 MANHUNT_EMPTY_CLEANUP: dict[str, asyncio.Task] = {}
 MANHUNT_RETURN_TASKS: dict[str, asyncio.Task] = {}
+DUEL_ROOMS: dict[str, DuelRoom] = {}
+DUEL_CONNS: dict[str, dict[str, WebSocket]] = {}
 PHOTO_CACHE: dict[str, str | None] = {}
 ONLINE_USERS: dict[int, set[WebSocket]] = {}
 
@@ -284,6 +287,10 @@ async def sanguosha_app(request):
 
 async def soccer_app(request):
     return FileResponse(STATIC_DIR / "soccer" / "index.html")
+
+
+async def duel_app(request):
+    return FileResponse(STATIC_DIR / "duel.html")
 
 
 async def server_info(request):
@@ -913,10 +920,176 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 await broadcast_manhunt(room)
 
 
+async def broadcast_duel(room: DuelRoom):
+    conns = DUEL_CONNS.get(room.code, {})
+    items = list(conns.items())
+    if not items:
+        return
+    results = await asyncio.gather(
+        *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid))) for pid, ws in items),
+        return_exceptions=True,
+    )
+    for (pid, ws), status in zip(items, results):
+        if status == "dead":
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            MANHUNT_WS_LOCKS.pop(id(ws), None)
+
+
+async def relay_duel_packet(room: DuelRoom, sender_pid: str, payload: dict, include_sender: bool = False):
+    conns = DUEL_CONNS.get(room.code, {})
+    txt = json.dumps(payload)
+    targets = [(pid, ws) for pid, ws in list(conns.items()) if include_sender or pid != sender_pid]
+    if not targets:
+        return
+    results = await asyncio.gather(
+        *(_send_ws_safe(ws, txt) for _, ws in targets),
+        return_exceptions=True,
+    )
+    for (pid, ws), status in zip(targets, results):
+        if status == "dead":
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            MANHUNT_WS_LOCKS.pop(id(ws), None)
+
+
+async def ws_duel_endpoint(ws: WebSocket):
+    await ws.accept()
+    room: DuelRoom | None = None
+    player_id: str | None = None
+
+    async def send_err(msg: str):
+        await _send_ws_safe(ws, json.dumps({"type": "error", "message": msg}))
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            data = json.loads(raw)
+            action = data.get("action")
+
+            if action == "ping":
+                await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                continue
+
+            if action == "create_room":
+                code = gen_duel_code(set(DUEL_ROOMS.keys()))
+                room = DuelRoom(code=code)
+                if data.get("game_id"):
+                    room.set_game(str(data.get("game_id")))
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                pname = auth_user["username"] if auth_user else str(data.get("name", "Player 1"))
+                uid = auth_user["id"] if auth_user else None
+                p = room.add_player(pname, user_id=uid)
+                player_id = p.id
+                DUEL_ROOMS[code] = room
+                DUEL_CONNS[code] = {player_id: ws}
+                await broadcast_duel(room)
+                continue
+
+            if action == "join_room":
+                code = str(data.get("code", "")).strip().upper()
+                target = DUEL_ROOMS.get(code)
+                if not target:
+                    await send_err(f"Room '{code}' not found.")
+                    continue
+                if len(target.players) >= 2:
+                    await send_err("Room is full (2 players max).")
+                    continue
+                room = target
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                pname = auth_user["username"] if auth_user else str(data.get("name", "Player 2"))
+                uid = auth_user["id"] if auth_user else None
+                p = room.add_player(pname, user_id=uid)
+                player_id = p.id
+                DUEL_CONNS.setdefault(code, {})[player_id] = ws
+                await broadcast_duel(room)
+                continue
+
+            if not room or not player_id:
+                await send_err("Create or join a room first.")
+                continue
+
+            if action == "leave_room":
+                conns = DUEL_CONNS.get(room.code, {})
+                if conns.get(player_id) is ws:
+                    conns.pop(player_id, None)
+                room.remove_player(player_id)
+                player_id = None
+                if not conns or not room.players:
+                    DUEL_ROOMS.pop(room.code, None)
+                    DUEL_CONNS.pop(room.code, None)
+                else:
+                    room.return_to_lobby()
+                    await broadcast_duel(room)
+                room = None
+                continue
+
+            if action == "select_game":
+                err = room.set_game(str(data.get("game_id", "")))
+                if err:
+                    await send_err(err)
+                else:
+                    await broadcast_duel(room)
+                continue
+
+            if action == "start_match":
+                err = room.start_match(data.get("game_id"))
+                if err:
+                    await send_err(err)
+                else:
+                    await broadcast_duel(room)
+                continue
+
+            if action == "return_lobby":
+                room.return_to_lobby()
+                await broadcast_duel(room)
+                continue
+
+            if action == "report_result":
+                # Only host reports authoritative match completion (or any player in turn-based)
+                winner_seat = int(data.get("winner_seat", -1))
+                reason = str(data.get("reason", ""))[:120]
+                if room.phase == "playing":
+                    room.record_result(winner_seat, reason)
+                    await broadcast_duel(room)
+                continue
+
+            if action == "game_event":
+                # Relay low-latency game input/state/shot/move packet!
+                me = room.get_player(player_id)
+                payload = {
+                    "type": "game_event",
+                    "from_seat": me.seat if me else 0,
+                    "kind": data.get("kind", ""),
+                    "data": data.get("data", {}),
+                }
+                include_self = bool(data.get("echo", False))
+                await relay_duel_packet(room, player_id, payload, include_sender=include_self)
+                continue
+
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        print(f"[ws_duel error]: {exc}")
+    finally:
+        MANHUNT_WS_LOCKS.pop(id(ws), None)
+        if room and player_id:
+            conns = DUEL_CONNS.get(room.code, {})
+            if conns.get(player_id) is ws:
+                conns.pop(player_id, None)
+            room.remove_player(player_id)
+            if not conns or not room.players:
+                DUEL_ROOMS.pop(room.code, None)
+                DUEL_CONNS.pop(room.code, None)
+            else:
+                room.return_to_lobby()
+                await broadcast_duel(room)
+
+
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -930,6 +1103,7 @@ app = Starlette(
         Route("/manhunt", manhunt_app),
         Route("/soccer", soccer_app),
         Route("/soccer/", soccer_app),
+        Route("/duel", duel_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),
@@ -945,6 +1119,7 @@ app = Starlette(
         WebSocketRoute("/ws/user", ws_user_endpoint),
         WebSocketRoute("/ws", ws_endpoint),
         WebSocketRoute("/ws/manhunt", ws_manhunt_endpoint),
+        WebSocketRoute("/ws/duel", ws_duel_endpoint),
         Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
 )
