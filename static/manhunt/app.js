@@ -158,6 +158,7 @@ class ManhuntApp {
     this.spotSent = false;
 
     this.lastSendTs = 0;
+    this._lastSentSig = "";
     this.lastPingCount = 0;
     this.lastAlertId = "";
     this.toastTimer = 0;
@@ -1838,9 +1839,23 @@ class ManhuntApp {
       this._updateSpotting(dt);
       this._updateHUD(dt);
 
-      // Send local transform to server cleanly at 10 Hz (avoids flooding Render/Wi-Fi!)
-      if (now - this.lastSendTs > 100) {
+      // Smoothly tick local timers between server syncs so GPS countdown NEVER looks stuck!
+      if (this.state.next_ping_in_sec > 0) {
+        this.state.next_ping_in_sec = Math.max(0, this.state.next_ping_in_sec - dt);
+      }
+      if (this.state.time_left_sec > 0) {
+        this.state.time_left_sec = Math.max(0, this.state.time_left_sec - dt);
+      }
+      if (this.state.headstart_left_sec > 0) {
+        this.state.headstart_left_sec = Math.max(0, this.state.headstart_left_sec - dt);
+      }
+
+      // Send local transform cleanly at ~8 Hz when moving, or 2.5 Hz when idle (zero Render Wi-Fi congestion!)
+      const curSig = `${this.physics.x.toFixed(1)},${this.physics.y.toFixed(1)},${this.physics.z.toFixed(1)},${this.physics.yaw.toFixed(2)},${this.flashlightOn?1:0},${this.physics.inBusId||""}`;
+      const minInterval = curSig !== this._lastSentSig ? 120 : 400;
+      if (now - this.lastSendTs > minInterval) {
         this.lastSendTs = now;
+        this._lastSentSig = curSig;
         this._send({
           action: "move",
           x: this.physics.x,
