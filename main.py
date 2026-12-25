@@ -619,7 +619,12 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 auth_user = db.get_user_by_token(data.get("auth_token"))
                 pname = auth_user["username"] if auth_user else str(data.get("name", "Player"))
                 uid = auth_user["id"] if auth_user else None
-                p = room.add_player(pname, user_id=uid)
+                p = room.add_player(
+                    pname,
+                    user_id=uid,
+                    coat_color=data.get("coat_color"),
+                    skin_style=data.get("skin_style"),
+                )
                 player_id = p.id
                 MANHUNT_ROOMS[code] = room
                 MANHUNT_CONNS[code] = {player_id: ws}
@@ -642,7 +647,12 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 auth_user = db.get_user_by_token(data.get("auth_token"))
                 pname = auth_user["username"] if auth_user else str(data.get("name", "Player"))
                 uid = auth_user["id"] if auth_user else None
-                p = room.add_player(pname, user_id=uid)
+                p = room.add_player(
+                    pname,
+                    user_id=uid,
+                    coat_color=data.get("coat_color"),
+                    skin_style=data.get("skin_style"),
+                )
                 player_id = p.id
                 MANHUNT_CONNS.setdefault(code, {})[player_id] = ws
                 await broadcast_manhunt(room)
@@ -662,6 +672,8 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                     err = "Only host can change room settings."
                 else:
                     err = room.configure(data)
+            elif action == "set_appearance":
+                err = room.set_appearance(player_id, data.get("coat_color"), data.get("skin_style"))
             elif action == "add_bot":
                 if player_id != room.host_id:
                     err = "Only host can add AI bots."

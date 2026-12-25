@@ -17,6 +17,66 @@ const POWERUP_META = {
   radar:        { icon: "👁️", label: "Thermal Pulse",    desc: "Detects nearby echoes & pickups (10s)",   color: "#22c55e" },
 };
 
+const COAT_COLORS = [
+  { hex: "#dc2626", name: "Crimson" },
+  { hex: "#2563eb", name: "Cobalt" },
+  { hex: "#16a34a", name: "Emerald" },
+  { hex: "#d97706", name: "Amber" },
+  { hex: "#9333ea", name: "Violet" },
+  { hex: "#0891b2", name: "Cyan" },
+  { hex: "#e11d48", name: "Rose" },
+  { hex: "#cbd5e1", name: "Silver" },
+];
+
+const SKIN_OPTIONS = [
+  { id: "trench",   label: "🎩 Trench" },
+  { id: "hoodie",   label: "🧢 Hoodie" },
+  { id: "tactical", label: "🪖 Ops" },
+  { id: "suit",     label: "🕶️ Suit" },
+];
+
+function makeNametagSprite(name, accentHex) {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 64;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, 256, 64);
+  g.font = "800 24px Plus Jakarta Sans, sans-serif";
+  const tw = Math.min(220, g.measureText(name).width + 38);
+  const bx = (256 - tw) / 2;
+  g.fillStyle = "rgba(8, 12, 20, 0.86)";
+  g.beginPath();
+  g.roundRect(bx, 12, tw, 40, 8);
+  g.fill();
+  g.strokeStyle = accentHex || "#38bdf8";
+  g.lineWidth = 3;
+  g.stroke();
+  // Color dot
+  g.fillStyle = accentHex || "#38bdf8";
+  g.beginPath();
+  g.arc(bx + 16, 32, 6, 0, Math.PI * 2);
+  g.fill();
+  // Name text
+  g.fillStyle = "#f8fafc";
+  g.textAlign = "left";
+  g.textBaseline = "middle";
+  g.fillText(name.slice(0, 14), bx + 28, 33);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: true,  // NEVER renders through solid walls!
+    depthWrite: false,
+  });
+  const spr = new THREE.Sprite(mat);
+  spr.scale.set(1.65, 0.41, 1);
+  spr.position.set(0, 2.22, 0);
+  spr.visible = false;
+  return spr;
+}
+
 class ManhuntApp {
   constructor() {
     this.settings = new SettingsManager();
@@ -336,47 +396,103 @@ class ManhuntApp {
     }
   }
 
+  _buildAvatarGroup(pl) {
+    const g = new THREE.Group();
+    const coatHex = pl.coat_color || (pl.role === "runner" ? "#dc2626" : "#0ea5e9");
+    const skinStyle = pl.skin_style || "trench";
+    const coatMat = new THREE.MeshStandardMaterial({ color: coatHex, roughness: 0.62, transparent: true, opacity: 1 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1b202b, roughness: 0.8, transparent: true, opacity: 1 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.5, transparent: true, opacity: 1 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2c3a4, roughness: 0.7, transparent: true, opacity: 1 });
+    const mats = [coatMat, darkMat, trimMat, skinMat];
+
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
+    legL.position.set(-0.14, 0.41, 0);
+    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
+    legR.position.set(0.14, 0.41, 0);
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.76, 0.3), coatMat);
+    torso.position.set(0, 1.16, 0);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), skinMat);
+    head.position.set(0, 1.68, 0);
+    g.add(legL, legR, torso, head);
+
+    // Distinct 3D Skin Accessories so players are instantly recognizable down the street!
+    if (skinStyle === "trench") {
+      // Wide-brim detective fedora + lower trench tail
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 0.32), coatMat);
+      tail.position.set(0, 0.72, 0);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.05, 10), darkMat);
+      brim.position.set(0, 1.86, 0);
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.16, 10), coatMat);
+      crown.position.set(0, 1.94, 0);
+      g.add(tail, brim, crown);
+    } else if (skinStyle === "hoodie") {
+      // Street hoodie chest stripe + baseball cap + backpack
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.11, 0.32), trimMat);
+      stripe.position.set(0, 1.24, 0);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.36), coatMat);
+      cap.position.set(0, 1.87, -0.04);
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.44, 0.18), darkMat);
+      pack.position.set(0, 1.18, 0.22);
+      g.add(stripe, cap, pack);
+    } else if (skinStyle === "tactical") {
+      // Night-ops armored shoulder pads + glowing visor helmet
+      const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.24, 0.38), darkMat);
+      helmet.position.set(0, 1.79, 0);
+      const visorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 1 });
+      mats.push(visorMat);
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.09, 0.08), visorMat);
+      visor.position.set(0, 1.73, -0.19);
+      const padL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.34), darkMat);
+      padL.position.set(-0.34, 1.44, 0);
+      const padR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.34), darkMat);
+      padR.position.set(0.34, 1.44, 0);
+      g.add(helmet, visor, padL, padR);
+    } else if (skinStyle === "suit") {
+      // Crisp white shirt/tie + dark sunglasses
+      const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.42, 0.32), trimMat);
+      shirt.position.set(0, 1.28, -0.01);
+      const shades = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.09, 0.08), darkMat);
+      shades.position.set(0, 1.70, -0.16);
+      g.add(shirt, shades);
+    }
+
+    const flash = new THREE.SpotLight(0xfff3d4, 0, 52, Math.PI * 0.22, 0.45, 1.4);
+    flash.position.set(0.24, 1.35, -0.2);
+    const flashTgt = new THREE.Object3D();
+    flashTgt.position.set(0.24, 1.1, -18);
+    flash.target = flashTgt;
+    g.add(flash, flashTgt);
+
+    // Close-range non-wallhack 3D nametag sprite!
+    const nametag = makeNametagSprite(pl.name, coatHex);
+    g.add(nametag);
+
+    return { group: g, legL, legR, mats, flash, nametag, coatHex, skinStyle };
+  }
+
   _syncRemoteAvatars(st) {
     const aliveIds = new Set();
     for (const pl of st.players || []) {
       if (pl.id === st.you_id) continue;
       aliveIds.add(pl.id);
       let av = this.remoteAvatars.get(pl.id);
+      const desiredColor = pl.coat_color || (pl.role === "runner" ? "#dc2626" : "#0ea5e9");
+      const desiredSkin = pl.skin_style || "trench";
+      if (av && (av.coatHex !== desiredColor || av.skinStyle !== desiredSkin || av.name !== pl.name)) {
+        this.scene.remove(av.group);
+        this.remoteAvatars.delete(pl.id);
+        av = null;
+      }
       if (!av) {
-        const g = new THREE.Group();
-        const isRunner = pl.role === "runner";
-        const coatCol = isRunner ? 0xdc2626 : 0x0284c7;
-        const coatMat = new THREE.MeshStandardMaterial({ color: coatCol, roughness: 0.65, transparent: true, opacity: 1 });
-        const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.8, transparent: true, opacity: 1 });
-        const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2c3a4, roughness: 0.7, transparent: true, opacity: 1 });
-
-        // Realistic stylized silhouette (legs + trenchcoat torso + head + reflective shoulder trim)
-        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
-        legL.position.set(-0.14, 0.41, 0);
-        const legR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.82, 0.22), darkMat);
-        legR.position.set(0.14, 0.41, 0);
-        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.74, 0.3), coatMat);
-        torso.position.set(0, 1.15, 0);
-        const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), skinMat);
-        head.position.set(0, 1.68, 0);
-
-        // Remote player's visible 3D Flashlight beam (so you can spot a Hunter's flashlight sweeping down an alley!)
-        const flash = new THREE.SpotLight(0xfff3d4, 0, 52, Math.PI * 0.22, 0.45, 1.4);
-        flash.position.set(0.24, 1.35, -0.2);
-        const flashTgt = new THREE.Object3D();
-        flashTgt.position.set(0.24, 1.1, -18);
-        flash.target = flashTgt;
-        g.add(legL, legR, torso, head, flash, flashTgt);
-        this.scene.add(g);
-
+        const built = this._buildAvatarGroup(pl);
+        this.scene.add(built.group);
         av = {
           id: pl.id,
-          group: g,
-          legL, legR,
-          mats: [coatMat, darkMat, skinMat],
-          flash,
-          curPos: new THREE.Vector3(pl.x || 0, pl.y || 0.22, pl.z || 0),
-          targetPos: new THREE.Vector3(pl.x || 0, pl.y || 0.22, pl.z || 0),
+          name: pl.name,
+          ...built,
+          curPos: new THREE.Vector3(pl.x || 0, pl.y || 0.24, pl.z || 0),
+          targetPos: new THREE.Vector3(pl.x || 0, pl.y || 0.24, pl.z || 0),
           yaw: pl.yaw || 0,
           role: pl.role,
           walkPhase: 0,
@@ -387,12 +503,10 @@ class ManhuntApp {
 
       av.role = pl.role;
       av.data = pl;
-      av.mats[0].color.setHex(pl.role === "runner" ? 0xdc2626 : 0x0ea5e9);
       if (pl.x !== undefined) {
         av.targetPos.set(pl.x, pl.y, pl.z);
         av.yaw = pl.yaw || 0;
       }
-      // Invisibility cloak makes player nearly invisible!
       const opacity = pl.invisible ? 0.06 : 1.0;
       for (const m of av.mats) m.opacity = opacity;
       av.group.visible = !pl.in_bus_id && !(pl.invisible && st.you_role !== pl.role);
@@ -501,28 +615,77 @@ class ManhuntApp {
   }
 
   // ==================== LOBBY & SETTINGS UI ====================
+  _renderAppearancePickers() {
+    const curCol = this.settings.data.coatColor || "#dc2626";
+    const curSkin = this.settings.data.skinStyle || "trench";
+    const setAppearance = (col, skin) => {
+      if (col) this.settings.data.coatColor = col;
+      if (skin) this.settings.data.skinStyle = skin;
+      this.settings.save();
+      this._renderAppearancePickers();
+      if (this.state && this.state.phase === "lobby") {
+        this._send({ action: "set_appearance", coat_color: this.settings.data.coatColor, skin_style: this.settings.data.skinStyle });
+      }
+    };
+
+    for (const id of ["color-swatches", "room-color-swatches"]) {
+      const el = $(id);
+      if (!el) continue;
+      el.innerHTML = "";
+      for (const c of COAT_COLORS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `swatch-btn ${curCol === c.hex ? "active" : ""}`;
+        b.style.background = c.hex;
+        b.title = c.name;
+        b.addEventListener("click", () => setAppearance(c.hex, null));
+        el.appendChild(b);
+      }
+    }
+
+    for (const id of ["skin-picker", "room-skin-picker"]) {
+      const el = $(id);
+      if (!el) continue;
+      el.innerHTML = "";
+      for (const sk of SKIN_OPTIONS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `skin-btn ${curSkin === sk.id ? "active" : ""}`;
+        b.textContent = sk.label;
+        b.addEventListener("click", () => setAppearance(null, sk.id));
+        el.appendChild(b);
+      }
+    }
+  }
+
   _wireUI() {
+    this._renderAppearancePickers();
+    const appearancePayload = () => ({
+      coat_color: this.settings.data.coatColor || "#dc2626",
+      skin_style: this.settings.data.skinStyle || "trench",
+      auth_token: this.authToken || null,
+    });
     $("btn-create-room").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Wreavo";
-      this._connect(() => this._send({ action: "create_room", name, auth_token: this.authToken || null }));
+      this._connect(() => this._send({ action: "create_room", name, ...appearancePayload() }));
     });
     $("btn-join-room").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Player";
       const code = $("input-room-code").value.trim().toUpperCase();
       if (!code) return this._showToast("Enter a 4-letter room code!", "warn");
-      this._connect(() => this._send({ action: "join_room", name, code, auth_token: this.authToken || null }));
+      this._connect(() => this._send({ action: "join_room", name, code, ...appearancePayload() }));
     });
     $("btn-solo-runner").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Wreavo";
       this._connect(() => {
-        this._send({ action: "create_room", name, auth_token: this.authToken || null });
+        this._send({ action: "create_room", name, ...appearancePayload() });
         setTimeout(() => this._send({ action: "start_match", solo_role: "runner" }), 180);
       });
     });
     $("btn-solo-hunter").addEventListener("click", () => {
       const name = $("input-name").value.trim() || "Wreavo";
       this._connect(() => {
-        this._send({ action: "create_room", name, auth_token: this.authToken || null });
+        this._send({ action: "create_room", name, ...appearancePayload() });
         setTimeout(() => this._send({ action: "start_match", solo_role: "hunter" }), 180);
       });
     });
@@ -595,6 +758,10 @@ class ManhuntApp {
       $("set-bob-val").textContent = `${Math.round(this.settings.data.headBob * 100)}%`;
       this.settings.save();
     });
+    $("set-aim-assist").addEventListener("change", (e) => {
+      this.settings.data.aimAssist = e.target.checked;
+      this.settings.save();
+    });
     $("set-invert-y").addEventListener("change", (e) => {
       this.settings.data.invertY = e.target.checked;
       this.settings.save();
@@ -619,6 +786,7 @@ class ManhuntApp {
     $("set-fov-val").textContent = `${d.fov}°`;
     $("set-bob").value = d.headBob;
     $("set-bob-val").textContent = `${Math.round(d.headBob * 100)}%`;
+    $("set-aim-assist").checked = this.settings.data.aimAssist !== false;
     $("set-invert-y").checked = !!d.invertY;
     $("set-muted").checked = !!d.muted;
 
@@ -686,7 +854,8 @@ class ManhuntApp {
     for (const pl of st.players) {
       const li = document.createElement("div");
       li.className = `lobby-player-chip ${pl.is_bot ? "bot" : ""}`;
-      li.innerHTML = `<span>${pl.is_bot ? "🤖 " : ""}${pl.name}${pl.id === st.host_id ? " ★" : ""}${pl.id === st.you_id ? " (You)" : ""}</span>`;
+      const skinLbl = (SKIN_OPTIONS.find((s) => s.id === pl.skin_style)?.label || "").split(" ")[0] || "";
+      li.innerHTML = `<span><i class="chip-color-dot" style="background:${pl.coat_color || "#dc2626"}"></i>${pl.is_bot ? "🤖 " : ""}${pl.name}${pl.id === st.host_id ? " ★" : ""}${pl.id === st.you_id ? " (You)" : ""} ${skinLbl}</span>`;
       pList.appendChild(li);
       const opt = document.createElement("option");
       opt.value = pl.id;
@@ -719,6 +888,11 @@ class ManhuntApp {
     $("game-canvas").addEventListener("mousedown", (e) => {
       if (this.state?.phase !== "playing" || this.settingsOpen || this.phone.focused) return;
       if (e.button === 0) {
+        // ULTRA-RESPONSIVE INSTANT CATCH: works on the VERY FIRST CLICK (even if not pointer-locked & slightly off!)
+        if (this.state.you_role === "hunter" && this.spotTargetVisible) {
+          this._confirmSpot();
+          return;
+        }
         if (!this.pointerLocked) {
           this._mouseDragLooking = true;
           this._dragPrevX = e.clientX;
@@ -727,8 +901,6 @@ class ManhuntApp {
             const p = $("game-canvas").requestPointerLock?.();
             if (p && typeof p.catch === "function") p.catch(() => {});
           } catch (_) {}
-        } else if (this.state.you_role === "hunter" && this.spotTargetVisible) {
-          this._confirmSpot();
         }
       }
     });
@@ -965,18 +1137,63 @@ class ManhuntApp {
     }
   }
 
-  // ==================== HUNTER SPOTTING LINE-OF-SIGHT ====================
+  // ==================== CLOSE-RANGE NON-WALLHACK NAMETAGS & AIM-ASSIST SPOTTING ====================
+  _updateNametags() {
+    const camPos = this.camera.position;
+    for (const av of this.remoteAvatars.values()) {
+      if (!av.nametag) continue;
+      if (!av.group.visible || av.data?.invisible || av.data?.in_bus_id) {
+        av.nametag.visible = false;
+        continue;
+      }
+      const headPos = new THREE.Vector3(av.curPos.x, av.curPos.y + 1.68, av.curPos.z);
+      const dist = camPos.distanceTo(headPos);
+      // ONLY show nametag when CLOSE (<= 22m) AND unobstructed line-of-sight (NEVER through walls!)
+      if (dist > 22.0 || this._isLineBlocked(camPos, headPos)) {
+        av.nametag.visible = false;
+        continue;
+      }
+      av.nametag.visible = true;
+      // Smooth fade between 16m and 22m
+      const alpha = dist <= 16.0 ? 1.0 : Math.max(0.0, 1.0 - (dist - 16.0) / 6.0);
+      av.nametag.material.opacity = alpha;
+    }
+  }
+
+  _hasClearSightToAvatar(camPos, av) {
+    // Multi-point visibility check (head, chest, shoulders) so bollards/curbs never block a fair spot!
+    const p = av.curPos;
+    const points = [
+      new THREE.Vector3(p.x, p.y + 1.62, p.z),
+      new THREE.Vector3(p.x, p.y + 1.15, p.z),
+      new THREE.Vector3(p.x + 0.25, p.y + 1.25, p.z),
+      new THREE.Vector3(p.x - 0.25, p.y + 1.25, p.z),
+    ];
+    for (let i = 0; i < points.length; i++) {
+      if (!this._isLineBlocked(camPos, points[i])) return points[i];
+    }
+    return null;
+  }
+
   _updateSpotting(dt) {
+    this._updateNametags();
+
     this.spotTargetVisible = false;
     const reticle = $("spot-reticle");
     const ring = $("spot-progress-fill");
-    if (!this.state || this.state.phase !== "playing" || this.state.you_role !== "hunter" || this.state.headstart_left_sec > 0) {
+    const aimBox = $("aim-lock-box");
+    const hideAll = () => {
       reticle.classList.add("hidden");
+      aimBox.classList.add("hidden");
+      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+    };
+
+    if (!this.state || this.state.phase !== "playing" || this.state.you_role !== "hunter" || this.state.headstart_left_sec > 0) {
+      hideAll();
       this.spotLockProgress = 0;
       return;
     }
 
-    // Find Runner avatar
     let runnerAv = null;
     for (const av of this.remoteAvatars.values()) {
       if (av.role === "runner") {
@@ -985,23 +1202,21 @@ class ManhuntApp {
       }
     }
     if (!runnerAv || runnerAv.data?.invisible || runnerAv.data?.in_bus_id) {
-      reticle.classList.add("hidden");
-      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+      hideAll();
       return;
     }
 
-    const runnerPos = runnerAv.curPos.clone().add(new THREE.Vector3(0, 1.2, 0));
-    const camPos = this.camera.position.clone();
-    const toRunner = runnerPos.clone().sub(camPos);
+    const camPos = this.camera.position;
+    const runnerChest = new THREE.Vector3(runnerAv.curPos.x, runnerAv.curPos.y + 1.25, runnerAv.curPos.z);
+    const toRunner = runnerChest.clone().sub(camPos);
     const dist = toRunner.length();
     this.spotTargetDist = dist;
 
-    // Sight range scales cleanly with Dusk -> Midnight + Flashlight beam!
+    // Generous clear-sight range (scales gently with Dusk -> Midnight + Flashlight)
     const night = this.state.night_progress || 0;
-    const maxSight = this.flashlightOn ? 78 : (72 - night * 32); // 72m at dusk -> 40m dark -> 78m w/ flashlight!
+    const maxSight = this.flashlightOn ? 92 : (84 - night * 28);
     if (dist > maxSight) {
-      reticle.classList.add("hidden");
-      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+      hideAll();
       return;
     }
 
@@ -1009,33 +1224,58 @@ class ManhuntApp {
     const dir = toRunner.clone().normalize();
     const dot = forward.dot(dir);
 
-    // Must be looking reasonably toward the Runner (center cone ~16 deg)
-    if (dot < 0.94) {
-      reticle.classList.add("hidden");
-      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+    // Wide, super-forgiving Aim-Assist cone (~40 deg cone when Aim Assist ON; ~22 deg when OFF)!
+    const aimAssistOn = this.settings.data.aimAssist !== false;
+    const minDot = aimAssistOn ? 0.76 : 0.92;
+    if (dot < minDot) {
+      hideAll();
       return;
     }
 
-    // Unobstructed 3D line-of-sight check against city walls/buildings!
-    if (this._isLineBlocked(camPos, runnerPos)) {
-      reticle.classList.add("hidden");
-      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
+    // Multi-point unobstructed line-of-sight verification!
+    const visiblePt = this._hasClearSightToAvatar(camPos, runnerAv);
+    if (!visiblePt) {
+      hideAll();
       return;
     }
 
-    // CLEAR VISUAL LINE OF SIGHT TO RUNNER!
+    // TARGET CLEARLY VISIBLE -> SNAP AIM-ASSIST LOCK DIAMOND OVER RUNNER!
     this.spotTargetVisible = true;
     reticle.classList.remove("hidden");
-    this.spotLockProgress = Math.min(1.0, this.spotLockProgress + dt * 1.45);
+
+    // Project Runner's 3D body position cleanly to 2D screen coordinates for the Aim-Assist Lock Diamond
+    const proj = visiblePt.clone().project(this.camera);
+    if (proj.z < 1) {
+      const sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
+      aimBox.style.left = `${sx.toFixed(1)}px`;
+      aimBox.style.top = `${sy.toFixed(1)}px`;
+      aimBox.classList.remove("hidden");
+    }
+
+    // Gentle Magnetic Aim-Assist Pull (softly guides crosshair toward the visible Runner for trackpad players!)
+    if (aimAssistOn && dot > 0.80 && !this.phone.focused && !this.settingsOpen) {
+      const desiredYaw = Math.atan2(-toRunner.x, -toRunner.z);
+      const horiz = Math.hypot(toRunner.x, toRunner.z);
+      const desiredPitch = Math.max(-1.35, Math.min(1.35, Math.atan2(toRunner.y, Math.max(0.1, horiz))));
+      let yawDiff = ((desiredYaw - this.targetYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      const pitchDiff = desiredPitch - this.targetPitch;
+      const pull = Math.min(1, dt * 3.8);
+      this.targetYaw += yawDiff * pull;
+      this.targetPitch += pitchDiff * pull;
+    }
+
+    // Ultra-responsive auto-lock (~0.36s when close to center, ~0.60s near edge) OR instant on Click / [C]!
+    const lockSpeed = dot > 0.93 ? 2.75 : 1.75;
+    this.spotLockProgress = Math.min(1.0, this.spotLockProgress + dt * lockSpeed);
     ring.style.width = `${Math.round(this.spotLockProgress * 100)}%`;
 
     this.spotTickAccum += dt;
-    if (this.spotTickAccum >= 0.16) {
+    if (this.spotTickAccum >= 0.13) {
       this.spotTickAccum = 0;
       sfx.spotTick(this.spotLockProgress);
     }
 
-    // Auto-confirm after holding direct sightline for ~0.7s (or instant with [C] / Click!)
     if (this.spotLockProgress >= 1.0 && !this.spotSent) {
       this._confirmSpot();
     }

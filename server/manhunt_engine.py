@@ -150,6 +150,16 @@ def generate_world_pickups(seed: int) -> dict[str, dict[str, Any]]:
     return pickups
 
 
+VALID_SKINS = ("trench", "hoodie", "tactical", "suit")
+BOT_PALETTE = [
+    ("#38bdf8", "tactical"),
+    ("#f59e0b", "hoodie"),
+    ("#a855f7", "suit"),
+    ("#10b981", "trench"),
+    ("#f43f5e", "hoodie"),
+]
+
+
 @dataclass
 class ManhuntPlayer:
     id: str
@@ -158,6 +168,8 @@ class ManhuntPlayer:
     is_bot: bool = False
     connected: bool = True
     role: str = "hunter"  # "runner" or "hunter"
+    coat_color: str = "#dc2626"
+    skin_style: str = "trench"
     x: float = 0.0
     y: float = 0.22
     z: float = 0.0
@@ -208,6 +220,8 @@ class ManhuntPlayer:
             "is_bot": self.is_bot,
             "connected": self.connected,
             "role": self.role,
+            "coat_color": self.coat_color,
+            "skin_style": self.skin_style,
             "flashlight_on": self.flashlight_on,
             "in_bus_id": self.in_bus_id,
             "climbing": self.climbing,
@@ -278,15 +292,46 @@ class ManhuntRoom:
                 return p
         return None
 
-    def add_player(self, name: str, is_bot: bool = False, user_id: int | None = None) -> ManhuntPlayer:
+    def add_player(
+        self,
+        name: str,
+        is_bot: bool = False,
+        user_id: int | None = None,
+        coat_color: str | None = None,
+        skin_style: str | None = None,
+    ) -> ManhuntPlayer:
         pid = f"{'bot' if is_bot else 'p'}_{random.randint(10000, 99999)}"
         while self.get_player(pid):
             pid = f"{'bot' if is_bot else 'p'}_{random.randint(10000, 99999)}"
-        p = ManhuntPlayer(id=pid, name=name[:18].strip() or "Player", user_id=user_id, is_bot=is_bot)
+        if is_bot:
+            bcol, bskin = BOT_PALETTE[len(self.players) % len(BOT_PALETTE)]
+            col = coat_color or bcol
+            skin = skin_style or bskin
+        else:
+            col = coat_color if (coat_color and coat_color.startswith("#") and len(coat_color) == 7) else "#dc2626"
+            skin = skin_style if skin_style in VALID_SKINS else "trench"
+        p = ManhuntPlayer(
+            id=pid,
+            name=name[:18].strip() or "Player",
+            user_id=user_id,
+            is_bot=is_bot,
+            coat_color=col,
+            skin_style=skin,
+        )
         self.players.append(p)
         if not self.host_id:
             self.host_id = pid
         return p
+
+    def set_appearance(self, pid: str, coat_color: str | None = None, skin_style: str | None = None) -> str | None:
+        p = self.get_player(pid)
+        if not p:
+            return "Unknown player."
+        if coat_color and isinstance(coat_color, str) and coat_color.startswith("#") and len(coat_color) == 7:
+            p.coat_color = coat_color
+        if skin_style in VALID_SKINS:
+            p.skin_style = skin_style
+        return None
 
     def remove_player(self, pid: str):
         self.players = [p for p in self.players if p.id != pid]
@@ -637,12 +682,12 @@ class ManhuntRoom:
         if runner.is_invisible(now):
             return "Target is cloaked — cannot confirm sighting!"
 
-        # Server-side sanity distance check (allow up to 90m if clear LOS confirmed by client)
+        # Server-side sanity distance check (generous 115m when clear LOS confirmed!)
         dx = runner.x - hunter.x
         dy = runner.y - hunter.y
         dz = runner.z - hunter.z
         actual_dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-        if actual_dist > 95.0:
+        if actual_dist > 115.0:
             return "Too far away to positively identify!"
 
         self.phase = "gameover"

@@ -45,8 +45,11 @@ export const DEFAULT_SETTINGS = {
   kbTurnSpeed: 1.15,   // 0.4 -> 2.5
   fov: 76,             // 60 -> 100
   headBob: 1.0,        // 0.0 -> 1.5
+  aimAssist: true,     // Forgiving magnetic aim-assist & instant catch!
   invertY: false,
   muted: false,
+  coatColor: "#dc2626",
+  skinStyle: "trench",
   keybinds: { ...DEFAULT_KEYBINDS },
 };
 

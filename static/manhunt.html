@@ -48,6 +48,18 @@
           <input id="input-name" type="text" maxlength="18" placeholder="Wreavo" value="Wreavo" />
         </div>
 
+        <!-- Coat Color & Skin/Outfit Picker (so everyone can tell each other apart!) -->
+        <div class="appearance-box">
+          <div class="appearance-row">
+            <span class="k-lbl">COAT COLOR</span>
+            <div id="color-swatches" class="color-swatches"></div>
+          </div>
+          <div class="appearance-row">
+            <span class="k-lbl">SKIN / OUTFIT</span>
+            <div id="skin-picker" class="skin-picker"></div>
+          </div>
+        </div>
+
         <div class="action-grid">
           <button id="btn-create-room" type="button" class="primary-btn">Create Party Room</button>
           <div class="join-inline">
@@ -88,6 +100,17 @@
           </div>
         </div>
         <div id="lobby-players-list" class="players-grid"></div>
+
+        <div class="appearance-box compact">
+          <div class="appearance-row">
+            <span class="k-lbl">YOUR COLOR</span>
+            <div id="room-color-swatches" class="color-swatches"></div>
+          </div>
+          <div class="appearance-row">
+            <span class="k-lbl">YOUR SKIN</span>
+            <div id="room-skin-picker" class="skin-picker"></div>
+          </div>
+        </div>
 
         <div class="config-grid">
           <label class="cfg-item">
@@ -169,10 +192,14 @@
     </div>
     <div id="hud-toast" class="hud-toast hidden"></div>
 
-    <!-- Center Crosshair & Spotting Lock Ring -->
+    <!-- Center Crosshair & Aim-Assist Screen Lock Reticle -->
     <div class="crosshair">+</div>
+    <div id="aim-lock-box" class="aim-lock-box hidden">
+      <div class="aim-diamond"></div>
+      <div class="aim-tag">CLICK / [C] CATCH!</div>
+    </div>
     <div id="spot-reticle" class="spot-reticle hidden">
-      <div class="spot-label">TARGET IN SIGHT · LOCKING</div>
+      <div class="spot-label">TARGET LOCKED · CLICK / [C] TO CATCH</div>
       <div class="spot-bar"><div id="spot-progress-fill" class="spot-bar-fill"></div></div>
     </div>
 
@@ -338,6 +365,7 @@
             <strong id="set-bob-val">100%</strong>
           </label>
           <div class="check-row">
+            <label><input id="set-aim-assist" type="checkbox" checked /> Aim Assist (Forgiving Catch)</label>
             <label><input id="set-invert-y" type="checkbox" /> Invert Y-Axis</label>
             <label><input id="set-muted" type="checkbox" /> Mute Sound Effects</label>
           </div>
