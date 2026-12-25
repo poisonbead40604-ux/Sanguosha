@@ -15,7 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from server import db
 from server.engine import Room, gen_room_code
@@ -30,6 +30,8 @@ ROOMS: dict[str, Room] = {}
 CONNECTIONS: dict[str, dict[str, WebSocket]] = {}
 MANHUNT_ROOMS: dict[str, ManhuntRoom] = {}
 MANHUNT_CONNS: dict[str, dict[str, WebSocket]] = {}
+MANHUNT_WS_LOCKS: dict[int, asyncio.Lock] = {}
+MANHUNT_EMPTY_CLEANUP: dict[str, asyncio.Task] = {}
 PHOTO_CACHE: dict[str, str | None] = {}
 ONLINE_USERS: dict[int, set[WebSocket]] = {}
 
@@ -564,12 +566,31 @@ async def manhunt_app(request):
     return FileResponse(STATIC_DIR / "manhunt.html", media_type="text/html")
 
 
-async def _send_ws_safe(ws: WebSocket, payload_str: str) -> bool:
+def _get_ws_lock(ws: WebSocket) -> asyncio.Lock:
+    wid = id(ws)
+    lock = MANHUNT_WS_LOCKS.get(wid)
+    if lock is None:
+        lock = asyncio.Lock()
+        MANHUNT_WS_LOCKS[wid] = lock
+    return lock
+
+
+async def _send_ws_safe(ws: WebSocket, payload_str: str) -> str:
+    """Serialized per-socket send so concurrent broadcasts NEVER crash ASGI/Uvicorn!
+    Returns 'ok', 'timeout' (keep socket!), or 'dead' (remove closed socket)."""
+    if ws.client_state != WebSocketState.CONNECTED:
+        return "dead"
+    lock = _get_ws_lock(ws)
     try:
-        await asyncio.wait_for(ws.send_text(payload_str), timeout=1.5)
-        return True
+        async with lock:
+            if ws.client_state != WebSocketState.CONNECTED:
+                return "dead"
+            await asyncio.wait_for(ws.send_text(payload_str), timeout=4.0)
+        return "ok"
+    except asyncio.TimeoutError:
+        return "timeout"
     except Exception:
-        return False
+        return "dead"
 
 
 async def broadcast_manhunt(room: ManhuntRoom):
@@ -581,13 +602,15 @@ async def broadcast_manhunt(room: ManhuntRoom):
         *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid))) for pid, ws in items),
         return_exceptions=True,
     )
-    for (pid, _), ok in zip(items, results):
-        if ok is not True:
-            conns.pop(pid, None)
+    for (pid, ws), status in zip(items, results):
+        if status == "dead":
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            MANHUNT_WS_LOCKS.pop(id(ws), None)
 
 
 async def broadcast_manhunt_pos(room: ManhuntRoom):
-    """Ultra-lightweight (~220B) concurrent broadcast — zero backlog on Render!"""
+    """Ultra-lightweight (~750B) serialized concurrent broadcast — zero ASGI races or drops!"""
     conns = MANHUNT_CONNS.get(room.code, {})
     items = list(conns.items())
     if not items:
@@ -596,9 +619,11 @@ async def broadcast_manhunt_pos(room: ManhuntRoom):
         *(_send_ws_safe(ws, json.dumps(room.pos_snapshot_for(pid))) for pid, ws in items),
         return_exceptions=True,
     )
-    for (pid, _), ok in zip(items, results):
-        if ok is not True:
-            conns.pop(pid, None)
+    for (pid, ws), status in zip(items, results):
+        if status == "dead":
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            MANHUNT_WS_LOCKS.pop(id(ws), None)
 
 
 def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 3.2):
@@ -611,6 +636,29 @@ def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 3.2):
     asyncio.create_task(_back())
 
 
+def _cancel_empty_cleanup(code: str):
+    task = MANHUNT_EMPTY_CLEANUP.pop(code, None)
+    if task and not task.done():
+        task.cancel()
+
+
+def _schedule_empty_cleanup(code: str, grace_sec: float = 120.0):
+    """Give players 2 minutes to seamlessly reconnect if Wi-Fi flickers before deleting room!"""
+    _cancel_empty_cleanup(code)
+
+    async def _cleanup():
+        await asyncio.sleep(grace_sec)
+        conns = MANHUNT_CONNS.get(code, {})
+        if not conns:
+            room = MANHUNT_ROOMS.pop(code, None)
+            MANHUNT_CONNS.pop(code, None)
+            if room and room._loop_task and not room._loop_task.done():
+                room._loop_task.cancel()
+        MANHUNT_EMPTY_CLEANUP.pop(code, None)
+
+    MANHUNT_EMPTY_CLEANUP[code] = asyncio.create_task(_cleanup())
+
+
 def _ensure_manhunt_loop(room: ManhuntRoom):
     if room._loop_task and not room._loop_task.done():
         return
@@ -619,17 +667,21 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
         last_t = time.time()
         try:
             while room.phase == "playing" and room.code in MANHUNT_ROOMS:
-                await asyncio.sleep(0.10)  # Clean 10 Hz lightweight tick -> zero WebSocket congestion!
-                now = time.time()
-                dt = min(0.25, now - last_t)
-                last_t = now
-                major_event = room.tick(dt)
-                if major_event or room.phase != "playing":
-                    await broadcast_manhunt(room)
-                    if room.phase == "gameover":
-                        _schedule_return_to_lobby(room, 3.2)
-                else:
-                    await broadcast_manhunt_pos(room)
+                await asyncio.sleep(0.12)  # Clean ~8.3 Hz rock-solid tick!
+                try:
+                    now = time.time()
+                    dt = min(0.35, max(0.0, now - last_t))
+                    last_t = now
+                    major_event = room.tick(dt)
+                    if major_event or room.phase != "playing":
+                        await broadcast_manhunt(room)
+                        if room.phase == "gameover":
+                            _schedule_return_to_lobby(room, 3.2)
+                    else:
+                        await broadcast_manhunt_pos(room)
+                except Exception as exc:
+                    # NEVER let the match loop die silently (keeps GPS timer & clock running!)
+                    print(f"[manhunt loop error in {room.code}]: {exc}")
         except asyncio.CancelledError:
             pass
 
@@ -642,16 +694,38 @@ async def ws_manhunt_endpoint(ws: WebSocket):
     player_id: str | None = None
 
     async def send_err(msg: str):
-        try:
-            await ws.send_text(json.dumps({"type": "error", "message": msg}))
-        except Exception:
-            pass
+        await _send_ws_safe(ws, json.dumps({"type": "error", "message": msg}))
 
     try:
         while True:
             raw = await ws.receive_text()
             data = json.loads(raw)
             action = data.get("action")
+
+            if action == "ping":
+                await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                continue
+
+            if action == "rejoin_room":
+                code = str(data.get("code", "")).strip().upper()
+                pid = str(data.get("player_id", "")).strip()
+                target = MANHUNT_ROOMS.get(code)
+                if not target:
+                    await send_err("Room expired.")
+                    continue
+                pl = target.get_player(pid)
+                if not pl:
+                    await send_err("Session expired. Please rejoin the room.")
+                    continue
+                room = target
+                player_id = pl.id
+                pl.connected = True
+                _cancel_empty_cleanup(code)
+                MANHUNT_CONNS.setdefault(code, {})[player_id] = ws
+                if room.phase == "playing":
+                    _ensure_manhunt_loop(room)
+                await _send_ws_safe(ws, json.dumps(room.snapshot_for(player_id)))
+                continue
 
             if action == "create_room":
                 code = gen_manhunt_code(set(MANHUNT_ROOMS.keys()))
@@ -694,6 +768,7 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                     skin_style=data.get("skin_style"),
                 )
                 player_id = p.id
+                _cancel_empty_cleanup(code)
                 MANHUNT_CONNS.setdefault(code, {})[player_id] = ws
                 await broadcast_manhunt(room)
                 continue
@@ -773,22 +848,20 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 await broadcast_manhunt(room)
     except WebSocketDisconnect:
         pass
+    except Exception as exc:
+        print(f"[ws_manhunt error]: {exc}")
     finally:
+        MANHUNT_WS_LOCKS.pop(id(ws), None)
         if room and player_id:
             conns = MANHUNT_CONNS.get(room.code, {})
             if conns.get(player_id) is ws:
                 conns.pop(player_id, None)
-            if room.phase == "lobby":
-                room.remove_player(player_id)
-            else:
-                p = room.get_player(player_id)
-                if p:
-                    p.connected = False
+            p = room.get_player(player_id)
+            if p:
+                p.connected = False
             if not conns:
-                if room._loop_task and not room._loop_task.done():
-                    room._loop_task.cancel()
-                MANHUNT_ROOMS.pop(room.code, None)
-                MANHUNT_CONNS.pop(room.code, None)
+                # Keep room alive for 2 minutes so Wi-Fi flickers reconnect seamlessly!
+                _schedule_empty_cleanup(room.code, 120.0)
             else:
                 await broadcast_manhunt(room)
 

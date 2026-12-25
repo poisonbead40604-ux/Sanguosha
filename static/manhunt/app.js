@@ -82,6 +82,9 @@ class ManhuntApp {
 
     this.ws = null;
     this.state = null;
+    this._reconnectTimer = null;
+    this._keepaliveTimer = null;
+    this._reconnecting = false;
     this.authToken = localStorage.getItem("pk_auth_token") || "";
     this.authUser = null;
     this.mhAuthMode = "login";
@@ -223,18 +226,33 @@ class ManhuntApp {
     if (code) $("input-room-code").value = code;
   }
 
-  // ==================== NETWORKING ====================
+  // ==================== NETWORKING (WITH KEEPALIVE & SILENT AUTO-RECONNECT!) ====================
   _connect(onOpen) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       onOpen();
       return;
     }
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    this.ws = new WebSocket(`${proto}//${location.host}/ws/manhunt`);
-    this.ws.onopen = () => onOpen();
-    this.ws.onmessage = (ev) => {
+    const ws = new WebSocket(`${proto}//${location.host}/ws/manhunt`);
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this._keepaliveTimer) clearInterval(this._keepaliveTimer);
+      // 8-second heartbeat keeps Render/Wi-Fi proxy connections rock-solid!
+      this._keepaliveTimer = setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ action: "ping" }));
+        }
+      }, 8000);
+      onOpen();
+    };
+    ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === "pong") return;
         if (msg.type === "manhunt_pos") {
           this._onFastPos(msg);
         } else if (msg.type === "manhunt_state") {
@@ -244,9 +262,27 @@ class ManhuntApp {
         }
       } catch (_) {}
     };
-    this.ws.onclose = () => {
-      if (this.state && this.state.phase === "playing") {
-        this._showToast("Disconnected from server.", "warn");
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      if (this._keepaliveTimer) {
+        clearInterval(this._keepaliveTimer);
+        this._keepaliveTimer = null;
+      }
+      // Seamless auto-reconnect if we are in a room (lobby OR mid-match)!
+      if (this.state && this.state.code && this.state.you_id) {
+        const savedCode = this.state.code;
+        const savedPid = this.state.you_id;
+        if (!this._reconnecting) {
+          this._reconnecting = true;
+          this._showToast("Connection hiccup — reconnecting...", "warn", 2.5);
+        }
+        this._reconnectTimer = setTimeout(() => {
+          this._connect(() => {
+            this._reconnecting = false;
+            this._send({ action: "rejoin_room", code: savedCode, player_id: savedPid });
+            this._showToast("Reconnected!", "info", 1.8);
+          });
+        }, 700);
       }
     };
   }
@@ -1802,8 +1838,8 @@ class ManhuntApp {
       this._updateSpotting(dt);
       this._updateHUD(dt);
 
-      // Send local transform to server at ~18 Hz
-      if (now - this.lastSendTs > 55) {
+      // Send local transform to server cleanly at 10 Hz (avoids flooding Render/Wi-Fi!)
+      if (now - this.lastSendTs > 100) {
         this.lastSendTs = now;
         this._send({
           action: "move",
