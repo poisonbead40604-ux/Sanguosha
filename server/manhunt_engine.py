@@ -160,6 +160,9 @@ BOT_PALETTE = [
 ]
 
 
+BUS_PASS_MAX_SEC = 180.0  # 3 minutes total cumulative bus time per player per match!
+
+
 @dataclass
 class ManhuntPlayer:
     id: str
@@ -183,6 +186,7 @@ class ManhuntPlayer:
     active_powerup: str | None = None
     powerup_until: float = 0.0
     in_bus_id: str | None = None
+    bus_time_used_sec: float = 0.0
     climbing: bool = False
     sprinting: bool = False
     crouching: bool = False
@@ -238,6 +242,7 @@ class ManhuntPlayer:
             data["battery_pct"] = round(self.battery_pct, 1)
             data["spare_batteries"] = self.spare_batteries
             data["held_powerup"] = self.held_powerup
+            data["bus_time_left_sec"] = round(max(0.0, BUS_PASS_MAX_SEC - self.bus_time_used_sec), 1)
         if include_pos:
             data["x"] = round(self.x, 2)
             data["y"] = round(self.y, 2)
@@ -447,6 +452,7 @@ class ManhuntRoom:
             p.active_powerup = None
             p.powerup_until = 0.0
             p.in_bus_id = None
+            p.bus_time_used_sec = 0.0
             p.climbing = False
             p.sprinting = False
             p.crouching = False
@@ -570,9 +576,10 @@ class ManhuntRoom:
             p.phone_up = bool(data["phone_up"])
         if "in_bus_id" in data:
             new_bus = data["in_bus_id"] or None
+            if new_bus and p.bus_time_used_sec >= BUS_PASS_MAX_SEC:
+                new_bus = None
             if new_bus != p.in_bus_id:
                 if new_bus and p.role == "runner":
-                    # Boarding a city bus sends a transit card alert to Hunters!
                     route_label = {
                         "bus_1": "Route 1 (Downtown Loop)",
                         "bus_2": "Route 2 (River Express)",
@@ -772,12 +779,17 @@ class ManhuntRoom:
             self.add_alert("RUNNERS ESCAPED!", self.win_reason, audience="all", kind="spot")
             return True
 
-        # 2. Drain flashlight batteries
+        # 2. Drain flashlight batteries & enforce 3-minute cumulative Bus Pass limit!
         for p in self.players:
             if p.flashlight_on:
                 p.battery_pct = max(0.0, p.battery_pct - dt * 0.87)
                 if p.battery_pct <= 0.0:
                     p.flashlight_on = False
+            if p.in_bus_id:
+                p.bus_time_used_sec = min(BUS_PASS_MAX_SEC, p.bus_time_used_sec + dt)
+                if p.bus_time_used_sec >= BUS_PASS_MAX_SEC:
+                    p.in_bus_id = None
+                    major_event = True
             if p.active_powerup and now >= p.powerup_until:
                 p.active_powerup = None
                 major_event = True
@@ -983,6 +995,7 @@ class ManhuntRoom:
             "next_ping_in_sec": round(max(0.0, self.next_ping_at - now), 1),
             "bot_spot_warning": self.bot_spot_warning if v_role == "runner" else 0.0,
             "my_battery_pct": round(viewer.battery_pct, 1) if viewer else 100.0,
+            "my_bus_left_sec": round(max(0.0, BUS_PASS_MAX_SEC - viewer.bus_time_used_sec), 1) if viewer else BUS_PASS_MAX_SEC,
             "players": [
                 {
                     "id": p.id,

@@ -6,7 +6,7 @@
   <title>NIGHTFALL · City Manhunt — Wreavo</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&family=Noto+Sans+SC:wght@500;700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/manhunt.css" />
   <script type="importmap">
     {
@@ -17,177 +17,174 @@
   </script>
 </head>
 <body>
-  <!-- Fullscreen 3D First-Person City Viewport -->
+  <!-- Fullscreen 3D First-Person City Viewport (only rendered during gameplay!) -->
   <canvas id="game-canvas"></canvas>
 
-  <!-- ================= LOBBY OVERLAY ================= -->
-  <div id="lobby-overlay" class="overlay">
-    <div class="lobby-card">
-      <div class="lobby-top">
-        <a href="/" class="back-home">← Wreavo</a>
-        <div class="lobby-top-right">
-          <div id="mh-auth-bar" class="mh-auth-bar">
-            <button id="btn-mh-login" type="button" class="ghost-btn">Sign In</button>
+  <!-- ================= SANGUOSHA-STYLE LOBBY OVERLAY ================= -->
+  <div id="lobby-overlay" class="sgs-shell">
+    <div class="nightfall-bg"></div>
+
+    <!-- Exact Sanguosha Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-seal">⌖</div>
+        <div>
+          <div class="brand-title">NIGHTFALL</div>
+          <div class="brand-sub">City Manhunt · 城市追捕</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a href="/" class="pill-btn" style="text-decoration:none;">← Home</a>
+        <div id="mh-auth-bar" class="mh-auth-bar">
+          <button id="btn-mh-login" type="button" class="pill-btn lang-btn">Sign In</button>
+        </div>
+        <button id="btn-lobby-settings" type="button" class="pill-btn">⚙ Settings</button>
+      </div>
+    </header>
+
+    <main class="app-container">
+      <!-- Step 1: Home / Create / Join (Matches Sanguosha Home Grid Exactly!) -->
+      <div id="lobby-join-pane" class="home-grid">
+        <div class="panel">
+          <div class="hero-title">NIGHTFALL</div>
+          <div class="hero-sub">Dusk-to-midnight city manhunt · Enterable buildings, parkour ladders, city buses &amp; delayed GPS phone</div>
+
+          <label class="field-lbl" for="input-name" id="lbl-player-name">Your Name</label>
+          <input id="input-name" class="input" type="text" maxlength="18" placeholder="Wreavo" value="Wreavo" />
+
+          <!-- Sanguosha-Style Compact Appearance Picker -->
+          <div class="avatar-picker-box">
+            <div class="avatar-picker-col">
+              <div class="field-lbl-sm">Coat Color</div>
+              <div id="color-swatches" class="color-swatches"></div>
+              <div class="field-lbl-sm" style="margin-top:8px;">Skin / Outfit</div>
+              <div id="skin-picker" class="skin-picker"></div>
+            </div>
           </div>
-          <button id="btn-lobby-settings" type="button" class="ghost-btn">⚙ Settings</button>
+
+          <div class="form-row" style="margin-top:12px;">
+            <button id="btn-create-room" type="button" class="btn btn-primary btn-block">Create Room</button>
+          </div>
+
+          <div class="cmd-bar" style="margin-top:8px;">
+            <input id="input-room-code" class="cmd-input" type="text" maxlength="5" placeholder="ROOM CODE" style="text-transform:uppercase; font-family:'JetBrains Mono',monospace;" />
+            <button id="btn-join-room" type="button" class="btn btn-outline btn-sm">Join Room</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="field-lbl" style="margin-bottom:8px;">Quick Solo Practice</div>
+          <div class="solo-row">
+            <button id="btn-solo-runner" type="button" class="btn btn-outline btn-block">🏃 Practice as Runner</button>
+            <button id="btn-solo-hunter" type="button" class="btn btn-outline btn-block">🔦 Practice as Hunter</button>
+          </div>
         </div>
       </div>
 
-      <div class="brand-row">
-        <div class="brand-badge">3D FIRST-PERSON MANHUNT</div>
-        <h1>NIGHTFALL</h1>
-        <p class="subtitle">
-          A huge dusk-to-midnight city. Every building is enterable. Climb fire-escape ladders, ride live city bus routes, scavenge batteries for your flashlight, and track delayed GPS pings on your phone.
-        </p>
+      <!-- Step 2: Party Room Lobby (Matches Sanguosha Room Code + Seat List Exactly!) -->
+      <div id="lobby-room-pane" class="home-grid hidden" style="max-width:520px;">
+        <div class="panel">
+          <div class="room-code-box">
+            <div>
+              <div class="field-lbl-sm">ROOM CODE</div>
+              <div id="room-code-display" class="room-code-val">----</div>
+            </div>
+            <button id="btn-copy-invite" type="button" class="btn btn-outline btn-sm">Copy Invite Link</button>
+          </div>
+
+          <div class="players-header-row">
+            <span class="field-lbl">Players</span>
+            <div class="bot-controls">
+              <button id="btn-add-bot" type="button" class="btn btn-sm">+ Add Bot</button>
+              <button id="btn-remove-bot" type="button" class="btn btn-sm">− Remove Bot</button>
+            </div>
+          </div>
+          <div id="lobby-players-list" class="seat-list"></div>
+
+          <div class="avatar-picker-box" style="margin-top:8px;">
+            <div class="avatar-picker-col">
+              <div class="field-lbl-sm">Your Color &amp; Skin</div>
+              <div id="room-color-swatches" class="color-swatches" style="margin-top:4px;"></div>
+              <div id="room-skin-picker" class="skin-picker" style="margin-top:6px;"></div>
+            </div>
+          </div>
+
+          <div class="config-grid" style="margin-top:12px;">
+            <label class="cfg-item">
+              <span>Match Length</span>
+              <select id="cfg-duration" class="input select-sm">
+                <option value="600">10 Minutes</option>
+                <option value="900" selected>15 Minutes</option>
+                <option value="1200">20 Minutes</option>
+                <option value="1800">30 Minutes</option>
+              </select>
+            </label>
+            <label class="cfg-item">
+              <span>GPS Update Every</span>
+              <select id="cfg-ping-interval" class="input select-sm">
+                <option value="15">15 Seconds</option>
+                <option value="30" selected>30 Seconds</option>
+                <option value="60">1 Minute</option>
+                <option value="120">2 Minutes</option>
+                <option value="180">3 Minutes</option>
+              </select>
+            </label>
+            <label class="cfg-item">
+              <span>GPS Delay</span>
+              <select id="cfg-ping-delay" class="input select-sm">
+                <option value="5">5 Seconds Ago</option>
+                <option value="10" selected>10 Seconds Ago</option>
+                <option value="30">30 Seconds Ago</option>
+                <option value="60">1 Minute Ago</option>
+                <option value="120">2 Minutes Ago</option>
+              </select>
+            </label>
+            <label class="cfg-item">
+              <span>Headstart</span>
+              <select id="cfg-headstart" class="input select-sm">
+                <option value="10">10 Seconds</option>
+                <option value="15" selected>15 Seconds</option>
+                <option value="30">30 Seconds</option>
+                <option value="60">60 Seconds</option>
+              </select>
+            </label>
+            <label class="cfg-item">
+              <span>AI Bot Skill</span>
+              <select id="cfg-bot-diff" class="input select-sm">
+                <option value="chill">Chill (Easy)</option>
+                <option value="balanced" selected>Balanced (Fair)</option>
+              </select>
+            </label>
+            <label class="cfg-item">
+              <span>Number of Runners</span>
+              <select id="cfg-runner-count" class="input select-sm">
+                <option value="1" selected>1 Runner</option>
+                <option value="2">2 Runners (3+)</option>
+              </select>
+            </label>
+            <label class="cfg-item">
+              <span>Runner #1</span>
+              <select id="cfg-runner-pick" class="input select-sm">
+                <option value="">Random Runner #1</option>
+              </select>
+            </label>
+            <label class="cfg-item hidden" id="cfg-runner2-wrap">
+              <span>Runner #2</span>
+              <select id="cfg-runner-pick-2" class="input select-sm">
+                <option value="">Random Runner #2</option>
+              </select>
+            </label>
+          </div>
+
+          <button id="btn-start-match" type="button" class="btn btn-primary btn-block" style="margin-top:14px;">Start Manhunt</button>
+          <div id="lobby-wait-host" class="wait-note hidden">Waiting for host to start...</div>
+        </div>
       </div>
-
-      <!-- Step 1: Create / Join / Solo Practice -->
-      <div id="lobby-join-pane" class="pane">
-        <div class="field-row">
-          <label for="input-name" id="lbl-player-name">Your Name</label>
-          <input id="input-name" type="text" maxlength="18" placeholder="Wreavo" value="Wreavo" />
-        </div>
-
-        <!-- Coat Color & Skin/Outfit Picker (so everyone can tell each other apart!) -->
-        <div class="appearance-box">
-          <div class="appearance-row">
-            <span class="k-lbl">COAT COLOR</span>
-            <div id="color-swatches" class="color-swatches"></div>
-          </div>
-          <div class="appearance-row">
-            <span class="k-lbl">SKIN / OUTFIT</span>
-            <div id="skin-picker" class="skin-picker"></div>
-          </div>
-        </div>
-
-        <div class="action-grid">
-          <button id="btn-create-room" type="button" class="primary-btn">Create Party Room</button>
-          <div class="join-inline">
-            <input id="input-room-code" type="text" maxlength="5" placeholder="CODE" />
-            <button id="btn-join-room" type="button" class="secondary-btn">Join</button>
-          </div>
-        </div>
-
-        <div class="divider"><span>OR JUMP STRAIGHT IN (SOLO PRACTICE)</span></div>
-
-        <div class="solo-grid">
-          <button id="btn-solo-runner" type="button" class="solo-btn runner">
-            <span class="solo-t">Practice as Runner</span>
-            <span class="solo-s">Explore the city, parkour, ride buses &amp; evade a Bot Hunter</span>
-          </button>
-          <button id="btn-solo-hunter" type="button" class="solo-btn hunter">
-            <span class="solo-t">Practice as Hunter</span>
-            <span class="solo-s">Track a Bot Runner via delayed Google Maps pins &amp; spot them</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Step 2: Active Party Room Lobby -->
-      <div id="lobby-room-pane" class="pane hidden">
-        <div class="room-header">
-          <div>
-            <div class="k-lbl">ROOM CODE</div>
-            <div id="room-code-display" class="room-code">----</div>
-          </div>
-          <button id="btn-copy-invite" type="button" class="secondary-btn">Copy Invite Link</button>
-        </div>
-
-        <div class="players-header-row">
-          <div class="k-lbl">PLAYERS &amp; AI BOTS IN PARTY</div>
-          <div class="bot-controls">
-            <button id="btn-add-bot" type="button" class="mini-btn">+ Add AI Bot</button>
-            <button id="btn-remove-bot" type="button" class="mini-btn">− Remove Bot</button>
-          </div>
-        </div>
-        <div id="lobby-players-list" class="players-grid"></div>
-
-        <div class="appearance-box compact">
-          <div class="appearance-row">
-            <span class="k-lbl">YOUR COLOR</span>
-            <div id="room-color-swatches" class="color-swatches"></div>
-          </div>
-          <div class="appearance-row">
-            <span class="k-lbl">YOUR SKIN</span>
-            <div id="room-skin-picker" class="skin-picker"></div>
-          </div>
-        </div>
-
-        <div class="config-grid">
-          <label class="cfg-item">
-            <span>Match Length (Dusk → Midnight)</span>
-            <select id="cfg-duration">
-              <option value="600">10 Minutes</option>
-              <option value="900" selected>15 Minutes</option>
-              <option value="1200">20 Minutes</option>
-              <option value="1800">30 Minutes</option>
-            </select>
-          </label>
-          <label class="cfg-item">
-            <span>GPS Update Every</span>
-            <select id="cfg-ping-interval">
-              <option value="15">15 Seconds (Live)</option>
-              <option value="30" selected>30 Seconds (Snappy)</option>
-              <option value="60">1 Minute</option>
-              <option value="120">2 Minutes</option>
-              <option value="180">3 Minutes (Classic)</option>
-            </select>
-          </label>
-          <label class="cfg-item">
-            <span>GPS Location Delay</span>
-            <select id="cfg-ping-delay">
-              <option value="5">5 Seconds Ago</option>
-              <option value="10" selected>10 Seconds Ago (Snappy)</option>
-              <option value="30">30 Seconds Ago</option>
-              <option value="60">1 Minute Ago</option>
-              <option value="120">2 Minutes Ago (Classic)</option>
-            </select>
-          </label>
-          <label class="cfg-item">
-            <span>Runner Headstart</span>
-            <select id="cfg-headstart">
-              <option value="10">10 Seconds</option>
-              <option value="15" selected>15 Seconds</option>
-              <option value="30">30 Seconds</option>
-              <option value="60">60 Seconds</option>
-            </select>
-          </label>
-          <label class="cfg-item">
-            <span>AI Bot Skill (Not OP)</span>
-            <select id="cfg-bot-diff">
-              <option value="chill">Chill (Slower, Easy to Evade)</option>
-              <option value="balanced" selected>Balanced (Fair &amp; Fun)</option>
-            </select>
-          </label>
-          <label class="cfg-item">
-            <span>Number of Runners</span>
-            <select id="cfg-runner-count">
-              <option value="1" selected>1 Runner</option>
-              <option value="2">2 Runners (3+ Players)</option>
-            </select>
-          </label>
-          <label class="cfg-item">
-            <span>Runner #1</span>
-            <select id="cfg-runner-pick">
-              <option value="">Random Runner</option>
-            </select>
-          </label>
-          <label class="cfg-item hidden" id="cfg-runner2-wrap">
-            <span>Runner #2</span>
-            <select id="cfg-runner-pick-2">
-              <option value="">Random Runner #2</option>
-            </select>
-          </label>
-        </div>
-
-        <button id="btn-start-match" type="button" class="primary-btn full">Start Manhunt</button>
-        <div id="lobby-wait-host" class="wait-note hidden">Waiting for host to start...</div>
-      </div>
-    </div>
+    </main>
   </div>
 
-  <!-- ================= IN-GAME HUD ================= -->
+  <!-- ================= CLEAN SANGUOSHA-STYLE IN-GAME HUD ================= -->
   <div id="hud-root" class="hud hidden">
-    <!-- Top Status Strip -->
     <div class="hud-top">
       <div class="hud-top-left">
         <span id="hud-role-badge" class="role-pill runner">RUNNER</span>
@@ -196,12 +193,12 @@
       </div>
       <div id="hud-street" class="hud-street">Jasper Ave &amp; 104 St · Downtown Core</div>
       <div class="hud-top-right">
-        <button id="btn-open-settings" type="button" class="hud-icon-btn" title="Settings (Esc)">⚙ Esc</button>
+        <button id="btn-open-settings" type="button" class="pill-btn">⚙ Esc</button>
       </div>
     </div>
 
-    <!-- Hunter Target & Teammate Color Bar (so Hunters ALWAYS know which coat color is Runner vs Teammate!) -->
     <div id="hunter-roster-bar" class="hunter-roster-bar hidden"></div>
+    <div id="bus-ride-banner" class="bus-ride-banner hidden"></div>
     <div id="headstart-banner" class="headstart-banner hidden"></div>
     <div id="bot-danger-banner" class="bot-danger-banner hidden">
       <div class="bd-lbl">⚠ HUNTER SPOTTING YOU — DUCK INTO A BUILDING OR ALLEY!</div>
@@ -209,32 +206,28 @@
     </div>
     <div id="hud-toast" class="hud-toast hidden"></div>
 
-    <!-- Center Crosshair & Aim-Assist Screen Lock Reticle -->
     <div class="crosshair">+</div>
     <div id="aim-lock-box" class="aim-lock-box hidden">
       <div class="aim-diamond"></div>
       <div class="aim-tag">CLICK / [C] CATCH!</div>
     </div>
     <div id="spot-reticle" class="spot-reticle hidden">
-      <div class="spot-label">TARGET LOCKED · CLICK / [C] TO CATCH</div>
+      <div class="spot-label">TARGET LOCKED · CLICK / [C]</div>
       <div class="spot-bar"><div id="spot-progress-fill" class="spot-bar-fill"></div></div>
     </div>
 
-    <!-- Interaction Prompt ([E]) -->
     <div id="interact-prompt" class="interact-prompt hidden">
       <span id="interact-key" class="keycap">E</span>
       <span id="interact-text">Open Building Door</span>
     </div>
 
-    <!-- Battery Reload Progress ([F]) -->
     <div id="reload-bar-wrap" class="reload-wrap hidden">
       <div class="reload-lbl">Inserting fresh AA battery...</div>
       <div class="reload-track"><div id="reload-bar-fill" class="reload-fill"></div></div>
     </div>
 
-    <!-- Trackpad / Pointer Lock Hint -->
     <div id="pointer-hint" class="pointer-hint">
-      Click screen to look with trackpad/mouse · OR turn with <strong>← / →</strong> keys · <strong>Esc</strong> for Sensitivity &amp; Keybinds
+      Click to look · or <strong>← / →</strong> keys · <strong>Esc</strong> Settings
     </div>
 
     <!-- DIEGETIC HANDHELD SMARTPHONE (Held in left hand while running!) -->
@@ -243,7 +236,7 @@
         <div class="phone-notch"></div>
         <div class="phone-status-bar">
           <span id="phone-loc-label" class="phone-loc">Downtown Core</span>
-          <span id="phone-ping-eta" class="phone-eta">GPS: 3:00</span>
+          <span id="phone-ping-eta" class="phone-eta">GPS: 0:30</span>
         </div>
 
         <div class="phone-tabs">
@@ -252,7 +245,6 @@
           <button id="btn-phone-close-focus" type="button" class="phone-close-btn" title="Back to running">✕</button>
         </div>
 
-        <!-- Google Maps Style Canvas View -->
         <div id="phone-maps-view" class="phone-view">
           <canvas id="phone-map-canvas"></canvas>
           <div class="phone-map-controls">
@@ -264,11 +256,10 @@
             <span><i style="background:#38bdf8"></i>B1</span>
             <span><i style="background:#f59e0b"></i>B2</span>
             <span><i style="background:#22c55e"></i>B3</span>
-            <span class="focus-tip">Tab: Zoom/Pin</span>
+            <span class="focus-tip">Tab: Zoom</span>
           </div>
         </div>
 
-        <!-- Alerts & Comms View -->
         <div id="phone-alerts-view" class="phone-view hidden">
           <div id="phone-alerts-list" class="phone-alerts-list"></div>
           <form id="phone-chat-form" class="phone-chat-form">
@@ -279,11 +270,11 @@
       </div>
     </div>
 
-    <!-- Bottom Right Tactical Gear Strip (Flashlight, Batteries, Powerup, Stamina, Quick Hints) -->
+    <!-- Clean Minimal Bottom-Right Gear Card -->
     <div class="hud-bottom-right">
       <div class="gear-card">
         <div class="gear-row">
-          <span class="gear-lbl">🔦 FLASHLIGHT</span>
+          <span class="gear-lbl">🔦 LIGHT</span>
           <span id="bat-pct" class="gear-val">100%</span>
           <span id="bat-spares" class="gear-spares">🔋 ×1</span>
         </div>
@@ -292,14 +283,18 @@
           <span class="gear-lbl">⚡ STAMINA</span>
           <div class="stamina-track"><div id="stamina-fill" class="stamina-fill"></div></div>
         </div>
+        <div class="gear-row">
+          <span class="gear-lbl">🚌 BUS PASS</span>
+          <span id="bus-pass-val" class="gear-val" style="color:#fde68a;">3:00 left</span>
+        </div>
         <div id="hud-powerup-slot" class="powerup-slot"><span class="pu-empty">No Powerup</span></div>
       </div>
 
       <div class="key-hints">
         <span class="kh"><span id="hint-phone">[Q] Phone</span> <b id="phone-unread-badge" class="unread-badge hidden">0</b></span>
-        <span id="hint-focus" class="kh">[TAB] Zoom Map</span>
+        <span id="hint-focus" class="kh">[TAB] Map</span>
         <span id="hint-flash" class="kh">[G] Light</span>
-        <span id="hint-reload" class="kh">[F] Reload Bat</span>
+        <span id="hint-reload" class="kh">[F] Battery</span>
         <span id="hint-powerup" class="kh">[R] Powerup</span>
         <span id="hint-spot" class="kh">[C/Click] Spot</span>
       </div>
@@ -307,55 +302,55 @@
   </div>
 
   <!-- ================= GAME OVER OVERLAY ================= -->
-  <div id="gameover-overlay" class="overlay hidden">
-    <div class="gameover-card">
+  <div id="gameover-overlay" class="modal-backdrop hidden">
+    <div class="panel gameover-card">
       <div id="go-title" class="go-title">RUNNER SPOTTED!</div>
       <p id="go-reason" class="go-reason"></p>
       <div class="go-actions">
-        <button id="btn-rematch" type="button" class="primary-btn">Back to Lobby (Rematch)</button>
-        <div id="go-wait-host" class="wait-note hidden">Waiting for host to return to lobby...</div>
-        <a href="/" class="secondary-btn" style="text-decoration:none; text-align:center;">Home</a>
+        <button id="btn-rematch" type="button" class="btn btn-primary btn-block">Back to Lobby</button>
+        <div id="go-wait-host" class="wait-note hidden">Waiting for host...</div>
+        <a href="/" class="btn btn-outline btn-block" style="text-decoration:none;">← Home</a>
       </div>
     </div>
   </div>
 
   <!-- ================= ACCOUNT SIGN-IN MODAL ================= -->
-  <div id="mh-auth-modal" class="overlay hidden">
-    <div class="settings-card" style="width:min(400px,100%);">
-      <div class="settings-head">
-        <h2>NIGHTFALL Account</h2>
-        <button id="btn-close-mh-auth" type="button" class="ghost-btn">✕ Close</button>
+  <div id="mh-auth-modal" class="modal-backdrop hidden">
+    <div class="panel" style="width:min(390px,100%);">
+      <div class="modal-head">
+        <h2>Account</h2>
+        <button id="btn-close-mh-auth" type="button" class="pill-btn">✕</button>
       </div>
       <div class="auth-tabs-mh">
-        <button id="mh-tab-login" type="button" class="secondary-btn active">Sign In</button>
-        <button id="mh-tab-register" type="button" class="secondary-btn">Create Account</button>
+        <button id="mh-tab-login" type="button" class="btn btn-sm active">Sign In</button>
+        <button id="mh-tab-register" type="button" class="btn btn-sm">Create Account</button>
       </div>
-      <form id="mh-auth-form" class="pane">
-        <div class="field-row">
-          <label for="mh-auth-user">Username</label>
-          <input id="mh-auth-user" type="text" maxlength="20" required placeholder="Wreavo" />
+      <form id="mh-auth-form" style="display:flex; flex-direction:column; gap:10px; margin-top:10px;">
+        <div>
+          <label class="field-lbl-sm" for="mh-auth-user">Username</label>
+          <input id="mh-auth-user" class="input" type="text" maxlength="20" required placeholder="Wreavo" style="margin-top:4px;" />
         </div>
-        <div class="field-row">
-          <label for="mh-auth-pass">Password</label>
-          <input id="mh-auth-pass" type="password" required placeholder="••••••••" />
+        <div>
+          <label class="field-lbl-sm" for="mh-auth-pass">Password</label>
+          <input id="mh-auth-pass" class="input" type="password" required placeholder="••••••••" style="margin-top:4px;" />
         </div>
         <div id="mh-auth-err" class="mh-auth-err hidden"></div>
-        <button id="mh-auth-submit" type="submit" class="primary-btn full">Sign In</button>
+        <button id="mh-auth-submit" type="submit" class="btn btn-primary btn-block">Sign In</button>
       </form>
     </div>
   </div>
 
   <!-- ================= SETTINGS & KEYBINDS MODAL ================= -->
-  <div id="settings-modal" class="overlay hidden">
-    <div class="settings-card">
-      <div class="settings-head">
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="panel settings-card">
+      <div class="modal-head">
         <h2>Settings &amp; Keybinds</h2>
-        <button id="btn-close-settings" type="button" class="ghost-btn">✕ Close</button>
+        <button id="btn-close-settings" type="button" class="pill-btn">✕ Close</button>
       </div>
 
       <div class="settings-body">
         <div class="settings-section">
-          <div class="k-lbl">CAMERA &amp; TRACKPAD SENSITIVITY</div>
+          <div class="field-lbl-sm">CAMERA, GRAPHICS &amp; ASSIST</div>
           <label class="slider-row">
             <span>Trackpad / Mouse Sensitivity</span>
             <input id="set-sens" type="range" min="0.15" max="3.0" step="0.05" value="0.72" />
@@ -383,29 +378,29 @@
           </label>
           <label class="slider-row">
             <span>Graphics Quality (FPS)</span>
-            <select id="set-graphics" style="padding:5px 8px; font-size:12.5px;">
+            <select id="set-graphics" class="input select-sm">
               <option value="fast">Ultra Fast (Max FPS · No Shadows)</option>
               <option value="balanced" selected>Balanced (Fast &amp; Crisp)</option>
               <option value="high">High (Soft Shadows)</option>
             </select>
-            <strong id="set-graphics-val">AUTO</strong>
+            <strong id="set-graphics-val">BALANCED</strong>
           </label>
           <div class="check-row">
             <label><input id="set-aim-assist" type="checkbox" checked /> Aim Assist (Forgiving Catch)</label>
             <label><input id="set-invert-y" type="checkbox" /> Invert Y-Axis</label>
-            <label><input id="set-muted" type="checkbox" /> Mute Sound Effects</label>
+            <label><input id="set-muted" type="checkbox" /> Mute Audio</label>
           </div>
         </div>
 
         <div class="settings-section">
-          <div class="k-lbl">CUSTOMIZABLE KEYBINDS (CLICK ANY BUTTON TO REBIND)</div>
+          <div class="field-lbl-sm">KEYBINDS (CLICK ANY KEY TO REBIND)</div>
           <div id="keybinds-list" class="kb-list"></div>
         </div>
       </div>
 
       <div class="settings-foot">
-        <button id="btn-reset-settings" type="button" class="secondary-btn">Reset Defaults</button>
-        <span class="foot-tip">All settings auto-save to your browser.</span>
+        <button id="btn-reset-settings" type="button" class="btn btn-sm">Reset Defaults</button>
+        <span class="foot-tip">Auto-saved to browser</span>
       </div>
     </div>
   </div>

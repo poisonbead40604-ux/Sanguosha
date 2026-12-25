@@ -134,6 +134,7 @@ class ManhuntApp {
     this.flashlightOn = false;
     this.batteryPct = 100.0;
     this.spareBatteries = 1;
+    this.busTimeLeft = 180.0; // 3-minute total cumulative Bus Pass per match!
     this.reloadingTimer = 0; // >0 while inserting battery with [F]
     this.reloadDuration = 1.05;
     this.heldPowerup = null;
@@ -285,6 +286,9 @@ class ManhuntApp {
       this.batteryPct = msg.my_battery_pct;
       if (this.batteryPct <= 0.1) this.flashlightOn = false;
     }
+    if (msg.my_bus_left_sec !== undefined) {
+      this.busTimeLeft = msg.my_bus_left_sec;
+    }
 
     const byId = new Map((msg.players || []).map((p) => [p.id, p]));
     for (const pl of this.state.players || []) {
@@ -338,6 +342,7 @@ class ManhuntApp {
     if (me) {
       if (me.battery_pct !== undefined) this.batteryPct = me.battery_pct;
       if (me.spare_batteries !== undefined) this.spareBatteries = me.spare_batteries;
+      if (me.bus_time_left_sec !== undefined) this.busTimeLeft = me.bus_time_left_sec;
       this.heldPowerup = me.held_powerup || null;
       this.activePowerup = me.active_powerup || null;
       this.powerupRemaining = me.powerup_remaining || 0;
@@ -693,7 +698,7 @@ class ManhuntApp {
     if (this.authUser) {
       bar.innerHTML = `
         <span class="mh-user-pill"><span class="mh-user-dot"></span>${this.authUser.username}</span>
-        <button id="btn-mh-logout" type="button" class="ghost-btn">Sign Out</button>
+        <button id="btn-mh-logout" type="button" class="pill-btn">Sign Out</button>
       `;
       $("btn-mh-logout").addEventListener("click", () => {
         this.authToken = "";
@@ -705,7 +710,7 @@ class ManhuntApp {
       nameInp.readOnly = true;
       nameLbl.textContent = "Signed In Account";
     } else {
-      bar.innerHTML = `<button id="btn-mh-login" type="button" class="ghost-btn">Sign In</button>`;
+      bar.innerHTML = `<button id="btn-mh-login" type="button" class="pill-btn lang-btn">Sign In</button>`;
       $("btn-mh-login").addEventListener("click", () => {
         this._setMhAuthMode("login");
         $("mh-auth-modal").classList.remove("hidden");
@@ -1224,9 +1229,12 @@ class ManhuntApp {
       return { kind: "ladder", id: lad.id, text: "Climb Fire-Escape Ladder" };
     }
 
-    // 4. Nearby City Bus
+    // 4. Nearby City Bus (respects 3-minute Bus Pass!)
     const bus = this.buses.findBoardableBus(px, py, pz);
     if (bus) {
+      if (this.busTimeLeft <= 0.5) {
+        return { kind: "bus_expired", id: bus.id, text: "Bus Pass Expired (3:00 limit reached)" };
+      }
       return { kind: "board_bus", id: bus.id, text: `Board ${bus.route.name}` };
     }
 
@@ -1249,7 +1257,13 @@ class ManhuntApp {
         this.physics.inBusId = null;
       }
       sfx.busBoard();
+    } else if (target.kind === "bus_expired") {
+      this._showToast("🚌 Your 3-minute Bus Pass has expired! Travel on foot.", "warn");
     } else if (target.kind === "board_bus") {
+      if (this.busTimeLeft <= 0.5) {
+        this._showToast("🚌 Your 3-minute Bus Pass has expired!", "warn");
+        return;
+      }
       this.physics.inBusId = target.id;
       this.physics.climbingLadder = null;
       sfx.busBoard();
@@ -1441,9 +1455,19 @@ class ManhuntApp {
     this.prevTime = now;
 
     if (this.state?.phase === "playing") {
-      // Smoothly advance local clock between server snapshots so buses glide at 60 FPS!
+      // Smoothly advance local clock & enforce 3-minute Bus Pass auto-eject!
       const elapsed = this.localElapsed + (now - this.lastServerSyncTime) / 1000;
       this.buses.update(elapsed);
+      if (this.physics.inBusId) {
+        this.busTimeLeft = Math.max(0, this.busTimeLeft - dt);
+        if (this.busTimeLeft <= 0) {
+          const bus = this.buses.getBusById(this.physics.inBusId);
+          if (bus) this.physics.exitBusSafely(bus, this.city);
+          else this.physics.inBusId = null;
+          sfx.busBoard();
+          this._showToast("🚌 3-minute Bus Pass expired! You've been dropped off.", "warn", 4.5);
+        }
+      }
 
       // Keyboard turning (Trackpad-free option with ArrowLeft / ArrowRight!)
       const turnL = this.keysDown.has(this.settings.getKey("turnLeft"));
@@ -1597,19 +1621,10 @@ class ManhuntApp {
 
       this.renderer.render(this.scene, this.camera);
     } else {
-      // Lightweight 20 FPS dusk flyover behind the Lobby so the Lobby UI stays 100% instant & zero-lag!
+      // Zero GPU load while in Lobby (dusk photo background renders via pure CSS!)
       if (this.toastTimer > 0) {
         this.toastTimer -= dt;
         if (this.toastTimer <= 0) $("hud-toast").classList.add("hidden");
-      }
-      if (now - this._lastLobbyRenderTs >= 50) {
-        this._lastLobbyRenderTs = now;
-        const t = now * 0.00014;
-        this.camera.position.set(Math.cos(t) * 140, 42, Math.sin(t) * 140 - 60);
-        this.camera.lookAt(0, 6, -40);
-        if (this.buses) this.buses.update(now / 1000);
-        this.atmosphere.update(0.05, 0.25, false, 100, false, 0, -40);
-        this.renderer.render(this.scene, this.camera);
       }
     }
   }
@@ -1665,12 +1680,32 @@ class ManhuntApp {
       pr.classList.add("hidden");
     }
 
-    // Flashlight Battery & Spare Batteries + Stamina + Powerup
+    // Flashlight Battery, Stamina, 3-Minute Bus Pass & Powerup
     $("bat-fill").style.width = `${Math.round(this.batteryPct)}%`;
     $("bat-fill").className = `bat-fill ${this.batteryPct < 20 ? "low" : this.flashlightOn ? "on" : ""}`;
     $("bat-pct").textContent = `${Math.round(this.batteryPct)}%`;
     $("bat-spares").textContent = `🔋 ×${this.spareBatteries}`;
     $("stamina-fill").style.width = `${Math.round(this.physics.stamina)}%`;
+
+    const busSec = Math.ceil(this.busTimeLeft);
+    const bm = Math.floor(busSec / 60);
+    const bs = busSec % 60;
+    const busFmt = `${bm}:${bs < 10 ? "0" : ""}${bs}`;
+    const bpEl = $("bus-pass-val");
+    if (bpEl) {
+      bpEl.textContent = busSec > 0 ? `${busFmt} left` : "Expired";
+      bpEl.style.color = busSec <= 30 ? "#f87171" : "#fde68a";
+    }
+    const brBanner = $("bus-ride-banner");
+    if (brBanner) {
+      if (this.physics.inBusId) {
+        const bObj = this.buses.getBusById(this.physics.inBusId);
+        brBanner.textContent = `🚌 ${bObj?.route.name || "Bus"} · Pass Left: ${busFmt} · [${prettyKeyCode(this.settings.getKey("interact"))}] Exit`;
+        brBanner.classList.remove("hidden");
+      } else {
+        brBanner.classList.add("hidden");
+      }
+    }
 
     // Phone unread ping badge
     const badge = $("phone-unread-badge");

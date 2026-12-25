@@ -7,7 +7,7 @@ function roadCoord(idx) {
   return -HALF_CITY + idx * BLOCK_PITCH;
 }
 
-// Each route is a closed loop of (x, z, isStop, stopName) waypoints along the 6x6 compact street grid
+// Frequent bus stops every 2 blocks across all 3 named city routes!
 export const BUS_ROUTES = [
   {
     id: "bus_1",
@@ -15,13 +15,14 @@ export const BUS_ROUTES = [
     name: "Route 1 · Downtown Loop",
     color: "#38bdf8",
     colorHex: 0x2563eb,
-    speed: 13.0,
-    dwellSec: 6.5,
+    speed: 13.5,
+    dwellSec: 4.5,
     waypoints: [
       { x: roadCoord(1) + 3.5, z: roadCoord(1) + 3.5, stop: true, name: "107 St & 104 Ave" },
+      { x: roadCoord(3),       z: roadCoord(1) + 3.5, stop: true, name: "104 St & 104 Ave" },
       { x: roadCoord(5) - 3.5, z: roadCoord(1) + 3.5, stop: true, name: "100 St & 104 Ave" },
       { x: roadCoord(5) - 3.5, z: roadCoord(2) - 3.5, stop: true, name: "Jasper & 100 St" },
-      { x: roadCoord(3),       z: roadCoord(2) - 3.5, stop: true, name: "Central Station (104 St)" },
+      { x: roadCoord(3),       z: roadCoord(2) - 3.5, stop: true, name: "Central (104 St)" },
       { x: roadCoord(1) + 3.5, z: roadCoord(2) - 3.5, stop: true, name: "Jasper & 107 St" },
     ],
   },
@@ -31,13 +32,17 @@ export const BUS_ROUTES = [
     name: "Route 2 · River Express",
     color: "#f59e0b",
     colorHex: 0xd97706,
-    speed: 14.0,
-    dwellSec: 6.5,
+    speed: 14.5,
+    dwellSec: 4.5,
     waypoints: [
-      { x: roadCoord(1) + 3.5, z: roadCoord(2) + 3.5, stop: true, name: "107 St North" },
-      { x: roadCoord(1) + 3.5, z: roadCoord(5) - 3.5, stop: true, name: "87 Ave & 107 St" },
-      { x: roadCoord(5) - 3.5, z: roadCoord(5) - 3.5, stop: true, name: "87 Ave & 100 St" },
+      { x: roadCoord(1) + 3.5, z: roadCoord(2) + 3.5, stop: true, name: "107 St & Jasper" },
+      { x: roadCoord(1) + 3.5, z: roadCoord(4) - 3.5, stop: true, name: "107 St Bridge South" },
+      { x: roadCoord(1) + 3.5, z: roadCoord(5) - 3.5, stop: true, name: "107 St & 87 Ave" },
+      { x: roadCoord(3),       z: roadCoord(5) - 3.5, stop: true, name: "Old Whyte (104 St)" },
+      { x: roadCoord(5) - 3.5, z: roadCoord(5) - 3.5, stop: true, name: "100 St & 87 Ave" },
+      { x: roadCoord(5) - 3.5, z: roadCoord(4) - 3.5, stop: true, name: "100 St Bridge South" },
       { x: roadCoord(5) - 3.5, z: roadCoord(2) + 3.5, stop: true, name: "100 St & Jasper" },
+      { x: roadCoord(3),       z: roadCoord(2) + 3.5, stop: true, name: "Downtown (104 St)" },
     ],
   },
   {
@@ -46,13 +51,17 @@ export const BUS_ROUTES = [
     name: "Route 3 · Crosstown Line",
     color: "#22c55e",
     colorHex: 0x16a34a,
-    speed: 14.5,
-    dwellSec: 6.0,
+    speed: 15.0,
+    dwellSec: 4.5,
     waypoints: [
       { x: roadCoord(1) + 3.5, z: roadCoord(1) + 3.5, stop: true, name: "Westmount" },
+      { x: roadCoord(3),       z: roadCoord(1) + 3.5, stop: true, name: "North 104 St" },
       { x: roadCoord(5) - 3.5, z: roadCoord(1) + 3.5, stop: true, name: "Rail Yard" },
+      { x: roadCoord(5) - 3.5, z: roadCoord(3),       stop: true, name: "East River Rd" },
       { x: roadCoord(5) - 3.5, z: roadCoord(5) - 3.5, stop: true, name: "Strathcona" },
+      { x: roadCoord(3),       z: roadCoord(5) - 3.5, stop: true, name: "South 104 St" },
       { x: roadCoord(1) + 3.5, z: roadCoord(5) - 3.5, stop: true, name: "Garneau" },
+      { x: roadCoord(1) + 3.5, z: roadCoord(3),       stop: true, name: "West River Rd" },
     ],
   },
 ];

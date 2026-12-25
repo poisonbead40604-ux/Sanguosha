@@ -245,7 +245,7 @@ export class HandheldPhone {
       ctx.stroke();
     }
 
-    // 5. Named Bus Route Lines + Live Moving Bus Badges!
+    // 5. Named Bus Route Lines + Frequent Bus Stop Dots + Live Moving Bus Badges!
     for (const route of BUS_ROUTES) {
       ctx.save();
       ctx.strokeStyle = route.color;
@@ -260,6 +260,20 @@ export class HandheldPhone {
       ctx.closePath();
       ctx.stroke();
       ctx.restore();
+
+      // Draw crisp bus stop dots every 2 blocks
+      for (const wp of route.waypoints) {
+        if (!wp.stop) continue;
+        const sx = toSX(wp.x);
+        const sy = toSY(wp.z);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = "#0b0f18";
+        ctx.fill();
+        ctx.strokeStyle = route.color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     }
 
     for (const bus of busSystem.buses) {
