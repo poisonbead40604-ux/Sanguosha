@@ -333,6 +333,7 @@ html, body {
 .role-pill { font-size: 10.5px; font-weight: 800; letter-spacing: 0.9px; padding: 2px 7px; border-radius: 3px; }
 .role-pill.runner { background: rgba(185, 28, 28, 0.75); color: #fff; border: 1px solid rgba(254, 202, 202, 0.45); }
 .role-pill.hunter { background: rgba(30, 64, 175, 0.75); color: #fff; border: 1px solid rgba(186, 230, 253, 0.45); }
+.role-pill.spectator { background: rgba(126, 34, 206, 0.85); color: #f3e8ff; border: 1px solid rgba(216, 180, 254, 0.55); }
 
 .hud-timer { font-family: "JetBrains Mono", monospace; font-size: 15px; font-weight: 700; }
 .hud-phase { font-size: 11px; font-weight: 700; color: #fde68a; }
@@ -367,6 +368,23 @@ html, body {
 .hr-tag.runner.caught { opacity: 0.45; text-decoration: line-through; }
 .hr-tag.hunter { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #bae6fd; }
 .hr-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(255, 255, 255, 0.75); }
+
+.spectator-banner {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(88, 28, 135, 0.90);
+  border: 1.5px solid rgba(233, 213, 255, 0.65);
+  color: #ffffff;
+  padding: 8px 18px;
+  border-radius: 5px;
+  text-align: center;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  max-width: min(560px, 92vw);
+}
+.spec-title { font-size: 14px; font-weight: 900; letter-spacing: 0.7px; color: #fef08a; }
+.spec-sub { font-size: 11px; font-weight: 700; color: #f3e8ff; margin-top: 2px; }
 
 .bus-ride-banner {
   position: absolute;

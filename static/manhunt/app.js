@@ -135,6 +135,7 @@ class ManhuntApp {
     this.batteryPct = 100.0;
     this.spareBatteries = 1;
     this.busTimeLeft = 180.0; // 3-minute total cumulative Bus Pass per match!
+    this.isSpectator = false; // True once caught -> Free-Fly Spectator + Live All-Player Map!
     this.reloadingTimer = 0; // >0 while inserting battery with [F]
     this.reloadDuration = 1.05;
     this.heldPowerup = null;
@@ -307,15 +308,18 @@ class ManhuntApp {
       if (pl.id === this.state.you_id) {
         this.activePowerup = pl.active_powerup || null;
         this.powerupRemaining = pl.powerup_remaining || 0;
+        if (pl.caught && !this.isSpectator) {
+          this._enterSpectatorMode();
+        }
       }
       const av = this.remoteAvatars.get(pl.id);
       if (av) {
         av.data = pl;
         av.targetPos.set(pl.x, pl.y, pl.z);
         av.yaw = pl.yaw || 0;
-        const opacity = pl.invisible ? 0.06 : 1.0;
+        const opacity = (pl.invisible && !this.isSpectator) ? 0.06 : 1.0;
         for (const m of av.mats) m.opacity = opacity;
-        av.group.visible = !pl.in_bus_id && !pl.caught && !(pl.invisible && this.state.you_role !== pl.role);
+        av.group.visible = !pl.caught && (!pl.in_bus_id || this.isSpectator) && (this.isSpectator || !(pl.invisible && this.state.you_role !== pl.role));
         if (av.flashCone) av.flashCone.visible = !!(pl.flashlight_on && !pl.in_bus_id && !pl.invisible && !pl.caught);
       }
     }
@@ -347,10 +351,15 @@ class ManhuntApp {
       this.activePowerup = me.active_powerup || null;
       this.powerupRemaining = me.powerup_remaining || 0;
       if (this.batteryPct <= 0.1) this.flashlightOn = false;
+      if ((me.caught || st.you_spectator) && st.phase === "playing" && !this.isSpectator) {
+        this._enterSpectatorMode();
+      }
     }
 
     // Transition into playing!
     if (st.phase === "playing" && prevPhase !== "playing") {
+      this.isSpectator = !!(st.you_spectator || me?.caught);
+      $("spectator-banner").classList.toggle("hidden", !this.isSpectator);
       if (me && me.x !== undefined) {
         this.physics.teleport(me.x, me.y, me.z, me.yaw || 0);
         this.targetYaw = me.yaw || 0;
@@ -426,10 +435,26 @@ class ManhuntApp {
     this._syncRemoteAvatars(st);
   }
 
+  _enterSpectatorMode() {
+    this.isSpectator = true;
+    this.flashlightOn = false;
+    this.physics.inBusId = null;
+    this.physics.climbingLadder = null;
+    this.physics.y = Math.max(this.physics.y + 4.5, 6.0);
+    this.physics.visualY = this.physics.y;
+    $("spectator-banner").classList.remove("hidden");
+    sfx.spottedWin();
+    this._showToast("💀 YOU HAVE DIED — YOU ARE NOW A SPECTATOR! Fly freely & open [Q] to see everyone!", "gps", 6.0);
+    if (this.state) {
+      this.state.you_spectator = true;
+      this._renderHunterRosterBar(this.state);
+    }
+  }
+
   _renderHunterRosterBar(st) {
     const bar = $("hunter-roster-bar");
     if (!bar) return;
-    if (st.phase !== "playing" || st.you_role !== "hunter") {
+    if (st.phase !== "playing" || (st.you_role !== "hunter" && !this.isSpectator && !st.you_spectator)) {
       bar.classList.add("hidden");
       return;
     }
@@ -581,9 +606,10 @@ class ManhuntApp {
       let av = this.remoteAvatars.get(pl.id);
       const desiredColor = pl.coat_color || (pl.role === "runner" ? "#dc2626" : "#0ea5e9");
       const desiredSkin = pl.skin_style || "trench";
-      const desiredTag = (st.you_role === "hunter" && pl.role === "hunter")
+      const showRoles = st.you_role === "hunter" || this.isSpectator || st.you_spectator;
+      const desiredTag = (showRoles && pl.role === "hunter")
         ? `🛡️ HUNTER · ${pl.name}`
-        : (st.you_role === "hunter" && pl.role === "runner")
+        : (showRoles && pl.role === "runner")
           ? `🎯 ${pl.name}`
           : pl.name;
       if (av && (av.coatHex !== desiredColor || av.skinStyle !== desiredSkin || av.tagText !== desiredTag)) {
@@ -592,7 +618,7 @@ class ManhuntApp {
         av = null;
       }
       if (!av) {
-        const built = this._buildAvatarGroup(pl, st.you_role);
+        const built = this._buildAvatarGroup(pl, showRoles ? "hunter" : st.you_role);
         this.scene.add(built.group);
         av = {
           id: pl.id,
@@ -614,9 +640,9 @@ class ManhuntApp {
         av.targetPos.set(pl.x, pl.y, pl.z);
         av.yaw = pl.yaw || 0;
       }
-      const opacity = pl.invisible ? 0.06 : 1.0;
+      const opacity = (pl.invisible && !this.isSpectator) ? 0.06 : 1.0;
       for (const m of av.mats) m.opacity = opacity;
-      av.group.visible = !pl.in_bus_id && !pl.caught && !(pl.invisible && st.you_role !== pl.role);
+      av.group.visible = !pl.caught && (!pl.in_bus_id || this.isSpectator) && (this.isSpectator || !(pl.invisible && st.you_role !== pl.role));
       if (av.flashCone) av.flashCone.visible = !!(pl.flashlight_on && !pl.in_bus_id && !pl.invisible && !pl.caught);
     }
 
@@ -1177,7 +1203,8 @@ class ManhuntApp {
   }
 
   _findBestInteractable() {
-    // Priority: Exit Bus -> Climb/Dismount Ladder -> Pickup (Battery/Powerup) -> Board Bus -> Open/Close Door
+    if (this.isSpectator) return null;
+    // Priority: Exit Bus -> Climb/Dismount Ladder -> Closed Door -> Pickup -> Board Bus -> Open Door
     if (this.physics.inBusId) {
       const bus = this.buses.getBusById(this.physics.inBusId);
       return { kind: "exit_bus", id: this.physics.inBusId, text: `Exit ${bus?.route.name || "Bus"}` };
@@ -1288,19 +1315,32 @@ class ManhuntApp {
     const camPos = this.camera.position;
     for (const av of this.remoteAvatars.values()) {
       if (!av.nametag) continue;
+      if (av.data?.caught) {
+        av.nametag.visible = false;
+        continue;
+      }
+      if (this.isSpectator) {
+        // Spectators can see EVERYONE's nametag from the sky (up to 150m)!
+        const headPos = new THREE.Vector3(av.curPos.x, av.curPos.y + 1.68, av.curPos.z);
+        const dist = camPos.distanceTo(headPos);
+        av.nametag.visible = dist <= 150.0;
+        av.nametag.material.depthTest = false;
+        av.nametag.material.opacity = 1.0;
+        continue;
+      }
       if (!av.group.visible || av.data?.invisible || av.data?.in_bus_id) {
         av.nametag.visible = false;
         continue;
       }
       const headPos = new THREE.Vector3(av.curPos.x, av.curPos.y + 1.68, av.curPos.z);
       const dist = camPos.distanceTo(headPos);
-      // ONLY show nametag when CLOSE (<= 22m) AND unobstructed line-of-sight (NEVER through walls!)
+      // Living players ONLY see nametags when CLOSE (<= 22m) AND unobstructed (NEVER through walls!)
       if (dist > 22.0 || this._isLineBlocked(camPos, headPos)) {
         av.nametag.visible = false;
         continue;
       }
+      av.nametag.material.depthTest = true;
       av.nametag.visible = true;
-      // Smooth fade between 16m and 22m
       const alpha = dist <= 16.0 ? 1.0 : Math.max(0.0, 1.0 - (dist - 16.0) / 6.0);
       av.nametag.material.opacity = alpha;
     }
@@ -1514,19 +1554,24 @@ class ManhuntApp {
         right:   !this.phone.focused && this.keysDown.has(this.settings.getKey("right")),
         sprint:  !this.phone.focused && this.keysDown.has(this.settings.getKey("sprint")),
         crouch:  !this.phone.focused && this.keysDown.has(this.settings.getKey("crouch")),
+        flyUp:   !this.phone.focused && this.keysDown.has(this.settings.getKey("jump")),
         jumpPressed: this.jumpQueued,
       };
       this.jumpQueued = false;
 
-      this.physics.update(dt, moveInput, this.city, this.buses, {
-        frozen,
-        speedMult: hasSpeed ? 1.55 : 1.0,
-        jumpMult: hasSpeed ? 1.22 : 1.0,
-        onStep: (surf) => sfx.step(surf),
-        onCurbStep: () => sfx.curbStep(),
-        onJump: () => sfx.jump(),
-        onLand: () => sfx.land(),
-      });
+      if (this.isSpectator) {
+        this.physics.updateSpectator(dt, moveInput);
+      } else {
+        this.physics.update(dt, moveInput, this.city, this.buses, {
+          frozen,
+          speedMult: hasSpeed ? 1.55 : 1.0,
+          jumpMult: hasSpeed ? 1.22 : 1.0,
+          onStep: (surf) => sfx.step(surf),
+          onCurbStep: () => sfx.curbStep(),
+          onJump: () => sfx.jump(),
+          onLand: () => sfx.land(),
+        });
+      }
 
       // Position First-Person Camera with smooth curb step-up & head-bob!
       const bobScale = this.settings.data.headBob;
@@ -1633,10 +1678,15 @@ class ManhuntApp {
     const st = this.state;
     if (!st) return;
 
-    // Top bar: Role badge, Match timer, Dusk->Midnight phase, Street & District
+    // Top bar: Role badge (turns into SPECTATOR when caught!), Match timer, Dusk->Midnight phase
     const roleEl = $("hud-role-badge");
-    roleEl.textContent = st.you_role === "runner" ? "RUNNER" : "HUNTER";
-    roleEl.className = `role-pill ${st.you_role}`;
+    if (this.isSpectator) {
+      roleEl.textContent = "SPECTATOR";
+      roleEl.className = "role-pill spectator";
+    } else {
+      roleEl.textContent = st.you_role === "runner" ? "RUNNER" : "HUNTER";
+      roleEl.className = `role-pill ${st.you_role}`;
+    }
 
     const left = Math.max(0, Math.ceil(st.time_left_sec || 0));
     const mm = Math.floor(left / 60);

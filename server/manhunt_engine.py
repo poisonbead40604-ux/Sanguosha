@@ -537,15 +537,16 @@ class ManhuntRoom:
         )
         return None
 
-    def update_player_state(self, pid: str, data: dict[str, Any]):
+    def update_player_state(self, pid: str, data: dict[str, Any]) -> bool:
+        """Update player transform/state. Returns True if a major event (same-bus catch / transit alert) occurred."""
         p = self.get_player(pid)
         if not p or self.phase != "playing":
-            return
+            return False
         now = time.time()
+        major = False
         # Enforce Hunter headstart hold (can look around & check phone, stay near spawn)
         elapsed = now - self.started_at
         if p.role == "hunter" and elapsed < self.headstart_sec:
-            # Allow yaw/pitch/phone/flashlight, freeze position at spawn
             if "yaw" in data:
                 p.yaw = float(data["yaw"])
             if "pitch" in data:
@@ -554,16 +555,23 @@ class ManhuntRoom:
                 p.phone_up = bool(data["phone_up"])
             if "flashlight_on" in data:
                 p.flashlight_on = bool(data["flashlight_on"]) and p.battery_pct > 0.5
-            return
+            return False
 
         if "x" in data and "y" in data and "z" in data:
             p.x = max(-HALF_CITY + 4.0, min(HALF_CITY - 4.0, float(data["x"])))
-            p.y = max(-2.0, min(60.0, float(data["y"])))
+            p.y = max(-2.0, min(105.0 if p.caught else 60.0, float(data["y"])))
             p.z = max(-HALF_CITY + 4.0, min(HALF_CITY - 4.0, float(data["z"])))
         if "yaw" in data:
             p.yaw = float(data["yaw"])
         if "pitch" in data:
             p.pitch = float(data["pitch"])
+        if p.caught:
+            # Caught spectators fly freely; cannot use flashlight or ride buses
+            p.flashlight_on = False
+            p.in_bus_id = None
+            p.last_move_ts = now
+            return False
+
         if "flashlight_on" in data:
             p.flashlight_on = bool(data["flashlight_on"]) and p.battery_pct > 0.5
         if "climbing" in data:
@@ -593,11 +601,66 @@ class ManhuntRoom:
                         x=p.x,
                         z=p.z,
                     )
+                    major = True
                 p.in_bus_id = new_bus
+                if new_bus and self._check_same_bus_captures():
+                    major = True
         p.last_move_ts = now
+        return major
+
+    def _check_same_bus_captures(self) -> bool:
+        """If a Hunter and an uncaught Runner share the SAME city bus, the Runner is immediately found!"""
+        if self.phase != "playing":
+            return False
+        now = time.time()
+        if now - self.started_at < self.headstart_sec:
+            return False
+        route_names = {
+            "bus_1": "Route 1 (Downtown Loop)",
+            "bus_2": "Route 2 (River Express)",
+            "bus_3": "Route 3 (Crosstown)",
+        }
+        hunters_by_bus: dict[str, ManhuntPlayer] = {}
+        for pl in self.players:
+            if pl.role == "hunter" and pl.in_bus_id:
+                hunters_by_bus[pl.in_bus_id] = pl
+
+        if not hunters_by_bus:
+            return False
+
+        captured_any = False
+        for r in self.get_runners(include_caught=False):
+            if r.in_bus_id and r.in_bus_id in hunters_by_bus:
+                hunter = hunters_by_bus[r.in_bus_id]
+                rlabel = route_names.get(r.in_bus_id, r.in_bus_id)
+                r.caught = True
+                r.in_bus_id = None
+                r.flashlight_on = False
+                captured_any = True
+                remaining = self.get_runners(include_caught=False)
+                if remaining:
+                    self.add_alert(
+                        f"CAUGHT ON BUS · {r.name}",
+                        f"🚌 {hunter.name} found {r.name} on {rlabel}! {len(remaining)} Runner left!",
+                        audience="all",
+                        kind="spot",
+                        x=r.x,
+                        z=r.z,
+                    )
+                else:
+                    self.phase = "gameover"
+                    self.ended_at = now
+                    self.winner_team = "hunters"
+                    self.spotted_by_name = hunter.name
+                    self.spotted_location = rlabel
+                    self.win_reason = f"🚌 {hunter.name} caught {r.name} riding together on {rlabel}!"
+                    self.add_alert("ALL RUNNERS CAUGHT!", self.win_reason, audience="all", kind="spot", x=r.x, z=r.z)
+                    break
+        return captured_any
 
     def toggle_door(self, pid: str, door_id: str) -> bool:
-        if self.phase != "playing" or not door_id:
+        p = self.get_player(pid)
+        if self.phase != "playing" or not door_id or (p and p.caught):
             return False
         cur = self.doors.get(door_id, False)
         self.doors[door_id] = not cur
@@ -605,7 +668,7 @@ class ManhuntRoom:
 
     def pickup_item(self, pid: str, pickup_id: str) -> str | None:
         p = self.get_player(pid)
-        if not p or self.phase != "playing":
+        if not p or self.phase != "playing" or p.caught:
             return "Not playing."
         item = self.pickups.get(pickup_id)
         if not item or not item["available"]:
@@ -793,6 +856,10 @@ class ManhuntRoom:
             if p.active_powerup and now >= p.powerup_until:
                 p.active_powerup = None
                 major_event = True
+
+        # 2b. Check same-bus Hunter + Runner encounters!
+        if self._check_same_bus_captures():
+            major_event = True
 
         # 3. Respawn pickups
         for item in self.pickups.values():
@@ -1018,24 +1085,25 @@ class ManhuntRoom:
         now = time.time()
         viewer = self.get_player(viewer_id)
         v_role = viewer.role if viewer else "hunter"
+        is_spec = bool(viewer and viewer.caught)
         elapsed = (now - self.started_at) if self.phase == "playing" else (
             (self.ended_at - self.started_at) if self.phase == "gameover" and self.ended_at else 0.0
         )
         time_left = max(0.0, self.match_duration_sec - elapsed) if self.phase == "playing" else 0.0
-        # Daylight factor: 0.0 = Dusk start, 1.0 = Deep Midnight at 85% through match
         night_progress = min(1.0, elapsed / max(1.0, self.match_duration_sec * 0.85)) if self.phase == "playing" else 0.2
 
-        # Filter alerts strictly by audience!
+        # Filter alerts strictly by audience (Spectators & Gameover see everything!)
         visible_alerts = [
             a for a in self.alerts
-            if a["audience"] == "all"
-            or (a["audience"] == "hunters" and (v_role == "hunter" or self.phase == "gameover"))
-            or (a["audience"] == "runner" and (v_role == "runner" or self.phase == "gameover"))
+            if is_spec or self.phase == "gameover"
+            or a["audience"] == "all"
+            or (a["audience"] == "hunters" and v_role == "hunter")
+            or (a["audience"] == "runner" and v_role == "runner")
         ][-16:]
 
-        # Filter GPS pings strictly: Runner NEVER gets Hunter pins; Hunters get Runner delayed pings!
-        pings = self.runner_pings if (v_role == "hunter" or self.phase == "gameover") else []
-        waypoints = self.hunter_waypoints if (v_role == "hunter" or self.phase == "gameover") else []
+        # Filter GPS pings strictly: Living Runners NEVER get Hunter pins; Hunters & Spectators get everything!
+        pings = self.runner_pings if (v_role == "hunter" or is_spec or self.phase == "gameover") else []
+        waypoints = self.hunter_waypoints if (v_role == "hunter" or is_spec or self.phase == "gameover") else []
 
         return {
             "type": "manhunt_state",
@@ -1043,6 +1111,7 @@ class ManhuntRoom:
             "host_id": self.host_id,
             "you_id": viewer_id,
             "you_role": v_role,
+            "you_spectator": is_spec,
             "phase": self.phase,
             "city_seed": self.city_seed,
             "config": {

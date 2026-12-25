@@ -404,6 +404,37 @@ export class PlayerPhysics {
     }
   }
 
+  // Pure 3D Free-Fly Spectator Camera (no gravity, no wall collisions — fly over & through the city!)
+  updateSpectator(dt, input, halfCity = 230) {
+    this.inBusId = null;
+    this.climbingLadder = null;
+    this.grounded = false;
+    this.sprinting = !!input.sprint;
+
+    const moveFwd = (input.forward ? 1 : 0) - (input.back ? 1 : 0);
+    const moveRight = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    const moveUp = (input.flyUp ? 1 : 0) - (input.crouch ? 1 : 0);
+
+    const speed = input.sprint ? 26.0 : 13.5;
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const cosP = Math.cos(this.pitch);
+    const sinP = Math.sin(this.pitch);
+
+    // Fly forward along 3D look direction (including up/down pitch!), strafe horizontally, Space=Up, V=Down
+    let vx = (-sinY * cosP * moveFwd + cosY * moveRight) * speed;
+    let vy = (sinP * moveFwd + moveUp) * speed;
+    let vz = (-cosY * cosP * moveFwd - sinY * moveRight) * speed;
+
+    this.x = Math.max(-halfCity, Math.min(halfCity, this.x + vx * dt));
+    this.y = Math.max(1.2, Math.min(96.0, this.y + vy * dt));
+    this.z = Math.max(-halfCity, Math.min(halfCity, this.z + vz * dt));
+    this.visualY = this.y;
+    this.curEyeH = 0.0;
+    this.bobAmount = 0;
+    this.landingDip = 0;
+  }
+
   getCameraY(bobScale = 1.0) {
     const bobY = Math.sin(this.bobPhase) * this.bobAmount * bobScale;
     return this.visualY + this.curEyeH + bobY - this.landingDip;

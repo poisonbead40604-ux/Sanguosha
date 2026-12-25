@@ -317,11 +317,11 @@ export class HandheldPhone {
     }
 
     const myRole = state?.you_role || "runner";
+    const isSpectator = !!state?.you_spectator;
 
-    // 7. HUNTERS ONLY: Delayed Runner Pins color-coded with EACH Runner's EXACT coat color!
-    // Supports 1 OR 2 Runners cleanly so Hunters always know exactly WHO and WHAT COLOR they are tracking!
+    // 7. HUNTERS & SPECTATORS: Delayed Runner Pins (or LIVE All-Player Positions for Spectators!)
     const pings = state?.runner_pings || [];
-    if (pings.length > 0 && (myRole === "hunter" || state?.phase === "gameover")) {
+    if (pings.length > 0 && (myRole === "hunter" || isSpectator || state?.phase === "gameover")) {
       const byRunner = new Map();
       for (const p of pings) {
         const rid = p.runner_id || "runner";
@@ -396,31 +396,66 @@ export class HandheldPhone {
       }
     }
 
-    // 8. HUNTERS ONLY: Fellow Hunter live pins (clearly marked as TEAM / HUNTER in their own coat color!)
-    if (myRole === "hunter" && state?.players) {
+    // 8. HUNTERS & SPECTATORS: Live Hunter Pins + LIVE Runner Pins for Spectators (see EVERYONE!)
+    if ((myRole === "hunter" || isSpectator || state?.phase === "gameover") && state?.players) {
       for (const pl of state.players) {
-        if (pl.id === state.you_id || pl.role !== "hunter" || pl.x === undefined) continue;
-        const hx = toSX(pl.x);
-        const hy = toSY(pl.z);
-        const hCol = pl.coat_color || "#38bdf8";
-        // Square shield icon (distinct from circular Runner target!)
-        ctx.fillStyle = hCol;
-        ctx.fillRect(hx - 5.5, hy - 5.5, 11, 11);
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.8;
-        ctx.strokeRect(hx - 5.5, hy - 5.5, 11, 11);
+        if (pl.id === state.you_id || pl.x === undefined || pl.caught) continue;
+        if (pl.role === "hunter") {
+          const hx = toSX(pl.x);
+          const hy = toSY(pl.z);
+          const hCol = pl.coat_color || "#38bdf8";
+          ctx.fillStyle = hCol;
+          ctx.fillRect(hx - 5.5, hy - 5.5, 11, 11);
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.8;
+          ctx.strokeRect(hx - 5.5, hy - 5.5, 11, 11);
 
-        const tag = `🛡️ HUNTER · ${pl.name}`;
-        ctx.font = "700 8px Plus Jakarta Sans, sans-serif";
-        const tw = ctx.measureText(tag).width + 8;
-        ctx.fillStyle = "rgba(8,15,28,0.88)";
-        ctx.beginPath();
-        ctx.roundRect(hx - tw / 2, hy - 22, tw, 13, 3);
-        ctx.fill();
-        ctx.fillStyle = "#bae6fd";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(tag, hx, hy - 15.5);
+          const tag = `🛡️ HUNTER · ${pl.name}`;
+          ctx.font = "700 8px Plus Jakarta Sans, sans-serif";
+          const tw = ctx.measureText(tag).width + 8;
+          ctx.fillStyle = "rgba(8,15,28,0.88)";
+          ctx.beginPath();
+          ctx.roundRect(hx - tw / 2, hy - 22, tw, 13, 3);
+          ctx.fill();
+          ctx.fillStyle = "#bae6fd";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tag, hx, hy - 15.5);
+        } else if (pl.role === "runner" && (isSpectator || state?.phase === "gameover")) {
+          // SPECTATOR LIVE ALL-PLAYER VIEW: Real-time Runner location!
+          const rx = toSX(pl.x);
+          const ry = toSY(pl.z);
+          const rCol = pl.coat_color || "#ef4444";
+          const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.008);
+          ctx.beginPath();
+          ctx.arc(rx, ry, 9 + pulse * 7, 0, Math.PI * 2);
+          ctx.strokeStyle = "#4ade80";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(rx, ry, 6.5, 0, Math.PI * 2);
+          ctx.fillStyle = rCol;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          const tag = `🎯 LIVE · ${pl.name}`;
+          ctx.font = "800 8.5px Plus Jakarta Sans, sans-serif";
+          const tw = ctx.measureText(tag).width + 10;
+          ctx.fillStyle = "rgba(11,15,24,0.92)";
+          ctx.beginPath();
+          ctx.roundRect(rx - tw / 2, ry - 25, tw, 15, 3);
+          ctx.fill();
+          ctx.strokeStyle = "#4ade80";
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = "#bbf7d0";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tag, rx, ry - 17.5);
+        }
       }
 
       for (const wp of state.hunter_waypoints || []) {
@@ -479,7 +514,11 @@ export class HandheldPhone {
       const m = Math.floor(s / 60);
       const r = s % 60;
       const fmt = `${m}:${r < 10 ? "0" : ""}${r}`;
-      pingEl.textContent = myRole === "hunter" ? `Next GPS Ping: ${fmt}` : `GPS Snapshot: ${fmt}`;
+      pingEl.textContent = isSpectator
+        ? "SPECTATOR · LIVE"
+        : myRole === "hunter"
+          ? `Next GPS Ping: ${fmt}`
+          : `GPS Snapshot: ${fmt}`;
     }
   }
 

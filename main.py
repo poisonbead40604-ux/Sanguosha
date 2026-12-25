@@ -691,7 +691,14 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 continue
 
             if action == "move":
-                room.update_player_state(player_id, data)
+                major = room.update_player_state(player_id, data)
+                if major:
+                    if room.phase == "gameover":
+                        part_ids = [pl.user_id for pl in room.players if pl.user_id is not None]
+                        if part_ids:
+                            winner_p = next((pl for pl in room.players if pl.name == room.spotted_by_name and pl.user_id is not None), None)
+                            db.record_match_result(part_ids, winner_p.user_id if winner_p else None)
+                    await broadcast_manhunt(room)
                 continue
 
             err = None
