@@ -601,6 +601,16 @@ async def broadcast_manhunt_pos(room: ManhuntRoom):
             conns.pop(pid, None)
 
 
+def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 3.2):
+    """After showing the dramatic catch/win banner briefly, smoothly return everyone to the Lobby Menu!"""
+    async def _back():
+        await asyncio.sleep(delay_sec)
+        if room.code in MANHUNT_ROOMS and room.phase == "gameover":
+            room.return_to_lobby()
+            await broadcast_manhunt(room)
+    asyncio.create_task(_back())
+
+
 def _ensure_manhunt_loop(room: ManhuntRoom):
     if room._loop_task and not room._loop_task.done():
         return
@@ -616,6 +626,8 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
                 major_event = room.tick(dt)
                 if major_event or room.phase != "playing":
                     await broadcast_manhunt(room)
+                    if room.phase == "gameover":
+                        _schedule_return_to_lobby(room, 3.2)
                 else:
                     await broadcast_manhunt_pos(room)
         except asyncio.CancelledError:
@@ -698,6 +710,7 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                         if part_ids:
                             winner_p = next((pl for pl in room.players if pl.name == room.spotted_by_name and pl.user_id is not None), None)
                             db.record_match_result(part_ids, winner_p.user_id if winner_p else None)
+                        _schedule_return_to_lobby(room, 3.2)
                     await broadcast_manhunt(room)
                 continue
 
@@ -745,17 +758,14 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                     spotter = room.get_player(player_id)
                     if part_ids:
                         db.record_match_result(part_ids, spotter.user_id if spotter else None)
+                    _schedule_return_to_lobby(room, 3.2)
             elif action == "rematch":
                 if player_id != room.host_id:
                     err = "Only host can return to lobby."
                 else:
                     if room._loop_task and not room._loop_task.done():
                         room._loop_task.cancel()
-                    room.phase = "lobby"
-                    room.players = [p for p in room.players if not p.is_bot]
-                    room.winner_team = None
-                    room.runner_pings = []
-                    room.alerts = []
+                    room.return_to_lobby()
 
             if err:
                 await send_err(err)

@@ -274,6 +274,7 @@ class ManhuntRoom:
     ended_at: float = 0.0
     winner_team: str | None = None     # "hunters" | "runner"
     win_reason: str = ""
+    last_match_summary: str = ""       # Shown cleanly on the Lobby Menu after match ends!
     spotted_by_name: str = ""
     spotted_location: str = ""
     # Delayed GPS tracking (per Runner!)
@@ -1081,6 +1082,20 @@ class ManhuntRoom:
             ],
         }
 
+    def return_to_lobby(self):
+        if self.win_reason:
+            self.last_match_summary = self.win_reason
+        self.phase = "lobby"
+        self.winner_team = None
+        self.runner_pings = []
+        self.alerts = []
+        for p in self.players:
+            p.caught = False
+            p.in_bus_id = None
+            p.flashlight_on = False
+            p.bus_time_used_sec = 0.0
+            p.bot_spot_progress = 0.0
+
     def snapshot_for(self, viewer_id: str) -> dict[str, Any]:
         now = time.time()
         viewer = self.get_player(viewer_id)
@@ -1149,6 +1164,7 @@ class ManhuntRoom:
             ],
             "winner_team": self.winner_team,
             "win_reason": self.win_reason,
+            "last_match_summary": self.last_match_summary,
             "spotted_by_name": self.spotted_by_name,
             "spotted_location": self.spotted_location,
         }

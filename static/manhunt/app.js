@@ -142,12 +142,16 @@ class ManhuntApp {
     this.activePowerup = null;
     this.powerupRemaining = 0;
 
-    // Spotting state (Hunters — strict <= 50m!)
-    this.spotLockProgress = 0;
+    // Spotting & Freeze-Frame Circle-To-Catch state (Hunters — Runner must be in FOV & <= 50m!)
     this.spotTargetVisible = false;
-    this.spotTargetDist = 999;
-    this.spotTargetRunnerId = null;
-    this.spotTickAccum = 0;
+    this.spotCandidates = []; // [{ id, name, sx, sy, dist, coat_color }]
+    this.circleMode = false;
+    this.circleTimer = 0;
+    this.circleDuration = 6.5;
+    this.circleDrawing = false;
+    this.circlePoints = [];
+    this.circleResolved = false;
+    this.circleSnapshotTargets = [];
     this.spotSent = false;
 
     this.lastSendTs = 0;
@@ -159,6 +163,7 @@ class ManhuntApp {
     this.lastServerSyncTime = 0;
 
     this._initPhone();
+    this._initCircleOverlay();
     this._wireUI();
     this._initAuth();
     this._wireInput();
@@ -360,6 +365,7 @@ class ManhuntApp {
     if (st.phase === "playing" && prevPhase !== "playing") {
       this.isSpectator = !!(st.you_spectator || me?.caught);
       $("spectator-banner").classList.toggle("hidden", !this.isSpectator);
+      this._exitCircleMode();
       if (me && me.x !== undefined) {
         this.physics.teleport(me.x, me.y, me.z, me.yaw || 0);
         this.targetYaw = me.yaw || 0;
@@ -367,7 +373,6 @@ class ManhuntApp {
       }
       this.flashlightOn = false;
       this.reloadingTimer = 0;
-      this.spotLockProgress = 0;
       this.spotSent = false;
       this.lastPingCount = (st.runner_pings || []).length;
       $("lobby-overlay").classList.add("hidden");
@@ -386,6 +391,8 @@ class ManhuntApp {
     // Transition to lobby
     if (st.phase === "lobby") {
       this._unlockPointer();
+      this._exitCircleMode();
+      this.isSpectator = false;
       $("lobby-overlay").classList.remove("hidden");
       $("gameover-overlay").classList.add("hidden");
       $("hud-root").classList.add("hidden");
@@ -395,11 +402,12 @@ class ManhuntApp {
     // Transition to gameover
     if (st.phase === "gameover" && prevPhase !== "gameover") {
       this._unlockPointer();
+      this._exitCircleMode();
       sfx.spottedWin();
       $("gameover-overlay").classList.remove("hidden");
-      $("go-title").textContent = st.winner_team === "hunters" ? "RUNNER SPOTTED!" : "RUNNER ESCAPED!";
+      $("go-title").textContent = st.winner_team === "hunters" ? "RUNNER SPOTTED!" : "RUNNERS ESCAPED!";
       $("go-title").className = `go-title ${st.winner_team === "hunters" ? "hunters" : "runner"}`;
-      $("go-reason").textContent = st.win_reason || "";
+      $("go-reason").textContent = (st.win_reason || "") + " Returning to Lobby Menu...";
       $("btn-rematch").classList.toggle("hidden", st.host_id !== st.you_id);
       $("go-wait-host").classList.toggle("hidden", st.host_id === st.you_id);
     }
@@ -977,6 +985,16 @@ class ManhuntApp {
     $("lobby-room-pane").classList.remove("hidden");
     $("room-code-display").textContent = st.code;
 
+    const lastResEl = $("lobby-last-result");
+    if (lastResEl) {
+      if (st.last_match_summary) {
+        lastResEl.textContent = `🏆 Last Match: ${st.last_match_summary}`;
+        lastResEl.classList.remove("hidden");
+      } else {
+        lastResEl.classList.add("hidden");
+      }
+    }
+
     const isHost = st.host_id === st.you_id;
     $("cfg-duration").value = st.config.match_duration_sec;
     $("cfg-ping-interval").value = st.config.ping_interval_sec;
@@ -1040,11 +1058,11 @@ class ManhuntApp {
     this._dragPrevY = 0;
 
     $("game-canvas").addEventListener("mousedown", (e) => {
-      if (this.state?.phase !== "playing" || this.settingsOpen || this.phone.focused) return;
+      if (this.state?.phase !== "playing" || this.settingsOpen || this.phone.focused || this.circleMode) return;
       if (e.button === 0) {
-        // ULTRA-RESPONSIVE INSTANT CATCH: works on the VERY FIRST CLICK (even if not pointer-locked & slightly off!)
-        if (this.state.you_role === "hunter" && this.spotTargetVisible) {
-          this._confirmSpot();
+        // When a Runner is in your FOV (<=50m, unobstructed), clicking enters Freeze-Frame Circle Mode!
+        if (this.state.you_role === "hunter" && this.spotTargetVisible && this.spotCandidates.length > 0) {
+          this._enterCircleMode();
           return;
         }
         if (!this.pointerLocked) {
@@ -1108,6 +1126,10 @@ class ManhuntApp {
       }
 
       if (e.code === "Escape") {
+        if (this.circleMode) {
+          this._exitCircleMode();
+          return;
+        }
         if (this.phone.focused) {
           this.phone.setFocused(false);
           return;
@@ -1118,7 +1140,7 @@ class ManhuntApp {
         return;
       }
 
-      if (this.state?.phase !== "playing" || this.settingsOpen) return;
+      if (this.state?.phase !== "playing" || this.settingsOpen || this.circleMode) return;
 
       const kb = (action) => this.settings.getKey(action) === e.code;
 
@@ -1162,8 +1184,10 @@ class ManhuntApp {
           }
         } else if (kb("spot")) {
           e.preventDefault();
-          if (this.state.you_role === "hunter" && this.spotTargetVisible) {
-            this._confirmSpot();
+          if (this.state.you_role === "hunter" && this.spotTargetVisible && this.spotCandidates.length > 0) {
+            this._enterCircleMode();
+          } else if (this.state.you_role === "hunter") {
+            this._showToast("No Runner clearly in view within 50m!", "warn", 1.8);
           }
         }
       }
@@ -1361,110 +1385,241 @@ class ManhuntApp {
     return null;
   }
 
+  // ==================== FREEZE-FRAME "SPOT & CIRCLE" OVERLAY ====================
+  _initCircleOverlay() {
+    const canvas = $("circle-canvas");
+    const ctx = canvas.getContext("2d");
+    this._circleCtx = ctx;
+
+    const getPt = (e) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+
+    const startDraw = (pt) => {
+      if (!this.circleMode || this.circleResolved) return;
+      this.circleDrawing = true;
+      this.circlePoints = [pt];
+      this._redrawCircleStroke();
+    };
+    const moveDraw = (pt) => {
+      if (!this.circleDrawing || !this.circleMode || this.circleResolved) return;
+      const last = this.circlePoints[this.circlePoints.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
+        this.circlePoints.push(pt);
+        this._redrawCircleStroke();
+      }
+    };
+    const endDraw = () => {
+      if (!this.circleDrawing || !this.circleMode || this.circleResolved) return;
+      this.circleDrawing = false;
+      this._evaluateDrawnCircle();
+    };
+
+    canvas.addEventListener("mousedown", (e) => { if (e.button === 0) startDraw(getPt(e)); });
+    window.addEventListener("mousemove", (e) => { if (this.circleDrawing) moveDraw(getPt(e)); });
+    window.addEventListener("mouseup", endDraw);
+    canvas.addEventListener("touchstart", (e) => { if (e.touches[0]) { e.preventDefault(); startDraw(getPt(e.touches[0])); } }, { passive: false });
+    canvas.addEventListener("touchmove", (e) => { if (e.touches[0]) { e.preventDefault(); moveDraw(getPt(e.touches[0])); } }, { passive: false });
+    canvas.addEventListener("touchend", endDraw);
+    $("btn-cancel-circle").addEventListener("click", () => this._exitCircleMode());
+  }
+
+  _enterCircleMode() {
+    if (this.circleMode || this.spotCandidates.length === 0) return;
+    this.circleMode = true;
+    this.circleResolved = false;
+    this.circleDrawing = false;
+    this.circlePoints = [];
+    this.circleTimer = this.circleDuration;
+    this.circleSnapshotTargets = this.spotCandidates.map((c) => ({ ...c }));
+    this.keysDown.clear();
+    this._unlockPointer();
+    this.phone.setFocused(false);
+
+    const canvas = $("circle-canvas");
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    this._circleCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this._circleCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+    $("circle-status").textContent = "Click & drag a red circle around where they are · Esc to cancel";
+    $("circle-overlay").classList.remove("hidden");
+    $("spot-reticle").classList.add("hidden");
+    sfx.flashlight(true); // crisp camera shutter click!
+  }
+
+  _exitCircleMode() {
+    this.circleMode = false;
+    this.circleDrawing = false;
+    this.circleResolved = false;
+    this.circlePoints = [];
+    $("circle-overlay").classList.add("hidden");
+  }
+
+  _redrawCircleStroke(confirmTarget = null) {
+    const ctx = this._circleCtx;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    if (this.circlePoints.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = confirmTarget ? "#22c55e" : "#ef4444";
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.shadowColor = confirmTarget ? "rgba(34,197,94,0.85)" : "rgba(239,68,68,0.85)";
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(this.circlePoints[0].x, this.circlePoints[0].y);
+      for (let i = 1; i < this.circlePoints.length; i++) {
+        ctx.lineTo(this.circlePoints[i].x, this.circlePoints[i].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (confirmTarget) {
+      ctx.save();
+      ctx.strokeStyle = "#4ade80";
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(confirmTarget.sx, confirmTarget.sy, 38, 0, Math.PI * 2);
+      ctx.stroke();
+      const label = `✅ CONFIRMED · ${confirmTarget.name}`;
+      ctx.font = "800 14px Plus Jakarta Sans, sans-serif";
+      const tw = ctx.measureText(label).width + 20;
+      ctx.fillStyle = "rgba(6, 78, 59, 0.94)";
+      ctx.beginPath();
+      ctx.roundRect(confirmTarget.sx - tw / 2, confirmTarget.sy - 68, tw, 26, 4);
+      ctx.fill();
+      ctx.fillStyle = "#ecfdf5";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, confirmTarget.sx, confirmTarget.sy - 55);
+      ctx.restore();
+    }
+  }
+
+  _evaluateDrawnCircle() {
+    if (this.circlePoints.length < 4) {
+      $("circle-status").textContent = "Draw a bigger circle around the Runner!";
+      this.circlePoints = [];
+      this._redrawCircleStroke();
+      return;
+    }
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let sumX = 0, sumY = 0, totalLen = 0;
+    for (let i = 0; i < this.circlePoints.length; i++) {
+      const p = this.circlePoints[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      sumX += p.x;
+      sumY += p.y;
+      if (i > 0) totalLen += Math.hypot(p.x - this.circlePoints[i - 1].x, p.y - this.circlePoints[i - 1].y);
+    }
+    if (totalLen < 40) {
+      $("circle-status").textContent = "Draw a full circle around the Runner!";
+      this.circlePoints = [];
+      this._redrawCircleStroke();
+      return;
+    }
+
+    const cx = sumX / this.circlePoints.length;
+    const cy = sumY / this.circlePoints.length;
+    const aimPad = this.settings.data.aimAssist !== false ? 54 : 24;
+
+    // Check if the drawn circle encloses or lands close to any visible in-FOV Runner!
+    let hit = null;
+    for (const t of this.circleSnapshotTargets) {
+      const inBox = t.sx >= minX - aimPad && t.sx <= maxX + aimPad && t.sy >= minY - aimPad && t.sy <= maxY + aimPad;
+      const nearCenter = Math.hypot(t.sx - cx, t.sy - cy) <= (aimPad + 45);
+      // Prevent giant lazy full-screen scribble from cheesing (max circle box < 65% of screen)
+      const notFullScreen = (maxX - minX) < window.innerWidth * 0.65 && (maxY - minY) < window.innerHeight * 0.65;
+      if ((inBox || nearCenter) && notFullScreen) {
+        hit = t;
+        break;
+      }
+    }
+
+    if (hit) {
+      this.circleResolved = true;
+      this._redrawCircleStroke(hit);
+      $("circle-status").textContent = `✅ TARGET CONFIRMED — ${hit.name} CAUGHT!`;
+      sfx.spottedWin();
+      this._send({ action: "spot_runner", dist: hit.dist, runner_id: hit.id });
+      setTimeout(() => this._exitCircleMode(), 950);
+    } else {
+      $("circle-status").textContent = "❌ Missed! Circle right around the Runner (not the whole screen)!";
+      sfx.flashlight(false);
+      this.circlePoints = [];
+      setTimeout(() => { if (this.circleMode && !this.circleResolved) this._redrawCircleStroke(); }, 250);
+    }
+  }
+
   _updateSpotting(dt) {
     this._updateNametags();
 
     this.spotTargetVisible = false;
-    this.spotTargetRunnerId = null;
+    this.spotCandidates = [];
     const reticle = $("spot-reticle");
-    const ring = $("spot-progress-fill");
-    const aimBox = $("aim-lock-box");
-    const hideAll = () => {
+
+    if (this.circleMode) {
       reticle.classList.add("hidden");
-      aimBox.classList.add("hidden");
-      this.spotLockProgress = Math.max(0, this.spotLockProgress - dt * 2.5);
-    };
+      if (!this.circleResolved) {
+        this.circleTimer = Math.max(0, this.circleTimer - dt);
+        $("circle-timer-fill").style.width = `${Math.round((this.circleTimer / this.circleDuration) * 100)}%`;
+        if (this.circleTimer <= 0) {
+          this._exitCircleMode();
+          this._showToast("⏱ Circle time ran out! Keep hunting!", "warn", 2.0);
+        }
+      }
+      return;
+    }
 
     if (!this.state || this.state.phase !== "playing" || this.state.you_role !== "hunter" || this.state.headstart_left_sec > 0) {
-      hideAll();
-      this.spotLockProgress = 0;
+      reticle.classList.add("hidden");
       return;
     }
 
     const camPos = this.camera.position;
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const night = this.state.night_progress || 0;
-    // STRICT <= 50m spotting cap! (50m at dusk/flashlight, ~36m dark midnight without flashlight)
+    // STRICT <= 50m spotting cap!
     const maxSight = Math.min(50.0, this.flashlightOn ? 50.0 : (50.0 - night * 14.0));
-    const aimAssistOn = this.settings.data.aimAssist !== false;
-    const minDot = aimAssistOn ? 0.76 : 0.92;
 
-    // Supports 1 OR 2 Runners: pick the best visible uncaught Runner within 50m!
-    let bestRunner = null;
-    let bestVisiblePt = null;
-    let bestDot = -1;
-    let bestDist = 999;
-    let bestToRunner = null;
-
+    // Check EVERY uncaught Runner currently inside the Hunter's actual Field of View (<= 50m, unobstructed!)
     for (const av of this.remoteAvatars.values()) {
       if (av.role !== "runner" || av.data?.caught || av.data?.invisible || av.data?.in_bus_id) continue;
       const chest = new THREE.Vector3(av.curPos.x, av.curPos.y + 1.25, av.curPos.z);
-      const toR = chest.clone().sub(camPos);
-      const d = toR.length();
+      const d = chest.distanceTo(camPos);
       if (d > maxSight) continue;
-      const dot = forward.dot(toR.clone().normalize());
-      if (dot < minDot) continue;
       const visPt = this._hasClearSightToAvatar(camPos, av);
       if (!visPt) continue;
-      if (dot > bestDot) {
-        bestDot = dot;
-        bestDist = d;
-        bestRunner = av;
-        bestVisiblePt = visPt;
-        bestToRunner = toR;
-      }
-    }
 
-    if (!bestRunner) {
-      hideAll();
-      return;
-    }
+      const proj = visPt.clone().project(this.camera);
+      // Must genuinely be inside the camera's Field of View!
+      if (proj.z >= 1 || proj.x < -0.95 || proj.x > 0.95 || proj.y < -0.95 || proj.y > 0.95) continue;
 
-    this.spotTargetVisible = true;
-    this.spotTargetDist = bestDist;
-    this.spotTargetRunnerId = bestRunner.id;
-    reticle.classList.remove("hidden");
-
-    const proj = bestVisiblePt.clone().project(this.camera);
-    if (proj.z < 1) {
       const sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
       const sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
-      aimBox.style.left = `${sx.toFixed(1)}px`;
-      aimBox.style.top = `${sy.toFixed(1)}px`;
-      aimBox.classList.remove("hidden");
+      this.spotCandidates.push({
+        id: av.id,
+        name: av.name,
+        sx,
+        sy,
+        dist: d,
+        coat_color: av.coatHex,
+      });
     }
 
-    if (aimAssistOn && bestDot > 0.80 && !this.phone.focused && !this.settingsOpen) {
-      const desiredYaw = Math.atan2(-bestToRunner.x, -bestToRunner.z);
-      const horiz = Math.hypot(bestToRunner.x, bestToRunner.z);
-      const desiredPitch = Math.max(-1.35, Math.min(1.35, Math.atan2(bestToRunner.y, Math.max(0.1, horiz))));
-      let yawDiff = ((desiredYaw - this.targetYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      const pitchDiff = desiredPitch - this.targetPitch;
-      const pull = Math.min(1, dt * 3.8);
-      this.targetYaw += yawDiff * pull;
-      this.targetPitch += pitchDiff * pull;
+    if (this.spotCandidates.length > 0) {
+      this.spotTargetVisible = true;
+      reticle.classList.remove("hidden");
+    } else {
+      reticle.classList.add("hidden");
     }
-
-    const lockSpeed = bestDot > 0.93 ? 2.75 : 1.75;
-    this.spotLockProgress = Math.min(1.0, this.spotLockProgress + dt * lockSpeed);
-    ring.style.width = `${Math.round(this.spotLockProgress * 100)}%`;
-
-    this.spotTickAccum += dt;
-    if (this.spotTickAccum >= 0.13) {
-      this.spotTickAccum = 0;
-      sfx.spotTick(this.spotLockProgress);
-    }
-
-    if (this.spotLockProgress >= 1.0 && !this.spotSent) {
-      this._confirmSpot();
-    }
-  }
-
-  _confirmSpot() {
-    if (this.spotSent) return;
-    this.spotSent = true;
-    this._send({ action: "spot_runner", dist: this.spotTargetDist, runner_id: this.spotTargetRunnerId });
-    setTimeout(() => (this.spotSent = false), 900);
   }
 
   _isLineBlocked(a, b) {
@@ -1507,6 +1662,14 @@ class ManhuntApp {
           sfx.busBoard();
           this._showToast("🚌 3-minute Bus Pass expired! You've been dropped off.", "warn", 4.5);
         }
+      }
+
+      // When in Freeze-Frame Circle Mode, freeze camera & avatars cleanly while keeping the 3D frame rendered!
+      if (this.circleMode) {
+        this._updateSpotting(dt);
+        this._updateHUD(dt);
+        this.renderer.render(this.scene, this.camera);
+        return;
       }
 
       // Keyboard turning (Trackpad-free option with ArrowLeft / ArrowRight!)

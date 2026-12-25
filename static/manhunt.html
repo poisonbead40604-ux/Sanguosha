@@ -83,6 +83,7 @@
 
       <!-- Step 2: Party Room Lobby (Matches Sanguosha Room Code + Seat List Exactly!) -->
       <div id="lobby-room-pane" class="home-grid hidden" style="max-width:520px;">
+        <div id="lobby-last-result" class="lobby-last-result hidden"></div>
         <div class="panel">
           <div class="room-code-box">
             <div>
@@ -211,13 +212,19 @@
     <div id="hud-toast" class="hud-toast hidden"></div>
 
     <div class="crosshair">+</div>
-    <div id="aim-lock-box" class="aim-lock-box hidden">
-      <div class="aim-diamond"></div>
-      <div class="aim-tag">CLICK / [C] CATCH!</div>
-    </div>
     <div id="spot-reticle" class="spot-reticle hidden">
-      <div class="spot-label">TARGET LOCKED · CLICK / [C]</div>
-      <div class="spot-bar"><div id="spot-progress-fill" class="spot-bar-fill"></div></div>
+      <div class="spot-label">📷 TARGET IN VIEW · CLICK OR [C] TO SNAP &amp; CIRCLE!</div>
+    </div>
+
+    <!-- Freeze-Frame Detective Photo "Circle The Runner" Overlay -->
+    <div id="circle-overlay" class="circle-overlay hidden">
+      <canvas id="circle-canvas"></canvas>
+      <div class="circle-hud">
+        <div class="circle-title">⭕ DRAW A CIRCLE AROUND THE RUNNER ON YOUR SCREEN!</div>
+        <div class="circle-sub" id="circle-status">Click &amp; drag a red circle around where they are · Esc to cancel</div>
+        <div class="circle-timer-track"><div id="circle-timer-fill" class="circle-timer-fill"></div></div>
+      </div>
+      <button id="btn-cancel-circle" type="button" class="pill-btn circle-cancel-btn">✕ Cancel (Esc)</button>
     </div>
 
     <div id="interact-prompt" class="interact-prompt hidden">
