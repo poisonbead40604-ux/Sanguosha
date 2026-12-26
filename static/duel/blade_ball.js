@@ -10,13 +10,13 @@
 // =========================================================================
 import { sfx } from './sfx.js';
 
-const W = 1400;
-const H = 860;
+const W = 1560;
+const H = 960;
 const CX = W / 2;
 const CY = H / 2;
-const ARENA_R = 408;
+const ARENA_R = 456;
 const PLAYER_R = 20;
-const BALL_R = 14;
+const BALL_R = 15;
 const ROUNDS_TO_WIN = 5;
 
 const BOT_PROFILES = {
@@ -88,7 +88,7 @@ export class BladeBallGame {
   _makeFighter(seat) {
     return {
       seat,
-      x: seat === 0 ? CX - 245 : CX + 245,
+      x: seat === 0 ? CX - 280 : CX + 280,
       y: CY,
       vx: 0,
       vy: 0,
@@ -119,7 +119,7 @@ export class BladeBallGame {
       y: CY,
       vx: 0,
       vy: 0,
-      speed: 360,
+      speed: 315,
       target: 0,
       lastDeflector: -1,
       deflects: 0,
@@ -178,8 +178,8 @@ export class BladeBallGame {
   }
 
   _getParryRadius() {
-    // Scales generously with ball speed so high-speed Roblox clashes feel crisp and fair!
-    return Math.min(140, 84 + (this.ball.speed - 360) * 0.045);
+    // Generous Roblox Blade Ball parry hitbox (148px base -> up to 235px at blazing speeds!)
+    return Math.min(235, 148 + Math.max(0, this.ball.speed - 315) * 0.068);
   }
 
   _attemptParry(seat, isBot = false) {
@@ -189,7 +189,7 @@ export class BladeBallGame {
 
     this._recordClick(p);
 
-    // If on whiff cooldown, ignore (no mindless spam from across the map!)
+    // If on whiff cooldown, ignore
     if (p.parryCooldown > 0) {
       if (!isBot) sfx.bladeWhiff();
       return;
@@ -199,21 +199,22 @@ export class BladeBallGame {
     const dist = Math.hypot(b.x - p.x, b.y - p.y);
     const parryR = this._getParryRadius();
 
-    // Check if ball is targeting this player and inside parry reach (or brief grace window)
+    // Instant deflect if ball is already targeting this player inside the generous parry hitbox!
     if (b.target === seat && dist <= parryR) {
       this._executeDeflect(seat);
     } else {
-      // Whiffed swing -> brief vulnerable cooldown!
-      p.parryCooldown = 0.58;
-      p.slashAnim = 0.16;
+      // Activate a forgiving 0.20s active parry shield window (like real Roblox Blade Ball!)
+      // If the ball enters your hitbox during this swing, it STILL deflects cleanly!
+      p.parryWindow = 0.20;
+      p.slashAnim = 0.20;
       const aimAng = Math.atan2(b.y - p.y, b.x - p.x);
       p.facing = aimAng;
       this.slashes.push({
         x: p.x, y: p.y, ang: aimAng,
-        color: 'rgba(148, 163, 184, 0.55)',
-        r: 44, life: 0.15, maxLife: 0.15,
+        color: seat === 0 ? 'rgba(56, 189, 248, 0.55)' : 'rgba(251, 113, 133, 0.55)',
+        r: 68, life: 0.18, maxLife: 0.18,
       });
-      sfx.bladeWhiff();
+      if (!isBot) sfx.bladeDash();
     }
   }
 
@@ -231,13 +232,13 @@ export class BladeBallGame {
     const isCurve = p.curveArmed;
     p.curveArmed = false;
 
-    const speedBoost = isCurve ? 1.15 : 1.095;
-    const flatAdd = isCurve ? 55 : 30;
+    const speedBoost = isCurve ? 1.13 : 1.078;
+    const flatAdd = isCurve ? 48 : 26;
     b.speed = Math.min(1760, b.speed * speedBoost + flatAdd);
 
     // Detect close-range CLASH!
     const playerDist = Math.hypot(opp.x - p.x, opp.y - p.y);
-    if (playerDist < 225 && now - this.lastDeflectTime < 0.45) {
+    if (playerDist < 260 && now - this.lastDeflectTime < 0.48) {
       this.clashCount++;
       if (this.clashCount >= 2) this.inClash = true;
     } else {
@@ -274,8 +275,9 @@ export class BladeBallGame {
       b.y = p.y + Math.sin(toOppAng) * clearDist;
     }
 
-    // Successful deflect resets parry cooldown immediately (essential for clashes!)
+    // Successful deflect resets parry cooldown & active window immediately (essential for clashes!)
     p.parryCooldown = 0;
+    p.parryWindow = 0;
     p.slashAnim = 0.22;
     p.facing = toOppAng;
 
@@ -529,6 +531,14 @@ export class BladeBallGame {
   _applyFighterMove(p, mx, my, speed, dt) {
     if (!p.alive) return;
     p.parryCooldown = Math.max(0, p.parryCooldown - dt);
+    if (p.parryWindow > 0) {
+      p.parryWindow = Math.max(0, p.parryWindow - dt);
+      // If active parry window expired without hitting the ball -> brief fair whiff cooldown!
+      if (p.parryWindow === 0) {
+        p.parryCooldown = 0.34;
+        sfx.bladeWhiff();
+      }
+    }
     p.slashAnim = Math.max(0, p.slashAnim - dt);
     p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     p.abilityCooldown = Math.max(0, p.abilityCooldown - dt);
@@ -707,9 +717,15 @@ export class BladeBallGame {
         b.y = CY + (byD / bDist) * (ARENA_R - BALL_R);
       }
 
-      // Check ELIMINATION hit on locked target!
+      // Check ACTIVE PARRY WINDOW first (forgiving Roblox-style swing window before elimination!)
       const hitDist = Math.hypot(b.x - tgt.x, b.y - tgt.y);
-      if (hitDist <= PLAYER_R + BALL_R - 2) {
+      if (tgt.parryWindow > 0 && hitDist <= this._getParryRadius()) {
+        this._executeDeflect(b.target);
+        break;
+      }
+
+      // Check ELIMINATION hit on locked target!
+      if (hitDist <= PLAYER_R + BALL_R - 3) {
         this._eliminate(b.target);
         break;
       }
@@ -798,7 +814,7 @@ export class BladeBallGame {
     // Concentric arena rings
     g.strokeStyle = 'rgba(56, 189, 248, 0.14)';
     g.lineWidth = 2;
-    for (const r of [110, 225, 340]) {
+    for (const r of [125, 255, 385]) {
       g.beginPath(); g.arc(CX, CY, r, 0, Math.PI * 2); g.stroke();
     }
     g.restore();
@@ -888,13 +904,20 @@ export class BladeBallGame {
       const distBall = Math.hypot(b.x - p.x, b.y - p.y);
       const inParrySweet = isTargeted && distBall <= parryR;
 
-      // Parry Range Ring (lights up bright green/gold when ball enters deflect range!)
+      // Parry Range Ring (bright glowing shield when active or when ball enters deflect range!)
       g.beginPath();
       g.arc(p.x, p.y, parryR, 0, Math.PI * 2);
-      g.strokeStyle = p.parryCooldown > 0
-        ? 'rgba(248, 113, 113, 0.35)'
-        : (inParrySweet ? 'rgba(74, 222, 128, 0.78)' : (isTargeted ? 'rgba(239, 68, 68, 0.32)' : 'rgba(255,255,255,0.08)'));
-      g.lineWidth = inParrySweet ? 3 : 1.5;
+      if (p.parryWindow > 0) {
+        g.fillStyle = i === 0 ? 'rgba(56, 189, 248, 0.14)' : 'rgba(251, 113, 133, 0.14)';
+        g.fill();
+        g.strokeStyle = i === 0 ? '#7dd3fc' : '#fda4af';
+        g.lineWidth = 3.5;
+      } else {
+        g.strokeStyle = p.parryCooldown > 0
+          ? 'rgba(248, 113, 113, 0.35)'
+          : (inParrySweet ? 'rgba(74, 222, 128, 0.85)' : (isTargeted ? 'rgba(239, 68, 68, 0.35)' : 'rgba(255,255,255,0.09)'));
+        g.lineWidth = inParrySweet ? 3.5 : 1.8;
+      }
       g.stroke();
 
       // Whiff cooldown warning arc around fighter
@@ -902,7 +925,7 @@ export class BladeBallGame {
         g.strokeStyle = '#ef4444';
         g.lineWidth = 4;
         g.beginPath();
-        g.arc(p.x, p.y, PLAYER_R + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (p.parryCooldown / 0.58));
+        g.arc(p.x, p.y, PLAYER_R + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (p.parryCooldown / 0.34));
         g.stroke();
       }
 
