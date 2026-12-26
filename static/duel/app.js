@@ -237,6 +237,7 @@ function startGameInstance(gameId) {
   state.activeGame = new meta.ctor(ctx);
   canvas.width = state.activeGame.width;
   canvas.height = state.activeGame.height;
+  canvas.style.aspectRatio = `${state.activeGame.width} / ${state.activeGame.height}`;
   arenaControlsBar.textContent = state.activeGame.getControlsHint();
 
   lobbyView.classList.add('hidden');

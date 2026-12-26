@@ -10,12 +10,12 @@
 // =========================================================================
 import { sfx } from './sfx.js';
 
-const W = 960;
-const H = 560;
+const W = 1400;
+const H = 860;
 const CX = W / 2;
 const CY = H / 2;
-const ARENA_R = 248;
-const PLAYER_R = 21;
+const ARENA_R = 408;
+const PLAYER_R = 20;
 const BALL_R = 14;
 const ROUNDS_TO_WIN = 5;
 
@@ -23,7 +23,7 @@ const BOT_PROFILES = {
   easy: {
     label: 'Easy · 4 CPS',
     cps: 4,
-    moveSpeed: 185,
+    moveSpeed: 235,
     missChanceBase: 0.12,
     highSpeedPenalty: 0.22,
     rushClash: false,
@@ -33,7 +33,7 @@ const BOT_PROFILES = {
   medium: {
     label: 'Medium · 7 CPS',
     cps: 7,
-    moveSpeed: 248,
+    moveSpeed: 305,
     missChanceBase: 0.035,
     highSpeedPenalty: 0.09,
     rushClash: true,
@@ -43,7 +43,7 @@ const BOT_PROFILES = {
   hard: {
     label: 'Hard · 13 CPS',
     cps: 13,
-    moveSpeed: 312,
+    moveSpeed: 380,
     missChanceBase: 0.005,
     highSpeedPenalty: 0.02,
     rushClash: true,
@@ -88,7 +88,7 @@ export class BladeBallGame {
   _makeFighter(seat) {
     return {
       seat,
-      x: seat === 0 ? CX - 135 : CX + 135,
+      x: seat === 0 ? CX - 245 : CX + 245,
       y: CY,
       vx: 0,
       vy: 0,
@@ -119,7 +119,7 @@ export class BladeBallGame {
       y: CY,
       vx: 0,
       vy: 0,
-      speed: 295,
+      speed: 360,
       target: 0,
       lastDeflector: -1,
       deflects: 0,
@@ -179,7 +179,7 @@ export class BladeBallGame {
 
   _getParryRadius() {
     // Scales generously with ball speed so high-speed Roblox clashes feel crisp and fair!
-    return Math.min(124, 78 + (this.ball.speed - 295) * 0.045);
+    return Math.min(140, 84 + (this.ball.speed - 360) * 0.045);
   }
 
   _attemptParry(seat, isBot = false) {
@@ -231,13 +231,13 @@ export class BladeBallGame {
     const isCurve = p.curveArmed;
     p.curveArmed = false;
 
-    const speedBoost = isCurve ? 1.16 : 1.095;
-    const flatAdd = isCurve ? 46 : 24;
-    b.speed = Math.min(1380, b.speed * speedBoost + flatAdd);
+    const speedBoost = isCurve ? 1.15 : 1.095;
+    const flatAdd = isCurve ? 55 : 30;
+    b.speed = Math.min(1760, b.speed * speedBoost + flatAdd);
 
     // Detect close-range CLASH!
     const playerDist = Math.hypot(opp.x - p.x, opp.y - p.y);
-    if (playerDist < 195 && now - this.lastDeflectTime < 0.42) {
+    if (playerDist < 225 && now - this.lastDeflectTime < 0.45) {
       this.clashCount++;
       if (this.clashCount >= 2) this.inClash = true;
     } else {
@@ -457,9 +457,9 @@ export class BladeBallGame {
     const dyHu = hu.y - bot.y;
     const distHu = Math.hypot(dxHu, dyHu) || 1;
 
-    // Easy keeps moderate distance; Medium/Hard actively close in to pressure & force CPS clashes!
-    let desiredDist = cfg.rushClash ? (cfg.cps >= 13 ? 112 : 155) : 235;
-    if (b.target === 1 && b.speed > 700 && cfg.cps < 10) desiredDist += 45;
+    // Easy keeps wide open spacing; Medium/Hard actively close in to pressure & force CPS clashes!
+    let desiredDist = cfg.rushClash ? (cfg.cps >= 13 ? 130 : 210) : 340;
+    if (b.target === 1 && b.speed > 860 && cfg.cps < 10) desiredDist += 65;
 
     let moveX = 0;
     let moveY = 0;
@@ -479,7 +479,7 @@ export class BladeBallGame {
 
     // Pull gently away from arena outer edge
     const fromCenter = Math.hypot(bot.x - CX, bot.y - CY);
-    if (fromCenter > ARENA_R - 55) {
+    if (fromCenter > ARENA_R - 72) {
       moveX += ((CX - bot.x) / fromCenter) * 1.1;
       moveY += ((CY - bot.y) / fromCenter) * 1.1;
     }
@@ -489,7 +489,7 @@ export class BladeBallGame {
     bot.vy = (moveY / mLen) * cfg.moveSpeed;
 
     // Occasional Dash to close gap into clash (Medium & Hard)
-    if (bot.dashCooldown <= 0 && cfg.rushClash && distHu > 190 && Math.random() < cfg.useDashChance) {
+    if (bot.dashCooldown <= 0 && cfg.rushClash && distHu > 250 && Math.random() < cfg.useDashChance) {
       this._triggerDash(1);
     }
 
@@ -535,8 +535,8 @@ export class BladeBallGame {
 
     if (p.dashTimer > 0) {
       p.dashTimer = Math.max(0, p.dashTimer - dt);
-      p.vx = p.dashDirX * 660;
-      p.vy = p.dashDirY * 660;
+      p.vx = p.dashDirX * 820;
+      p.vy = p.dashDirY * 820;
     } else if (mx !== null) {
       const len = Math.hypot(mx, my);
       if (len > 0) {
@@ -639,7 +639,7 @@ export class BladeBallGame {
     }
 
     // 1. Fighter movement
-    const p1Speed = 278;
+    const p1Speed = 335;
     const p1mx = (this.keys['d'] || (this.ctx.playMode !== 'local' && this.keys['arrowright']) ? 1 : 0)
                - (this.keys['a'] || (this.ctx.playMode !== 'local' && this.keys['arrowleft']) ? 1 : 0);
     const p1my = (this.keys['s'] || (this.ctx.playMode !== 'local' && this.keys['arrowdown']) ? 1 : 0)
@@ -693,7 +693,7 @@ export class BladeBallGame {
       }
 
       // Gentle passive acceleration so nobody can kite forever
-      b.speed = Math.min(1380, b.speed + 14 * subDt);
+      b.speed = Math.min(1760, b.speed + 18 * subDt);
       b.vx = Math.cos(curAng) * b.speed;
       b.vy = Math.sin(curAng) * b.speed;
       b.x += b.vx * subDt;
@@ -766,7 +766,7 @@ export class BladeBallGame {
     }
 
     // 1. Cyber Void Background
-    const bg = g.createRadialGradient(CX, CY, 40, CX, CY, 540);
+    const bg = g.createRadialGradient(CX, CY, 60, CX, CY, 780);
     bg.addColorStop(0, '#141b2d');
     bg.addColorStop(1, '#06080f');
     g.fillStyle = bg;
@@ -778,7 +778,7 @@ export class BladeBallGame {
     g.arc(CX, CY, ARENA_R, 0, Math.PI * 2);
     g.clip();
 
-    const floorGrad = g.createRadialGradient(CX, CY, 10, CX, CY, ARENA_R);
+    const floorGrad = g.createRadialGradient(CX, CY, 16, CX, CY, ARENA_R);
     floorGrad.addColorStop(0, '#1e293b');
     floorGrad.addColorStop(0.75, '#0f172a');
     floorGrad.addColorStop(1, '#090e1a');
@@ -788,17 +788,17 @@ export class BladeBallGame {
     // Subtle hexagonal/square cyber tile grid
     g.strokeStyle = 'rgba(148, 163, 184, 0.09)';
     g.lineWidth = 1;
-    for (let gx = CX - ARENA_R; gx <= CX + ARENA_R; gx += 34) {
+    for (let gx = CX - ARENA_R; gx <= CX + ARENA_R; gx += 44) {
       g.beginPath(); g.moveTo(gx, CY - ARENA_R); g.lineTo(gx, CY + ARENA_R); g.stroke();
     }
-    for (let gy = CY - ARENA_R; gy <= CY + ARENA_R; gy += 34) {
+    for (let gy = CY - ARENA_R; gy <= CY + ARENA_R; gy += 44) {
       g.beginPath(); g.moveTo(CX - ARENA_R, gy); g.lineTo(CX + ARENA_R, gy); g.stroke();
     }
 
     // Concentric arena rings
     g.strokeStyle = 'rgba(56, 189, 248, 0.14)';
     g.lineWidth = 2;
-    for (const r of [68, 148, 212]) {
+    for (const r of [110, 225, 340]) {
       g.beginPath(); g.arc(CX, CY, r, 0, Math.PI * 2); g.stroke();
     }
     g.restore();
@@ -1003,51 +1003,51 @@ export class BladeBallGame {
     const p1Cps = this._getLiveCps(p1);
 
     // Bottom-Left: P1 Status (Dash + Curve + Live CPS)
-    g.fillStyle = 'rgba(10, 14, 24, 0.82)';
+    g.fillStyle = 'rgba(10, 14, 24, 0.84)';
     g.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-    g.lineWidth = 1.5;
-    g.beginPath(); g.roundRect(14, H - 76, 196, 62, 6); g.fill(); g.stroke();
+    g.lineWidth = 2;
+    g.beginPath(); g.roundRect(18, H - 96, 250, 78, 8); g.fill(); g.stroke();
 
     g.fillStyle = '#bae6fd';
-    g.font = '800 12px "Plus Jakarta Sans", sans-serif';
+    g.font = '800 15px "Plus Jakarta Sans", sans-serif';
     g.textAlign = 'left';
-    g.fillText(`${this.ctx.p1Name} • ${p0Cps} CPS`, 24, H - 54);
-    g.font = '700 11px "JetBrains Mono", monospace';
+    g.fillText(`${this.ctx.p1Name} • ${p0Cps} CPS`, 32, H - 68);
+    g.font = '700 13.5px "JetBrains Mono", monospace';
     g.fillStyle = p0.dashCooldown > 0 ? '#94a3b8' : '#4ade80';
-    g.fillText(p0.dashCooldown > 0 ? `DASH ${p0.dashCooldown.toFixed(1)}s` : 'DASH [Q/Shift] RDY', 24, H - 36);
+    g.fillText(p0.dashCooldown > 0 ? `DASH ${p0.dashCooldown.toFixed(1)}s` : 'DASH [Q/Shift] RDY', 32, H - 46);
     g.fillStyle = p0.curveArmed ? '#e879f9' : (p0.abilityCooldown > 0 ? '#94a3b8' : '#c084fc');
     g.fillText(
       p0.curveArmed ? 'CURVE ARMED!' : (p0.abilityCooldown > 0 ? `CURVE ${p0.abilityCooldown.toFixed(1)}s` : 'CURVE [E/RClick] RDY'),
-      24, H - 20
+      32, H - 26
     );
 
     // Bottom-Right: P2 / Bot CPS Target Badge
-    g.fillStyle = 'rgba(10, 14, 24, 0.82)';
+    g.fillStyle = 'rgba(10, 14, 24, 0.84)';
     g.strokeStyle = 'rgba(251, 113, 133, 0.45)';
-    g.beginPath(); g.roundRect(W - 210, H - 76, 196, 62, 6); g.fill(); g.stroke();
+    g.beginPath(); g.roundRect(W - 268, H - 96, 250, 78, 8); g.fill(); g.stroke();
 
     g.fillStyle = '#fecdd3';
-    g.font = '800 12px "Plus Jakarta Sans", sans-serif';
+    g.font = '800 15px "Plus Jakarta Sans", sans-serif';
     g.textAlign = 'right';
     const botTag = this.ctx.playMode === 'ai' ? ` (Max ${this.botDiff.cps} CPS)` : '';
-    g.fillText(`${this.ctx.p2Name}`, W - 24, H - 54);
-    g.font = '700 11px "JetBrains Mono", monospace';
+    g.fillText(`${this.ctx.p2Name}`, W - 32, H - 68);
+    g.font = '700 13.5px "JetBrains Mono", monospace';
     g.fillStyle = '#fde047';
-    g.fillText(`Live: ${p1Cps} CPS${botTag}`, W - 24, H - 36);
+    g.fillText(`Live: ${p1Cps} CPS${botTag}`, W - 32, H - 46);
     g.fillStyle = '#94a3b8';
-    g.fillText(`Speed: ${Math.round(this.ball.speed * 0.22)} km/h`, W - 24, H - 20);
+    g.fillText(`Speed: ${Math.round(this.ball.speed * 0.22)} km/h`, W - 32, H - 26);
     g.textAlign = 'left';
 
-    // Top-Left: Clash Indicator when active!
+    // Top-Center: Clash Indicator when active!
     if (this.inClash) {
-      g.fillStyle = 'rgba(250, 204, 21, 0.18)';
+      g.fillStyle = 'rgba(250, 204, 21, 0.2)';
       g.strokeStyle = '#facc15';
-      g.lineWidth = 2;
-      g.beginPath(); g.roundRect(CX - 110, 14, 220, 32, 6); g.fill(); g.stroke();
+      g.lineWidth = 2.5;
+      g.beginPath(); g.roundRect(CX - 150, 18, 300, 40, 8); g.fill(); g.stroke();
       g.fillStyle = '#fef08a';
-      g.font = '900 14px "Plus Jakarta Sans", sans-serif';
+      g.font = '900 18px "Plus Jakarta Sans", sans-serif';
       g.textAlign = 'center';
-      g.fillText(`⚡ CLASH x${this.clashCount} — SPAM CLICK!`, CX, 35);
+      g.fillText(`⚡ CLASH x${this.clashCount} — SPAM CLICK!`, CX, 44);
       g.textAlign = 'left';
     }
   }
