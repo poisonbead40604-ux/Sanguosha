@@ -293,6 +293,10 @@ async def duel_app(request):
     return FileResponse(STATIC_DIR / "duel.html")
 
 
+async def bladeball_app(request):
+    return FileResponse(STATIC_DIR / "duel.html")
+
+
 async def server_info(request):
     port = int(os.environ.get("PORT", "8000"))
     return JSONResponse({"lan_ip": get_lan_ip(), "port": port, "app_version": APP_VERSION})
@@ -1089,7 +1093,7 @@ async def ws_duel_endpoint(ws: WebSocket):
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -1104,6 +1108,7 @@ app = Starlette(
         Route("/soccer", soccer_app),
         Route("/soccer/", soccer_app),
         Route("/duel", duel_app),
+        Route("/bladeball", bladeball_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),

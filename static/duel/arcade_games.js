@@ -154,31 +154,33 @@ export class AirHockeyGame {
       return;
     }
 
-    // Smart fair AI mallet (Seat 1)
+    // Easy / Medium / Hard AI mallet (Seat 1)
     if (this.ctx.playMode === 'ai') {
+      const diff = this.ctx.botDifficulty || 'medium';
       const m = this.mallets[1];
       const p = this.puck;
+      const predT = diff === 'hard' ? 0.14 : diff === 'medium' ? 0.06 : 0.0;
+      const px = p.x + p.vx * predT;
+      const py = p.y + p.vy * predT;
       let aimX = W - 135;
       let aimY = H / 2;
-      if (p.x > W / 2 - 40) {
-        // Attack puck if on AI side!
-        if (p.x < m.x + 12) {
-          aimX = p.x + 10;
-          aimY = p.y;
+      const attackLine = diff === 'hard' ? W / 2 - 75 : diff === 'easy' ? W / 2 + 45 : W / 2 - 40;
+      if (px > attackLine) {
+        if (px < m.x + 14) {
+          aimX = px + (diff === 'hard' ? 4 : 10);
+          aimY = py;
         } else {
-          // Puck behind AI -> circle around safely instead of own-goaling!
-          aimX = Math.min(this.R - this.malletR, p.x + 42);
-          aimY = p.y < H / 2 ? p.y + 52 : p.y - 52;
+          aimX = Math.min(this.R - this.malletR, px + 44);
+          aimY = py < H / 2 ? py + 54 : py - 54;
         }
       } else {
-        // Defend goal crease tracking puck height
-        aimX = W - 145;
-        aimY = H / 2 + (p.y - H / 2) * 0.52;
+        aimX = W - (diff === 'hard' ? 125 : 148);
+        aimY = H / 2 + (py - H / 2) * (diff === 'easy' ? 0.42 : 0.62);
       }
       const dx = aimX - m.tx;
       const dy = aimY - m.ty;
       const d = Math.hypot(dx, dy);
-      const aiMaxSpd = 520 * dt;
+      const aiMaxSpd = (diff === 'hard' ? 760 : diff === 'easy' ? 330 : 520) * dt;
       if (d > 1) {
         this._clampMalletTarget(1, m.tx + (dx / d) * Math.min(d, aiMaxSpd), m.ty + (dy / d) * Math.min(d, aiMaxSpd));
       }
@@ -509,11 +511,16 @@ export class PingPongGame {
       return;
     }
 
-    // Fair AI paddle tracking
+    // Easy / Medium / Hard AI paddle tracking
     if (this.ctx.playMode === 'ai') {
-      const target = this.ball.vx > 0 ? this.ball.y + this.ball.spin * 0.08 : H / 2;
-      const diff = target - this.paddles[1].ty;
-      const step = Math.sign(diff) * Math.min(Math.abs(diff), 440 * dt);
+      const diff = this.ctx.botDifficulty || 'medium';
+      const pred = diff === 'hard' ? 0.14 : diff === 'medium' ? 0.08 : 0.0;
+      const target = this.ball.vx > 0
+        ? this.ball.y + this.ball.vy * pred + this.ball.spin * (pred * 0.7)
+        : H / 2;
+      const diffY = target - this.paddles[1].ty;
+      const aiSpd = diff === 'hard' ? 670 : diff === 'easy' ? 275 : 440;
+      const step = Math.sign(diffY) * Math.min(Math.abs(diffY), aiSpd * dt);
       this.paddles[1].ty = Math.max(this.T, Math.min(this.B, this.paddles[1].ty + step));
     }
 
@@ -826,21 +833,25 @@ export class TennisGame {
       return;
     }
 
-    // Smart Tennis AI (chases ball, returns deep or lobs if P1 rushes the net!)
+    // Easy / Medium / Hard Tennis AI (scales court speed, anticipation & net-lob awareness!)
     if (this.ctx.playMode === 'ai') {
+      const diff = this.ctx.botDifficulty || 'medium';
       const p = this.players[1];
       const b = this.ball;
       let gx = W - 165;
       let gy = H / 2;
       if (b.vx > 0) {
-        gx = Math.max(W / 2 + 70, Math.min(W - 65, b.x + 28));
-        gy = Math.max(this.T, Math.min(this.B, b.y + b.vy * 0.18));
+        const lead = diff === 'hard' ? 0.28 : diff === 'easy' ? 0.05 : 0.18;
+        gx = Math.max(W / 2 + 70, Math.min(W - 65, b.x + (diff === 'hard' ? 20 : 30)));
+        gy = Math.max(this.T, Math.min(this.B, b.y + b.vy * lead));
       }
       const dx = gx - p.tx;
       const dy = gy - p.ty;
       const d = Math.hypot(dx, dy);
-      if (d > 2) this._clampPlayer(1, p.tx + (dx / d) * Math.min(d, 355 * dt), p.ty + (dy / d) * Math.min(d, 355 * dt));
-      p.lob = this.players[0].x > W / 2 - 140 && Math.random() < 0.03;
+      const aiMove = diff === 'hard' ? 475 : diff === 'easy' ? 245 : 355;
+      if (d > 2) this._clampPlayer(1, p.tx + (dx / d) * Math.min(d, aiMove * dt), p.ty + (dy / d) * Math.min(d, aiMove * dt));
+      const lobChance = diff === 'hard' ? 0.07 : diff === 'easy' ? 0.005 : 0.03;
+      p.lob = this.players[0].x > W / 2 - 145 && Math.random() < lobChance;
     }
 
     // Move players with realistic athletic running speed
@@ -1231,13 +1242,22 @@ export class Connect4Game {
       }
     };
 
+    const diff = this.ctx.botDifficulty || 'medium';
+    const searchDepth = diff === 'hard' ? 5 : diff === 'easy' ? 1 : 3;
+    const blunderNoise = diff === 'hard' ? 0.4 : diff === 'easy' ? 32 : 2.5;
+
     const copy = this.grid.map((row) => row.slice());
+    // Easy bot occasionally picks a random valid column if no immediate win
+    if (diff === 'easy' && Math.random() < 0.25) {
+      return valid[Math.floor(Math.random() * valid.length)];
+    }
+
     let bestCol = valid[0];
     let bestVal = -1e9;
     for (const c of valid) {
       const r = getRow(copy, c);
       copy[r][c] = 1;
-      const val = minimax(copy, 3, -1e9, 1e9, false) + (Math.random() - 0.5) * 2;
+      const val = minimax(copy, searchDepth, -1e9, 1e9, false) + (Math.random() - 0.5) * blunderNoise;
       copy[r][c] = -1;
       if (val > bestVal) { bestVal = val; bestCol = c; }
     }

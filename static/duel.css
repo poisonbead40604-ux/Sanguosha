@@ -166,6 +166,81 @@ html, body {
   font-size: 13.5px;
 }
 
+.hero-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.diff-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(7, 10, 16, 0.8);
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.diff-label {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.diff-btn {
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+
+.diff-btn small {
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.diff-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.09); }
+.diff-btn.active[data-diff="easy"] { background: rgba(34, 197, 94, 0.2); border-color: rgba(74, 222, 128, 0.55); color: #bbf7d0; }
+.diff-btn.active[data-diff="medium"] { background: rgba(234, 179, 8, 0.2); border-color: rgba(250, 204, 21, 0.55); color: #fef08a; }
+.diff-btn.active[data-diff="hard"] { background: rgba(239, 68, 68, 0.22); border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+
+.arena-diff-pills {
+  display: inline-flex;
+  gap: 4px;
+  background: rgba(7, 10, 16, 0.85);
+  padding: 3px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.diff-pill {
+  padding: 4px 8px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.diff-pill:hover { color: #fff; }
+.diff-pill.active[data-diff="easy"] { background: rgba(34, 197, 94, 0.25); border-color: rgba(74, 222, 128, 0.55); color: #bbf7d0; }
+.diff-pill.active[data-diff="medium"] { background: rgba(234, 179, 8, 0.25); border-color: rgba(250, 204, 21, 0.55); color: #fef08a; }
+.diff-pill.active[data-diff="hard"] { background: rgba(239, 68, 68, 0.26); border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+
 .mode-tabs {
   display: flex;
   gap: 6px;
@@ -403,6 +478,18 @@ html, body {
   background: linear-gradient(120deg, rgba(16, 48, 30, 0.55), rgba(11, 14, 21, 0.92));
 }
 
+.game-card.blade-featured {
+  grid-column: 1 / -1;
+  border-color: rgba(192, 132, 252, 0.55);
+  background: linear-gradient(120deg, rgba(59, 17, 94, 0.52), rgba(11, 14, 21, 0.94));
+}
+
+.blade-badge {
+  color: #f3e8ff;
+  background: rgba(147, 51, 234, 0.35);
+  border-color: rgba(192, 132, 252, 0.65);
+}
+
 .game-card:hover {
   transform: translateY(-2px);
   border-color: rgba(234, 179, 8, 0.65);
@@ -437,6 +524,7 @@ html, body {
 }
 
 .soccer-bg { background: linear-gradient(145deg, #15803d, #064e3b); }
+.blade-bg  { background: linear-gradient(145deg, #7e22ce, #1e1b4b); }
 .hockey-bg { background: linear-gradient(145deg, #0369a1, #1e1b4b); }
 .pong-bg   { background: linear-gradient(145deg, #1d4ed8, #1e3a8a); }
 .tennis-bg { background: linear-gradient(145deg, #c2410c, #7c2d12); }

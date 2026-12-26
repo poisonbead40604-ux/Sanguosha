@@ -25,6 +25,11 @@
       </div>
 
       <div class="topbar-right">
+        <div class="arena-diff-pills hidden" id="arena-diff-pills" title="Switch Bot Difficulty">
+          <button type="button" class="diff-pill" data-diff="easy">Easy</button>
+          <button type="button" class="diff-pill active" data-diff="medium">Med</button>
+          <button type="button" class="diff-pill" data-diff="hard">Hard</button>
+        </div>
         <button type="button" class="pill-btn" id="btn-mute" title="Toggle Sound">🔊 Sound</button>
         <button type="button" class="pill-btn hidden" id="btn-back-lobby">Games</button>
         <button type="button" class="pill-btn leave-btn hidden" id="btn-leave-room">Leave</button>
@@ -37,12 +42,20 @@
         <div class="hero-card">
           <div>
             <h1>2-Player Challenge</h1>
-            <p class="muted">Play side-by-side on one device, challenge a smart AI bot, or duel online with a 4-letter Room Code.</p>
+            <p class="muted">Play side-by-side on one device, challenge Easy / Medium / Hard AI bots, or duel online with a 4-letter Room Code.</p>
           </div>
-          <div class="mode-tabs" id="mode-tabs">
-            <button type="button" class="mode-tab active" data-playmode="ai">🤖 vs AI</button>
-            <button type="button" class="mode-tab" data-playmode="local">👥 2P Same Device</button>
-            <button type="button" class="mode-tab" data-playmode="online">🌐 Online Room</button>
+          <div class="hero-controls">
+            <div class="mode-tabs" id="mode-tabs">
+              <button type="button" class="mode-tab active" data-playmode="ai">🤖 vs AI</button>
+              <button type="button" class="mode-tab" data-playmode="local">👥 2P Same Device</button>
+              <button type="button" class="mode-tab" data-playmode="online">🌐 Online Room</button>
+            </div>
+            <div class="diff-bar" id="lobby-diff-bar">
+              <span class="diff-label">BOT LEVEL</span>
+              <button type="button" class="diff-btn" data-diff="easy">🟢 Easy <small>(4 CPS)</small></button>
+              <button type="button" class="diff-btn active" data-diff="medium">🟡 Medium <small>(7 CPS)</small></button>
+              <button type="button" class="diff-btn" data-diff="hard">🔴 Hard <small>(13 CPS)</small></button>
+            </div>
           </div>
         </div>
 
@@ -89,6 +102,17 @@
                 <div class="game-name">Soccer Pool</div>
                 <div class="game-desc">Turn-based 5v5 billiards soccer! Drag any disc back to aim, bounce bank shots off rails, and slam the ball into the net. First to 3 goals.</div>
                 <div class="game-meta">Drag &amp; Flick • Real Billiards Momentum</div>
+              </div>
+              <span class="card-play-pill">Play →</span>
+            </button>
+
+            <button type="button" class="game-card blade-featured" data-game="blade_ball">
+              <div class="game-badge blade-badge">⚡ NEW · 4/7/13 CPS</div>
+              <div class="game-icon blade-bg">🗡️</div>
+              <div class="game-info">
+                <div class="game-name">Blade Ball</div>
+                <div class="game-desc">Top-down Roblox Blade Ball arena! Parry the homing energy ball as it speeds up, trigger high-CPS clashes, Dash, and fire Curve Slashes. First to 5!</div>
+                <div class="game-meta">Click/F Parry • Q Dash • E Curve • Easy 4 / Med 7 / Hard 13 CPS</div>
               </div>
               <span class="card-play-pill">Play →</span>
             </button>

@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 
 
-VALID_GAMES = ("soccer_pool", "air_hockey", "ping_pong", "tennis", "connect4")
+VALID_GAMES = ("soccer_pool", "blade_ball", "air_hockey", "ping_pong", "tennis", "connect4")
 
 
 def gen_duel_code(existing: set[str]) -> str:

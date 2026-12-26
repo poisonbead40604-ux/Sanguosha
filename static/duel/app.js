@@ -1,13 +1,21 @@
 import { SoccerPoolGame } from './soccer_pool.js';
+import { BladeBallGame } from './blade_ball.js';
 import { AirHockeyGame, Connect4Game, PingPongGame, TennisGame } from './arcade_games.js';
 import { sfx } from './sfx.js';
 
 const GAME_META = {
   soccer_pool: { title: 'SOCCER POOL', ctor: SoccerPoolGame },
+  blade_ball:  { title: 'BLADE BALL',  ctor: BladeBallGame },
   air_hockey:  { title: 'AIR HOCKEY',  ctor: AirHockeyGame },
   ping_pong:   { title: 'PING PONG',   ctor: PingPongGame },
   tennis:      { title: 'TENNIS',      ctor: TennisGame },
   connect4:    { title: 'CONNECT 4',   ctor: Connect4Game },
+};
+
+const DIFF_LABELS = {
+  easy: { name: 'Easy Bot', bladeName: 'Easy Bot (4 CPS)' },
+  medium: { name: 'Medium Bot', bladeName: 'Med Bot (7 CPS)' },
+  hard: { name: 'Hard Bot', bladeName: 'Hard Bot (13 CPS)' },
 };
 
 // DOM References
@@ -27,6 +35,8 @@ const seriesScoreVal = document.getElementById('series-score-val');
 const btnMute = document.getElementById('btn-mute');
 const btnBackLobby = document.getElementById('btn-back-lobby');
 const btnLeaveRoom = document.getElementById('btn-leave-room');
+const lobbyDiffBar = document.getElementById('lobby-diff-bar');
+const arenaDiffPills = document.getElementById('arena-diff-pills');
 const btnCreateRoom = document.getElementById('btn-create-room');
 const btnJoinRoom = document.getElementById('btn-join-room');
 const btnCopyCode = document.getElementById('btn-copy-code');
@@ -62,11 +72,12 @@ const g = canvas.getContext('2d');
 // App State
 const state = {
   playMode: 'ai', // 'ai' | 'local' | 'online'
+  botDifficulty: 'medium', // 'easy' | 'medium' | 'hard'
   selectedGame: 'soccer_pool',
   activeGame: null,
   series: [0, 0],
   p1Name: 'Player 1',
-  p2Name: 'AI Bot',
+  p2Name: 'Medium Bot',
 
   // Online room state
   ws: null,
@@ -129,12 +140,14 @@ function setPlayMode(mode) {
     btn.classList.toggle('active', btn.dataset.playmode === mode);
   });
   onlinePanel.classList.toggle('hidden', mode !== 'online');
+  lobbyDiffBar.classList.toggle('hidden', mode !== 'ai');
   showOnlineError('');
 
   if (mode === 'ai') {
     state.p1Name = inpPlayerName.value.trim() || savedName || 'You';
-    state.p2Name = 'AI Bot';
-    modeHintText.textContent = 'Pick any game to play immediately against a smart AI opponent';
+    const dMeta = DIFF_LABELS[state.botDifficulty] || DIFF_LABELS.medium;
+    state.p2Name = dMeta.name;
+    modeHintText.textContent = `Pick any game to play immediately against ${dMeta.name}`;
   } else if (mode === 'local') {
     state.p1Name = 'Player 1 (Blue)';
     state.p2Name = 'Player 2 (Red)';
@@ -145,6 +158,23 @@ function setPlayMode(mode) {
       : 'Create a Room or enter a 4-letter Room Code above first';
   }
   updateSeriesHUD();
+}
+
+function setBotDifficulty(diff, restartIfActive = false) {
+  if (!DIFF_LABELS[diff]) return;
+  state.botDifficulty = diff;
+  document.querySelectorAll('.diff-btn, .diff-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.diff === diff);
+  });
+  if (state.playMode === 'ai') {
+    const dMeta = DIFF_LABELS[diff];
+    state.p2Name = state.selectedGame === 'blade_ball' ? dMeta.bladeName : dMeta.name;
+    modeHintText.textContent = `Pick any game to play immediately against ${dMeta.name}`;
+    updateSeriesHUD();
+    if (restartIfActive && state.activeGame) {
+      startGameInstance(state.selectedGame);
+    }
+  }
 }
 
 // =========================================================================
@@ -159,6 +189,10 @@ function startGameInstance(gameId) {
     const p2 = state.roomState.players.find((p) => p.seat === 1);
     state.p1Name = p1 ? p1.name : 'Blue';
     state.p2Name = p2 ? p2.name : 'Red';
+  } else if (state.playMode === 'ai') {
+    const dMeta = DIFF_LABELS[state.botDifficulty] || DIFF_LABELS.medium;
+    state.p1Name = inpPlayerName.value.trim() || savedName || 'You';
+    state.p2Name = gameId === 'blade_ball' ? dMeta.bladeName : dMeta.name;
   }
 
   hudP1Name.textContent = state.p1Name;
@@ -169,6 +203,7 @@ function startGameInstance(gameId) {
 
   const ctx = {
     playMode: state.playMode,
+    botDifficulty: state.botDifficulty,
     mySeat: state.mySeat,
     p1Name: state.p1Name,
     p2Name: state.p2Name,
@@ -208,6 +243,7 @@ function startGameInstance(gameId) {
   arenaView.classList.remove('hidden');
   btnBackLobby.classList.remove('hidden');
   btnLeaveRoom.classList.toggle('hidden', state.playMode !== 'online');
+  arenaDiffPills.classList.toggle('hidden', state.playMode !== 'ai');
   updateSeriesHUD();
 }
 
@@ -233,6 +269,7 @@ function returnToLobbyUI() {
   arenaView.classList.add('hidden');
   lobbyView.classList.remove('hidden');
   btnBackLobby.classList.add('hidden');
+  arenaDiffPills.classList.add('hidden');
   btnLeaveRoom.classList.toggle('hidden', !(state.playMode === 'online' && state.roomState));
   updateSeriesHUD();
 }
@@ -367,6 +404,14 @@ document.querySelectorAll('.mode-tab').forEach((btn) => {
   btn.addEventListener('click', () => setPlayMode(btn.dataset.playmode));
 });
 
+document.querySelectorAll('.diff-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setBotDifficulty(btn.dataset.diff, false));
+});
+
+document.querySelectorAll('.diff-pill').forEach((btn) => {
+  btn.addEventListener('click', () => setBotDifficulty(btn.dataset.diff, true));
+});
+
 btnCreateRoom.addEventListener('click', () => {
   const name = inpPlayerName.value.trim() || 'Player 1';
   localStorage.setItem('pk_name', name);
@@ -493,6 +538,19 @@ window.addEventListener('keyup', (e) => {
     state.activeGame.onKeyChange(e.key, false);
   }
 });
+
+// Auto-launch Blade Ball immediately if opened via /bladeball or ?game=<id>!
+(() => {
+  const params = new URLSearchParams(window.location.search);
+  const qDiff = params.get('diff');
+  if (qDiff && DIFF_LABELS[qDiff]) setBotDifficulty(qDiff, false);
+  const qGame = params.get('game');
+  if (window.location.pathname === '/bladeball') {
+    startGameInstance('blade_ball');
+  } else if (qGame && GAME_META[qGame]) {
+    startGameInstance(qGame);
+  }
+})();
 
 // =========================================================================
 // 60 FPS Animation Loop

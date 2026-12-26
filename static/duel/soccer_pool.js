@@ -250,10 +250,13 @@ export class SoccerPoolGame {
   }
 
   // Smart tactical AI for Solo vs AI mode (Seat 1 / Red shoots toward Left Goal at x = FIELD_L)
+  // Scales cleanly across Easy / Medium / Hard bot difficulty!
   _computeAIShot() {
+    const diff = this.ctx.botDifficulty || 'medium';
     const ball = this.bodies[10];
     const targetGoalX = FIELD_L - 8;
-    const targetGoalY = H / 2 + (Math.random() - 0.5) * 76;
+    const goalSpread = diff === 'hard' ? 42 : diff === 'easy' ? 118 : 76;
+    const targetGoalY = H / 2 + (Math.random() - 0.5) * goalSpread;
 
     // Direction from target goal through ball -> ideal contact point behind the ball!
     const bgx = ball.x - targetGoalX;
@@ -261,6 +264,10 @@ export class SoccerPoolGame {
     const bgLen = Math.hypot(bgx, bgy) || 1;
     const idealHitX = ball.x + (bgx / bgLen) * (DISC_R + BALL_R - 2);
     const idealHitY = ball.y + (bgy / bgLen) * (DISC_R + BALL_R - 2);
+
+    const aimNoise = diff === 'hard' ? 0.015 : diff === 'easy' ? 0.16 : 0.055;
+    const powerScale = diff === 'hard' ? 1.0 : diff === 'easy' ? 0.72 : 0.88;
+    const evalNoise = diff === 'hard' ? 4 : diff === 'easy' ? 48 : 14;
 
     let bestScore = -1e9;
     let bestShot = null;
@@ -292,14 +299,31 @@ export class SoccerPoolGame {
       }
 
       // Bonus for attacking from right side of ball (avoid own-goals!)
-      const safeSideBonus = d.x > ball.x + 8 ? 35 : -50;
-      const score = align * 120 - dist * 0.14 - blocked * 70 + safeSideBonus + (Math.random() - 0.5) * 14;
+      const safeSideBonus = d.x > ball.x + 8 ? 38 : (diff === 'hard' ? -80 : -45);
+      const score = align * 125 - dist * 0.13 - blocked * (diff === 'hard' ? 88 : 65) + safeSideBonus + (Math.random() - 0.5) * evalNoise;
 
       if (score > bestScore) {
         bestScore = score;
-        const pwr = align > 0.55 ? 0.88 : 0.65;
-        const spd = (0.35 + pwr * 0.62) * MAX_LAUNCH_SPEED;
-        bestShot = { idx: i, vx: nx * spd, vy: ny * spd };
+        const pwr = (align > 0.55 ? 0.90 : 0.66) * powerScale;
+        const spd = (0.34 + pwr * 0.64) * MAX_LAUNCH_SPEED;
+        const baseAng = Math.atan2(ny, nx) + (Math.random() - 0.5) * aimNoise;
+        bestShot = { idx: i, vx: Math.cos(baseAng) * spd, vy: Math.sin(baseAng) * spd };
+      }
+
+      // Hard AI also considers crisp top/bottom wall bank shots if direct path is blocked!
+      if (diff === 'hard' && blocked > 0 && d.x > ball.x - 10) {
+        for (const wallY of [FIELD_T + DISC_R, FIELD_B - DISC_R]) {
+          const mirrorY = 2 * wallY - idealHitY;
+          const bdx = idealHitX - d.x;
+          const bdy = mirrorY - d.y;
+          const bDist = Math.hypot(bdx, bdy) || 1;
+          const bankScore = 58 - bDist * 0.12;
+          if (bankScore > bestScore) {
+            bestScore = bankScore;
+            const spd = 0.92 * MAX_LAUNCH_SPEED;
+            bestShot = { idx: i, vx: (bdx / bDist) * spd, vy: (bdy / bDist) * spd };
+          }
+        }
       }
     }
 
@@ -313,8 +337,8 @@ export class SoccerPoolGame {
         if (dist < bestD) { bestD = dist; bestI = i; }
       }
       const d = this.bodies[bestI];
-      const ang = Math.atan2(ball.y - d.y, ball.x - d.x) + (Math.random() - 0.5) * 0.15;
-      const spd = 0.62 * MAX_LAUNCH_SPEED;
+      const ang = Math.atan2(ball.y - d.y, ball.x - d.x) + (Math.random() - 0.5) * (aimNoise + 0.1);
+      const spd = 0.64 * powerScale * MAX_LAUNCH_SPEED;
       bestShot = { idx: bestI, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd };
     }
 

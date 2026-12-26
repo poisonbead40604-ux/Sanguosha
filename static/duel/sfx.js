@@ -87,6 +87,30 @@ class DuelSFX {
       setTimeout(() => this.tone(f, 0.28, 'triangle', 0.16), i * 80);
     });
   }
+
+  bladeParry(clashLevel = 0) {
+    const pitch = Math.min(1.9, 1 + clashLevel * 0.06);
+    this.tone(520 * pitch, 0.075, 'sawtooth', 0.13, 180 * pitch);
+    this.tone(1180 * pitch, 0.06, 'triangle', 0.11, 720 * pitch);
+  }
+
+  bladeWhiff() {
+    this.tone(175, 0.09, 'sine', 0.11, 95);
+  }
+
+  bladeCurve() {
+    this.tone(360, 0.18, 'sawtooth', 0.12, 980);
+    this.tone(720, 0.14, 'triangle', 0.10, 1420);
+  }
+
+  bladeDash() {
+    this.tone(440, 0.07, 'triangle', 0.09, 190);
+  }
+
+  bladeElim() {
+    this.tone(180, 0.28, 'sawtooth', 0.18, 42);
+    this.tone(92, 0.34, 'square', 0.14, 34);
+  }
 }
 
 export const sfx = new DuelSFX();
