@@ -1,6 +1,6 @@
 import { KitchenScene3D } from './scene3d.js';
 import { sfx } from './sfx.js';
-import { dishSVG, ingredientSVG, KITCHEN_CATALOG, METHOD_META, WORLDS } from './art.js';
+import { dishSVG, ingredientSVG, KITCHEN_CATALOG, levelSceneSVG, METHOD_META, WORLDS } from './art.js';
 
 // =========================================================================
 // Adjustable Keybinds (persisted in localStorage!)
@@ -153,6 +153,8 @@ const kitchenError = document.getElementById('kitchen-error');
 const worldTabsEl = document.getElementById('world-tabs');
 const kitchenGridEl = document.getElementById('kitchen-grid');
 const lobbyControlsCheat = document.getElementById('lobby-controls-cheat');
+const mapCounterBadge = document.getElementById('map-counter-badge');
+const selectedMapSummary = document.getElementById('selected-map-summary');
 
 const inpChefName = document.getElementById('inp-chef-name');
 const inpKitchenCode = document.getElementById('inp-kitchen-code');
@@ -192,40 +194,111 @@ if (savedName) inpChefName.value = savedName;
 function renderWorldTabs() {
   worldTabsEl.innerHTML = WORLDS.map((w) => `
     <button type="button" class="world-tab${state.selectedWorld === w.id ? ' active' : ''}" data-world="${w.id}">
-      ${w.icon} ${w.name}
+      <span class="wt-code">${w.code}</span> ${w.name}
     </button>
   `).join('');
   worldTabsEl.querySelectorAll('.world-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.selectedWorld = btn.dataset.world;
       renderWorldTabs();
-      renderKitchenGrid();
+      renderKitchenGrid(true);
     });
   });
 }
 
-function renderKitchenGrid() {
-  const list = state.selectedWorld === 'all'
+function getVisibleKitchens() {
+  return state.selectedWorld === 'all'
     ? KITCHEN_CATALOG
     : KITCHEN_CATALOG.filter((k) => k.world === state.selectedWorld);
+}
+
+function updateSelectedSummary() {
+  const list = getVisibleKitchens();
+  const idx = Math.max(0, list.findIndex((k) => k.id === state.kitchenId));
+  const cur = KITCHEN_CATALOG.find((k) => k.id === state.kitchenId) || KITCHEN_CATALOG[0];
+  if (mapCounterBadge) {
+    mapCounterBadge.textContent = `${idx + 1} / ${list.length}`;
+  }
+  if (selectedMapSummary && cur) {
+    const st = state.playerMode === 3 ? cur.s3 : cur.s2;
+    selectedMapSummary.innerHTML = `
+      <span class="sms-code">${cur.code}</span>
+      <span class="sms-name">${cur.name.toUpperCase()}</span>
+      <span class="sms-meta">${cur.gear} · ${state.playerMode}P ★${st[0]} / ★★${st[1]} / ★★★${st[2]}</span>
+    `;
+  }
+}
+
+function renderKitchenGrid(scrollToActive = false) {
+  const list = getVisibleKitchens();
 
   kitchenGridEl.innerHTML = list.map((k) => {
     const st = state.playerMode === 3 ? k.s3 : k.s2;
+    const isActive = state.kitchenId === k.id;
+    const menuIcons = (k.recipes || [k.recipePreview]).map((r) => `<span class="kc-dish-chip">${dishSVG(r, 28)}</span>`).join('');
     return `
-      <button type="button" class="kitchen-tile${state.kitchenId === k.id ? ' active' : ''}" data-kid="${k.id}">
-        <div class="kt-art">${dishSVG(k.recipePreview, 42)}</div>
+      <button type="button" class="kitchen-tile${isActive ? ' active' : ''}" data-kid="${k.id}">
+        <div class="kt-preview">
+          ${levelSceneSVG(k)}
+          <span class="kt-code-stamp">${k.code}</span>
+          <span class="kt-gear-stamp">${k.gear}</span>
+          ${isActive ? '<span class="kt-selected-tag">SELECTED</span>' : ''}
+          <div class="kt-dish-float">${dishSVG(k.recipePreview, 52)}</div>
+        </div>
         <div class="kt-body">
-          <div class="kt-name"><span class="kt-code">${k.code}</span>${k.name}</div>
+          <div class="kt-title-row">
+            <div class="kt-name">${k.name}</div>
+          </div>
           <div class="kt-desc">${k.desc}</div>
-          <div class="kt-stars">${state.playerMode}P Stars: ⭐${st[0]} • ⭐⭐${st[1]} • ⭐⭐⭐${st[2]}</div>
+          <div class="kt-menu-row">
+            <span class="kt-menu-lbl">MENU</span>
+            <div class="kt-menu-chips">${menuIcons}</div>
+          </div>
+          <div class="kt-stars">
+            <span class="st-tier"><b>★</b> ${st[0]}</span>
+            <span class="st-tier"><b>★★</b> ${st[1]}</span>
+            <span class="st-tier gold"><b>★★★</b> ${st[2]}</span>
+          </div>
         </div>
       </button>
     `;
   }).join('');
 
   kitchenGridEl.querySelectorAll('.kitchen-tile').forEach((btn) => {
-    btn.addEventListener('click', () => setKitchenId(btn.dataset.kid));
+    btn.addEventListener('click', () => {
+      setKitchenId(btn.dataset.kid, true);
+    });
   });
+
+  updateSelectedSummary();
+
+  if (scrollToActive) {
+    const act = kitchenGridEl.querySelector('.kitchen-tile.active') || kitchenGridEl.firstElementChild;
+    if (act) act.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
+}
+
+// Horizontal Side-to-Side Carousel Controls (Paddles + Mouse Wheel + Drag + Arrow Keys!)
+document.getElementById('carousel-prev')?.addEventListener('click', () => {
+  kitchenGridEl.scrollBy({ left: -370, behavior: 'smooth' });
+});
+document.getElementById('carousel-next')?.addEventListener('click', () => {
+  kitchenGridEl.scrollBy({ left: 370, behavior: 'smooth' });
+});
+kitchenGridEl.addEventListener('wheel', (e) => {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    e.preventDefault();
+    kitchenGridEl.scrollBy({ left: e.deltaY * 1.45, behavior: 'auto' });
+  }
+}, { passive: false });
+
+function stepSelectedKitchen(delta) {
+  const list = getVisibleKitchens();
+  if (!list.length) return;
+  let idx = list.findIndex((k) => k.id === state.kitchenId);
+  if (idx < 0) idx = 0;
+  const next = list[(idx + delta + list.length) % list.length];
+  setKitchenId(next.id, true);
 }
 
 function refreshControlHints() {
@@ -343,9 +416,30 @@ function setControlMode(cm) {
   }
 }
 
-function setKitchenId(kid) {
+function setKitchenId(kid, scrollIntoCenter = false) {
   state.kitchenId = kid;
-  renderKitchenGrid();
+  let activeEl = null;
+  kitchenGridEl.querySelectorAll('.kitchen-tile').forEach((btn) => {
+    const isAct = btn.dataset.kid === kid;
+    btn.classList.toggle('active', isAct);
+    const prev = btn.querySelector('.kt-preview');
+    if (prev) {
+      const tag = prev.querySelector('.kt-selected-tag');
+      if (isAct && !tag) {
+        const s = document.createElement('span');
+        s.className = 'kt-selected-tag';
+        s.textContent = 'SELECTED';
+        prev.appendChild(s);
+      } else if (!isAct && tag) {
+        tag.remove();
+      }
+    }
+    if (isAct) activeEl = btn;
+  });
+  updateSelectedSummary();
+  if (scrollIntoCenter && activeEl) {
+    activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
   if (state.snap && state.snap.phase === 'lobby') {
     sendWS({ action: 'configure', kitchen_id: kid });
   }
@@ -935,6 +1029,13 @@ window.addEventListener('keydown', (e) => {
 
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
   const code = e.code;
+
+  // Console-style Left/Right map browsing while in the lobby!
+  if (!lobbyOverlay.classList.contains('hidden') && keybindsModal.classList.contains('hidden')) {
+    if (code === 'ArrowLeft') { e.preventDefault(); stepSelectedKitchen(-1); return; }
+    if (code === 'ArrowRight') { e.preventDefault(); stepSelectedKitchen(1); return; }
+  }
+
   const wasDown = !!downCodes[code];
   downCodes[code] = true;
 

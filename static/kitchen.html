@@ -22,103 +22,121 @@
     <!-- Persistent 3D Kitchen Viewport -->
     <canvas id="kitchen-canvas"></canvas>
 
-    <!-- Floating World-Space Overcooked! 2 Progress Bars, Pot/Plate Icons & Coin Popups -->
+    <!-- Floating World-Space Progress Bars, Cookware Status & Coin Popups -->
     <div id="world-overlay" class="world-overlay"></div>
 
     <!-- ================================================================= -->
-    <!-- OVERCOOKED! 2 LOBBY OVERLAY (Warm Onion Kingdom Style)            -->
+    <!-- AAA CONSOLE FULL-SCREEN LOBBY & HORIZONTAL MAP CAROUSEL           -->
     <!-- ================================================================= -->
     <div id="lobby-overlay" class="lobby-overlay">
-      <div class="lobby-topbar">
-        <a href="/" class="oc-pill" style="text-decoration:none;">← Wreavo</a>
-        <div class="oc-brand">👨‍🍳 OVERCOOKED! <span class="oc-brand-tag">18 LEVELS · 2P &amp; 3P</span></div>
-        <div style="display:flex;gap:8px;">
-          <button type="button" class="oc-pill" id="btn-gfx-quality" title="Toggle Ultra Ray-Traced PBR / Balanced FPS">✨ Ultra GFX</button>
+      <!-- CONSOLE TOP HEADER BAR -->
+      <header class="console-header">
+        <div class="ch-left">
+          <a href="/" class="oc-pill" style="text-decoration:none;">← WREAVO</a>
+          <div class="oc-brand">
+            <span class="oc-brand-title">OVERCOOKED!</span>
+            <span class="oc-brand-tag">CO-OP EDITION</span>
+          </div>
+        </div>
+
+        <div class="ch-center">
+          <!-- 2-Player vs 3-Player Switcher -->
+          <div class="player-count-switch" id="player-count-switch">
+            <button type="button" class="pc-btn active" data-pm="2">2-PLAYER</button>
+            <button type="button" class="pc-btn" data-pm="3">3-PLAYER</button>
+          </div>
+
+          <!-- Play Style Switcher -->
+          <div class="play-style-row" id="play-style-row">
+            <button type="button" class="style-btn active" data-cm="online">🌐 ONLINE</button>
+            <button type="button" class="style-btn" data-cm="local2p">⌨️ LOCAL 2P</button>
+            <button type="button" class="style-btn" data-cm="solo">🧑‍🍳 SOLO</button>
+          </div>
+        </div>
+
+        <div class="ch-right">
+          <button type="button" class="oc-pill" id="btn-gfx-quality" title="Toggle Ultra Reflective PBR / Fast FPS">✨ Ultra GFX</button>
           <button type="button" class="oc-pill" id="btn-open-keybinds">🎮 Controls</button>
           <button type="button" class="oc-pill" id="btn-mute">🔊 Sound</button>
         </div>
+      </header>
+
+      <!-- COMPACT ONLINE ROOM BAR (Matches Dark Walnut & Brass Console Frame) -->
+      <div id="online-strip" class="online-strip">
+        <div id="online-join-controls" class="online-join-controls">
+          <label class="oc-field">
+            <span>CHEF NAME</span>
+            <input id="inp-chef-name" type="text" maxlength="18" placeholder="Wreavo" />
+          </label>
+          <button type="button" class="oc-btn orange" id="btn-create-kitchen">CREATE ROOM</button>
+          <span class="or-sep">OR</span>
+          <label class="oc-field code-box">
+            <span>ROOM CODE</span>
+            <input id="inp-kitchen-code" type="text" maxlength="5" placeholder="ABCD" style="text-transform:uppercase;" />
+          </label>
+          <button type="button" class="oc-btn teal" id="btn-join-kitchen">JOIN ROOM</button>
+        </div>
+
+        <div id="online-room-status" class="online-room-status hidden">
+          <div class="code-badge">
+            <span class="code-lbl">ROOM CODE</span>
+            <span class="code-val" id="kitchen-code-val">----</span>
+            <button type="button" class="oc-pill sm" id="btn-copy-code">COPY</button>
+          </div>
+          <div class="chef-seats" id="chef-seats"></div>
+          <button type="button" class="oc-pill danger" id="btn-leave-kitchen">LEAVE ROOM</button>
+        </div>
+        <div id="kitchen-error" class="kitchen-error hidden"></div>
       </div>
 
-      <div class="lobby-card">
-        <div class="lobby-head">
-          <div>
-            <h1>Onion Kingdom Kitchen</h1>
-            <p class="lobby-sub">Chop veggies, boil multiple soup pots, fry burgers, throw ingredients across gaps, wash plates, and put out fires!</p>
-          </div>
-          <!-- 2-Player vs 3-Player Version Switcher -->
-          <div class="player-count-switch" id="player-count-switch">
-            <button type="button" class="pc-btn active" data-pm="2">👥 2-Player Version</button>
-            <button type="button" class="pc-btn" data-pm="3">👥 3-Player Version</button>
-          </div>
+      <!-- WORLD FILTER BAR (CONSOLE BUMPER TABS) -->
+      <div class="console-world-bar">
+        <div class="cwb-label">
+          <span class="cwb-kicker">SELECT KITCHEN</span>
+          <span class="cwb-counter" id="map-counter-badge">1 / 18</span>
         </div>
+        <div class="world-tabs" id="world-tabs"></div>
+        <div class="cwb-hint">◀ SCROLL / ARROWS ▶</div>
+      </div>
 
-        <!-- Play Style Tabs -->
-        <div class="play-style-row" id="play-style-row">
-          <button type="button" class="style-btn active" data-cm="online">🌐 Online Co-Op (Room Code)</button>
-          <button type="button" class="style-btn" data-cm="local2p">⌨️ Local 2P (Same Keyboard)</button>
-          <button type="button" class="style-btn" data-cm="solo">🧑‍🍳 Solo (Tab-Swap Chefs)</button>
-        </div>
-
-        <!-- Online Room Strip -->
-        <div id="online-strip" class="online-strip">
-          <div id="online-join-controls" class="online-join-controls">
-            <label class="oc-field">
-              <span>Chef Name</span>
-              <input id="inp-chef-name" type="text" maxlength="18" placeholder="Wreavo" />
-            </label>
-            <button type="button" class="oc-btn orange" id="btn-create-kitchen">Create Kitchen Room</button>
-            <span class="or-sep">OR</span>
-            <label class="oc-field code-box">
-              <span>Room Code</span>
-              <input id="inp-kitchen-code" type="text" maxlength="5" placeholder="ABCD" style="text-transform:uppercase;" />
-            </label>
-            <button type="button" class="oc-btn teal" id="btn-join-kitchen">Join Room</button>
-          </div>
-
-          <div id="online-room-status" class="online-room-status hidden">
-            <div class="code-badge">
-              <span class="code-lbl">ROOM CODE</span>
-              <span class="code-val" id="kitchen-code-val">----</span>
-              <button type="button" class="oc-pill sm" id="btn-copy-code">Copy</button>
-            </div>
-            <div class="chef-seats" id="chef-seats"></div>
-            <button type="button" class="oc-pill danger" id="btn-leave-kitchen">Leave Room</button>
-          </div>
-          <div id="kitchen-error" class="kitchen-error hidden"></div>
-        </div>
-
-        <!-- 18 Playable Overcooked! 2 Kitchens Across 6 Themed Worlds -->
-        <div class="kitchen-picker-head">
-          <div class="kitchen-picker-title">CHOOSE A LEVEL (18 KITCHENS · ALL PLAYABLE IN 2P &amp; 3P!)</div>
-          <div class="world-tabs" id="world-tabs"></div>
-        </div>
+      <!-- BIG HORIZONTAL SIDE-TO-SIDE MAP CARD CAROUSEL -->
+      <main class="console-stage">
+        <button type="button" class="carousel-paddle left" id="carousel-prev" aria-label="Scroll Left">◀</button>
         <div class="kitchen-grid" id="kitchen-grid"></div>
+        <button type="button" class="carousel-paddle right" id="carousel-next" aria-label="Scroll Right">▶</button>
+      </main>
 
-        <div class="lobby-footer">
+      <!-- CONSOLE BOTTOM ACTION DOCK -->
+      <footer class="console-footer">
+        <div class="cf-left">
+          <div class="selected-map-summary" id="selected-map-summary">
+            <span class="sms-code">1-1</span>
+            <span class="sms-name">ONION KINGDOM BISTRO</span>
+          </div>
           <div class="controls-cheat" id="lobby-controls-cheat"></div>
-          <button type="button" class="oc-btn green lg" id="btn-start-shift">🔥 START SHIFT!</button>
         </div>
-      </div>
+        <button type="button" class="oc-btn green lg start-cta" id="btn-start-shift">▶ START SHIFT</button>
+      </footer>
     </div>
 
     <!-- ================================================================= -->
-    <!-- IN-SHIFT OVERCOOKED! 2 HUD (1-to-1 Peripheral Layout!)            -->
+    <!-- IN-SHIFT CONSOLE HUD (Sharp Architectural Wood & Brass Frames!)   -->
     <!-- ================================================================= -->
     <div id="shift-hud" class="shift-hud hidden">
-      <!-- TOP-LEFT: Horizontal Left-to-Right Paper Order Tickets! -->
+      <!-- TOP-LEFT: Horizontal Left-to-Right Order Tickets -->
       <div id="order-rail" class="order-rail"></div>
 
-      <!-- TOP-RIGHT: Subtle Shift Utility Buttons -->
+      <!-- TOP-RIGHT: Sharp Console Utility Bar -->
       <div class="hud-top-right">
         <span class="hud-mode-badge" id="hud-mode-badge">2P KITCHEN</span>
         <button type="button" class="oc-pill sm" id="btn-hud-gfx" title="Toggle Graphics Quality">✨ Ultra</button>
         <button type="button" class="oc-pill sm" id="btn-hud-keybinds" title="Keyboard & Controller Settings">🎮</button>
         <button type="button" class="oc-pill sm" id="btn-hud-mute">🔊</button>
-        <button type="button" class="oc-pill sm" id="btn-hud-lobby">Kitchens</button>
-        <button type="button" class="oc-pill sm danger" id="btn-hud-leave">Leave</button>
+        <button type="button" class="oc-pill sm" id="btn-hud-lobby">MAPS</button>
+        <button type="button" class="oc-pill sm danger" id="btn-hud-leave">LEAVE</button>
       </div>
 
-      <!-- BOTTOM-LEFT: Iconic Golden Coin Score + Fiery Tip Multiplier + 3-Star Bar! -->
+      <!-- BOTTOM-LEFT: Console Score Plaque + 3-Star Progress + Tip Multiplier -->
       <div class="hud-score-cluster">
         <div class="coin-pill">
           <div class="coin-disc">$</div>
@@ -139,66 +157,66 @@
         </div>
       </div>
 
-      <!-- BOTTOM-CENTER: Clean Compact Controls Strip -->
+      <!-- BOTTOM-CENTER: Sharp Compact Controls Legend -->
       <div class="hud-controls-strip" id="hud-controls-strip">
         <b>WASD</b> Move • <b>Space/E</b> Grab/Place • <b>F / Click</b> Chop / Wash / <b>THROW</b> / Spray • <b>Shift</b> Dash
       </div>
 
-      <!-- BOTTOM-RIGHT: Classic Overcooked! 2 Countdown Clock! -->
+      <!-- BOTTOM-RIGHT: Heavy Brass Kitchen Countdown Timer -->
       <div class="clock-pill" id="clock-pill">
-        <div class="clock-icon">⏳</div>
+        <div class="clock-icon">⏱</div>
         <div class="clock-val" id="hud-clock-val">3:00</div>
       </div>
     </div>
 
     <!-- ================================================================= -->
-    <!-- END-OF-SHIFT OVERCOOKED! 2 WOODEN CLIPBOARD RESULTS               -->
+    <!-- END-OF-SHIFT CONSOLE RESULTS BOARD                                -->
     <!-- ================================================================= -->
     <div id="results-overlay" class="results-overlay hidden">
       <div class="results-board">
         <div class="results-clip"></div>
         <div class="results-kicker" id="res-kitchen-name">ONION KINGDOM BISTRO · 2P</div>
-        <h2>TIME'S UP!</h2>
+        <h2>SHIFT COMPLETE</h2>
         <div class="results-stars" id="res-stars">☆ ☆ ☆</div>
         <div class="results-table">
           <div class="res-row"><span>Orders Delivered</span><b id="res-delivered">0</b></div>
-          <div class="res-row"><span>Tips Earned</span><b id="res-tips" style="color:#15803d;">+0</b></div>
-          <div class="res-row"><span>Orders Failed</span><b id="res-failed" style="color:#dc2626;">0</b></div>
+          <div class="res-row"><span>Tips Earned</span><b id="res-tips" style="color:#4ade80;">+0</b></div>
+          <div class="res-row"><span>Orders Failed</span><b id="res-failed" style="color:#f87171;">0</b></div>
           <div class="res-row total"><span>TOTAL SCORE</span><b id="res-total">0</b></div>
         </div>
-        <div class="res-thresholds" id="res-thresholds">⭐ 180 &nbsp;•&nbsp; ⭐⭐ 320 &nbsp;•&nbsp; ⭐⭐⭐ 480</div>
+        <div class="res-thresholds" id="res-thresholds">★ 180 &nbsp;|&nbsp; ★★ 320 &nbsp;|&nbsp; ★★★ 480</div>
         <div class="res-actions">
-          <button type="button" class="oc-btn green" id="btn-replay-shift">🔄 Replay Shift</button>
-          <button type="button" class="oc-btn teal" id="btn-next-level">➡️ Next Level</button>
-          <button type="button" class="oc-btn orange" id="btn-results-lobby">🍽️ All Levels</button>
+          <button type="button" class="oc-btn green" id="btn-replay-shift">↻ REPLAY SHIFT</button>
+          <button type="button" class="oc-btn teal" id="btn-next-level">NEXT LEVEL ▶</button>
+          <button type="button" class="oc-btn orange" id="btn-results-lobby">ALL MAPS</button>
         </div>
       </div>
     </div>
 
     <!-- ================================================================= -->
-    <!-- ADJUSTABLE KEYBOARD & CONTROLLER SETTINGS MODAL                   -->
+    <!-- CONSOLE KEYBOARD & CONTROLLER SETTINGS MODAL                      -->
     <!-- ================================================================= -->
     <div id="keybinds-modal" class="results-overlay hidden">
       <div class="kb-board">
         <div class="kb-head">
-          <h2>🎮 Keyboard &amp; Controller Controls</h2>
-          <button type="button" class="oc-pill sm" id="btn-close-keybinds">✕ Close</button>
+          <h2>🎮 KEYBOARD &amp; CONTROLLER SETTINGS</h2>
+          <button type="button" class="oc-pill sm" id="btn-close-keybinds">✕ CLOSE</button>
         </div>
-        <p class="kb-sub">Click any button to rebind. Controller defaults match real <b>Overcooked! 2</b> (Left Stick/D-Pad Move · A/✕ Grab · X/□ Chop/Throw · B/○ Dash · LB/L1 Swap).</p>
+        <p class="kb-sub">Click any binding to remap. Gamepad defaults match real <b>Overcooked! 2</b> (Stick/D-Pad Move · A/✕ Grab · X/□ Chop/Throw · B/○ Dash · LB/L1 Swap).</p>
 
         <div class="kb-columns kb-three">
           <div class="kb-col">
-            <h3>🔵 Keyboard · Chef 1</h3>
+            <h3>🔵 KEYBOARD · CHEF 1</h3>
             <div id="kb-list-p1" class="kb-list"></div>
           </div>
           <div class="kb-col">
-            <h3>🔴 Keyboard · Chef 2 (Local)</h3>
+            <h3>🔴 KEYBOARD · CHEF 2 (LOCAL)</h3>
             <div id="kb-list-p2" class="kb-list"></div>
           </div>
           <div class="kb-col kb-col-pad">
             <div class="pad-head-row">
-              <h3>🎮 Controller (Gamepad)</h3>
-              <span id="pad-status-pill" class="pad-pill">⚪ No Pad</span>
+              <h3>🎮 CONTROLLER</h3>
+              <span id="pad-status-pill" class="pad-pill">⚪ NO PAD</span>
             </div>
             <div class="pad-stick-note">Left Stick / D-Pad: Move Chef</div>
             <div id="kb-list-pad" class="kb-list"></div>
@@ -206,8 +224,8 @@
         </div>
 
         <div class="kb-footer">
-          <button type="button" class="oc-pill danger" id="btn-reset-keybinds">Reset Defaults</button>
-          <button type="button" class="oc-btn green" id="btn-done-keybinds">✓ Save &amp; Done</button>
+          <button type="button" class="oc-pill danger" id="btn-reset-keybinds">RESET DEFAULTS</button>
+          <button type="button" class="oc-btn green" id="btn-done-keybinds">✓ SAVE &amp; CLOSE</button>
         </div>
       </div>
     </div>
