@@ -411,7 +411,7 @@ function leaveKitchenRoom() {
   lobbyOverlay.classList.remove('hidden');
   shiftHud.classList.add('hidden');
   resultsOverlay.classList.add('hidden');
-  worldOverlay.innerHTML = '';
+  clearWorldOverlay();
 }
 
 // =========================================================================
@@ -439,7 +439,7 @@ function handleKitchenState(snap) {
     lobbyOverlay.classList.remove('hidden');
     shiftHud.classList.add('hidden');
     resultsOverlay.classList.add('hidden');
-    worldOverlay.innerHTML = '';
+    clearWorldOverlay();
     return;
   }
 
@@ -498,7 +498,7 @@ function handleKitchenState(snap) {
     lobbyOverlay.classList.add('hidden');
     shiftHud.classList.add('hidden');
     resultsOverlay.classList.remove('hidden');
-    worldOverlay.innerHTML = '';
+    clearWorldOverlay();
 
     const s = snap.summary;
     document.getElementById('res-kitchen-name').textContent = `${s.kitchen_name.toUpperCase()} · ${s.player_mode}P VERSION`;
@@ -511,35 +511,63 @@ function handleKitchenState(snap) {
   }
 }
 
+let lastOrderIdsKey = '';
+let lastScoreStr = '';
+let lastClockStr = '';
+
 function renderShiftHUD(snap) {
-  // 1. Top-Left Illustrated Paper Order Tickets!
-  orderRail.innerHTML = snap.orders.map((o, idx) => {
-    const pct = Math.max(0, Math.min(1, o.pct));
-    const col = pct > 0.55 ? '#22c55e' : (pct > 0.25 ? '#eab308' : '#ef4444');
-    const urgent = pct <= 0.22 ? ' urgent' : '';
-    const first = idx === 0 ? ' first-order' : '';
-    const mMeta = METHOD_META[o.method] || METHOD_META.pot;
-    const ingsHtml = o.icons.map((ic) => `<span class="ing-pill">${ingredientSVG(ic, 18)}</span>`).join('');
-    return `
-      <div class="order-ticket${first}${urgent}">
-        <div class="ticket-timer-track"><div class="ticket-timer-bar" style="width:${Math.round(pct * 100)}%;background:${col}"></div></div>
-        <div class="ticket-top">
-          <div class="ticket-dish-icon">${dishSVG(o.recipe_id, 46)}</div>
-          <div class="ticket-dish-name">${o.name}</div>
+  // 1. Top-Left Illustrated Paper Order Tickets (DIFFED: only rebuilds SVGs when order list changes!)
+  const idsKey = (snap.orders || []).map((o) => `${o.id}:${o.recipe_id}`).join('|');
+  if (idsKey !== lastOrderIdsKey) {
+    lastOrderIdsKey = idsKey;
+    orderRail.innerHTML = (snap.orders || []).map((o, idx) => {
+      const pct = Math.max(0, Math.min(1, o.pct));
+      const col = pct > 0.55 ? '#22c55e' : (pct > 0.25 ? '#eab308' : '#ef4444');
+      const urgent = pct <= 0.22 ? ' urgent' : '';
+      const first = idx === 0 ? ' first-order' : '';
+      const mMeta = METHOD_META[o.method] || METHOD_META.pot;
+      const ingsHtml = o.icons.map((ic) => `<span class="ing-pill">${ingredientSVG(ic, 18)}</span>`).join('');
+      return `
+        <div class="order-ticket${first}${urgent}" data-oid="${o.id}">
+          <div class="ticket-timer-track"><div class="ticket-timer-bar" style="width:${Math.round(pct * 100)}%;background:${col}"></div></div>
+          <div class="ticket-top">
+            <div class="ticket-dish-icon">${dishSVG(o.recipe_id, 46)}</div>
+            <div class="ticket-dish-name">${o.name}</div>
+          </div>
+          <div class="ticket-ings">${ingsHtml}</div>
+          <div class="ticket-method" style="background:${mMeta.color}">${mMeta.label}</div>
         </div>
-        <div class="ticket-ings">${ingsHtml}</div>
-        <div class="ticket-method" style="background:${mMeta.color}">${mMeta.label}</div>
-      </div>
-    `;
-  }).join('');
+      `;
+    }).join('');
+  } else {
+    // Fast in-place timer bar update — ZERO SVG reparsing!
+    const cards = orderRail.children;
+    for (let i = 0; i < (snap.orders || []).length; i++) {
+      const o = snap.orders[i];
+      const card = cards[i];
+      if (!card) continue;
+      const pct = Math.max(0, Math.min(1, o.pct));
+      const col = pct > 0.55 ? '#22c55e' : (pct > 0.25 ? '#eab308' : '#ef4444');
+      card.classList.toggle('urgent', pct <= 0.22);
+      const bar = card.firstElementChild?.firstElementChild;
+      if (bar) {
+        bar.style.width = `${Math.round(pct * 100)}%`;
+        bar.style.background = col;
+      }
+    }
+  }
 
   // 2. Bottom-Left Coin Score, Star Bar & Fiery Tip Multiplier
-  hudScoreVal.textContent = String(snap.score);
-  const [t1, t2, t3] = snap.thresholds || [180, 320, 480];
-  hudStarFill.style.width = `${Math.min(100, (snap.score / Math.max(1, t3)) * 100)}%`;
-  document.getElementById('star-pip-1').classList.toggle('earned', snap.score >= t1);
-  document.getElementById('star-pip-2').classList.toggle('earned', snap.score >= t2);
-  document.getElementById('star-pip-3').classList.toggle('earned', snap.score >= t3);
+  const scoreStr = String(snap.score);
+  if (scoreStr !== lastScoreStr) {
+    lastScoreStr = scoreStr;
+    hudScoreVal.textContent = scoreStr;
+    const [t1, t2, t3] = snap.thresholds || [180, 320, 480];
+    hudStarFill.style.width = `${Math.min(100, (snap.score / Math.max(1, t3)) * 100)}%`;
+    document.getElementById('star-pip-1').classList.toggle('earned', snap.score >= t1);
+    document.getElementById('star-pip-2').classList.toggle('earned', snap.score >= t2);
+    document.getElementById('star-pip-3').classList.toggle('earned', snap.score >= t3);
+  }
 
   if (snap.tip_multiplier > 1) {
     tipFlameBadge.classList.remove('hidden');
@@ -552,7 +580,11 @@ function renderShiftHUD(snap) {
   const secs = Math.ceil(snap.time_left);
   const mm = Math.floor(secs / 60);
   const ss = String(secs % 60).padStart(2, '0');
-  hudClockVal.textContent = `${mm}:${ss}`;
+  const clockStr = `${mm}:${ss}`;
+  if (clockStr !== lastClockStr) {
+    lastClockStr = clockStr;
+    hudClockVal.textContent = clockStr;
+  }
   const isDanger = secs <= 30 && secs > 0;
   clockPill.classList.toggle('danger', isDanger);
   if (isDanger && secs <= 10 && secs !== state.lastSecondWarn) {
@@ -572,137 +604,136 @@ function spawnPopup(x, z, text, bad = false) {
   setTimeout(() => el.remove(), 1180);
 }
 
-function appendCookwareOverlay(frag, it, pt, onStove, onFire = false) {
+// =========================================================================
+// Persistent Keyed World-Overlay Pool (ZERO innerHTML thrashing at 60 FPS!)
+// =========================================================================
+const overlayPool = new Map(); // key -> { el, sig, x, y }
+
+function clearWorldOverlay() {
+  for (const entry of overlayPool.values()) entry.el.remove();
+  overlayPool.clear();
+  worldOverlay.innerHTML = '';
+  lastOrderIdsKey = '';
+  lastScoreStr = '';
+  lastClockStr = '';
+}
+
+function upsertOverlayEl(seenKeys, key, className, x, y, sig, buildHtml, borderColor = null) {
+  seenKeys.add(key);
+  let entry = overlayPool.get(key);
+  if (!entry) {
+    const el = document.createElement('div');
+    worldOverlay.appendChild(el);
+    entry = { el, sig: '', cls: '', x: -9999, y: -9999, border: '' };
+    overlayPool.set(key, entry);
+  }
+  if (entry.cls !== className) {
+    entry.cls = className;
+    entry.el.className = className;
+  }
+  if (borderColor && entry.border !== borderColor) {
+    entry.border = borderColor;
+    entry.el.style.borderColor = borderColor;
+  }
+  const rx = Math.round(x * 2) * 0.5;
+  const ry = Math.round(y * 2) * 0.5;
+  if (entry.x !== rx) { entry.x = rx; entry.el.style.left = `${rx}px`; }
+  if (entry.y !== ry) { entry.y = ry; entry.el.style.top = `${ry}px`; }
+  if (entry.sig !== sig) {
+    entry.sig = sig;
+    entry.el.innerHTML = buildHtml();
+  }
+}
+
+function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = false) {
   if (!it || (it.kind !== 'pot' && it.kind !== 'pan') || !pt.visible) return false;
   let burningFlag = false;
 
   if (onFire) {
-    const b = document.createElement('div');
-    b.className = 'w-bubble fire-warn';
-    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-    b.textContent = '🔥 FIRE! EXTINGUISH';
-    frag.appendChild(b);
+    upsertOverlayEl(seenKeys, `${baseKey}:b`, 'w-bubble fire-warn', pt.x, pt.y, 'fire', () => '🔥 FIRE! EXTINGUISH');
     return true;
   }
-
   if (it.burnt) {
-    // 100% clear UNUSABLE indicator -> dump in Trash to reuse!
-    const b = document.createElement('div');
-    b.className = 'w-bubble burnt-locked';
-    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-    b.textContent = '🚫 BURNT · TRASH!';
-    frag.appendChild(b);
+    upsertOverlayEl(seenKeys, `${baseKey}:b`, 'w-bubble burnt-locked', pt.x, pt.y, 'burnt', () => '🚫 BURNT · TRASH!');
     return false;
   }
-
-  // Empty & Usable! Show clean open status so player immediately sees which pots/pans are free!
   if (!it.contents || it.contents.length === 0) {
-    const b = document.createElement('div');
-    b.className = 'w-bubble open';
-    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-    b.innerHTML = it.kind === 'pot' ? '🍲 OPEN ○○○' : '🍳 OPEN ○';
-    frag.appendChild(b);
+    const sig = `open:${it.kind}`;
+    upsertOverlayEl(seenKeys, `${baseKey}:b`, 'w-bubble open', pt.x, pt.y, sig, () => (it.kind === 'pot' ? '🍲 OPEN ○○○' : '🍳 OPEN ○'));
     return false;
   }
 
   const isSolo = it.contents[0] === 'rice' || it.contents[0] === 'pasta';
   const maxSlots = (it.kind === 'pot' && !isSolo) ? 3 : 1;
   const isReady = Boolean(it.cooked_soup || it.cooked_item);
-  const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-  const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
+  const contentsKey = it.contents.join(',');
 
   if (it.burn > 0.18) {
     burningFlag = true;
-    const b = document.createElement('div');
-    b.className = 'w-bubble burn-warn';
-    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-    b.innerHTML = `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">BURN!</span>`;
-    frag.appendChild(b);
-
-    const bar = document.createElement('div');
-    bar.className = 'w-progress warn';
-    bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 28}px`;
-    bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(it.burn * 100)}%"></div>`;
-    frag.appendChild(bar);
+    const bSig = `burn:${contentsKey}`;
+    upsertOverlayEl(seenKeys, `${baseKey}:b`, 'w-bubble burn-warn', pt.x, pt.y, bSig, () => {
+      const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
+      return `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">BURN!</span>`;
+    });
+    const pct = Math.round(it.burn * 100);
+    upsertOverlayEl(seenKeys, `${baseKey}:p`, 'w-progress warn', pt.x, pt.y - 28, `bp:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%"></div>`);
     return true;
   }
 
-  const b = document.createElement('div');
-  if (isReady) {
-    b.className = 'w-bubble ready';
-    b.innerHTML = `✅ ${icons} <span class="w-tag-mini ok">PLATE!</span>`;
-  } else if (!onStove) {
-    b.className = 'w-bubble no-heat';
-    b.innerHTML = `${icons}${empties} <span class="w-tag-mini cold">STOVE!</span>`;
-  } else {
-    b.className = 'w-bubble';
-    const full = it.contents.length >= maxSlots;
-    b.innerHTML = `${icons}${empties}${full ? '<span class="w-tag-mini">COOK</span>' : ''}`;
-  }
-  b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-  frag.appendChild(b);
+  const stateCls = isReady ? 'w-bubble ready' : (!onStove ? 'w-bubble no-heat' : 'w-bubble');
+  const full = it.contents.length >= maxSlots;
+  const bSig = `${stateCls}:${contentsKey}:${full ? 1 : 0}`;
+  upsertOverlayEl(seenKeys, `${baseKey}:b`, stateCls, pt.x, pt.y, bSig, () => {
+    const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
+    const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
+    if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">PLATE!</span>`;
+    if (!onStove) return `${icons}${empties} <span class="w-tag-mini cold">STOVE!</span>`;
+    return `${icons}${empties}${full ? '<span class="w-tag-mini">COOK</span>' : ''}`;
+  });
 
   if (it.cook > 0 && it.cook < 1) {
-    const bar = document.createElement('div');
-    bar.className = 'w-progress';
-    bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 28}px`;
-    bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(it.cook * 100)}%"></div>`;
-    frag.appendChild(bar);
+    const pct = Math.round(it.cook * 100);
+    upsertOverlayEl(seenKeys, `${baseKey}:p`, 'w-progress', pt.x, pt.y - 28, `cp:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%"></div>`);
   }
   return burningFlag;
 }
 
-let overlayTick = 0;
 function renderWorldOverlay(snap, nowSec) {
-  overlayTick++;
-  if (overlayTick % 2 !== 0) return;
-
-  const existingPopups = Array.from(worldOverlay.querySelectorAll('.w-popup'));
-  const frag = document.createDocumentFragment();
+  const seenKeys = new Set();
   let anyBurning = false;
   let anyChopping = false;
 
   for (const t of snap.tiles || []) {
     const cx = t.c + 0.5;
     const cz = t.r + 0.5;
+    const tk = `t:${t.c},${t.r}`;
 
     if (t.fire > 0 && (!t.item || (t.item.kind !== 'pot' && t.item.kind !== 'pan'))) {
       const pt = scene3d.projectToScreen(cx, 1.65, cz);
       if (pt.visible) {
-        const b = document.createElement('div');
-        b.className = 'w-bubble fire-warn';
-        b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-        b.textContent = '🔥 FIRE!';
-        frag.appendChild(b);
+        upsertOverlayEl(seenKeys, `${tk}:fire`, 'w-bubble fire-warn', pt.x, pt.y, 'fire', () => '🔥 FIRE!');
       }
     }
 
     if (t.type === 'chop' && t.item && t.item.chop > 0 && t.item.chop < 1) {
       const pt = scene3d.projectToScreen(cx, 1.55, cz);
       if (pt.visible) {
-        const bar = document.createElement('div');
-        bar.className = 'w-progress';
-        bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y}px`;
-        bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(t.item.chop * 100)}%"></div>`;
-        frag.appendChild(bar);
+        const pct = Math.round(t.item.chop * 100);
+        upsertOverlayEl(seenKeys, `${tk}:chop`, 'w-progress', pt.x, pt.y, `ch:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%"></div>`);
       }
     }
 
     if (t.type === 'sink' && t.wash > 0 && t.wash < 1) {
       const pt = scene3d.projectToScreen(cx, 1.55, cz);
       if (pt.visible) {
-        const bar = document.createElement('div');
-        bar.className = 'w-progress';
-        bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y}px`;
-        bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(t.wash * 100)}%;background:#38bdf8"></div>`;
-        frag.appendChild(bar);
+        const pct = Math.round(t.wash * 100);
+        upsertOverlayEl(seenKeys, `${tk}:wash`, 'w-progress', pt.x, pt.y, `ws:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%;background:#38bdf8"></div>`);
       }
     }
 
-    // Pot & Pan Contents + Usability Status (whether on Stove OR on Counter!)
     if (t.item && (t.item.kind === 'pot' || t.item.kind === 'pan')) {
       const pt = scene3d.projectToScreen(cx, 1.65, cz);
-      if (appendCookwareOverlay(frag, t.item, pt, t.type === 'stove', t.fire > 0)) {
+      if (upsertCookwareOverlay(seenKeys, `${tk}:cw`, t.item, pt, t.type === 'stove', t.fire > 0)) {
         anyBurning = true;
       }
     }
@@ -710,20 +741,16 @@ function renderWorldOverlay(snap, nowSec) {
     if (t.item && t.item.kind === 'plate' && !t.item.dirty && t.item.items.length > 0) {
       const pt = scene3d.projectToScreen(cx, 1.5, cz);
       if (pt.visible) {
-        const b = document.createElement('div');
-        b.className = 'w-bubble ready';
-        b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-        b.innerHTML = t.item.items.map((x) => ingredientSVG(x, 18)).join('');
-        frag.appendChild(b);
+        const pSig = t.item.items.join(',');
+        upsertOverlayEl(seenKeys, `${tk}:pl`, 'w-bubble ready', pt.x, pt.y, pSig, () => t.item.items.map((x) => ingredientSVG(x, 18)).join(''));
       }
     }
   }
 
-  // Also show Pot/Pan contents bubble if dropped on the floor!
   for (const fi of snap.floor_items || []) {
     if (fi.item && (fi.item.kind === 'pot' || fi.item.kind === 'pan')) {
       const pt = scene3d.projectToScreen(fi.x, 0.95, fi.z);
-      appendCookwareOverlay(frag, fi.item, pt, false, false);
+      upsertCookwareOverlay(seenKeys, `fl:${fi.id}`, fi.item, pt, false, false);
     }
   }
 
@@ -735,17 +762,20 @@ function renderWorldOverlay(snap, nowSec) {
     const pt = scene3d.projectToScreen(x, 1.82, z);
     if (pt.visible) {
       const isActiveMine = snap.control_mode !== 'local2p' && snap.players.length < snap.chefs.length && ch.idx === snap.you_active_chef;
-      const tag = document.createElement('div');
-      tag.className = 'w-chef-tag';
-      tag.style.left = `${pt.x}px`; tag.style.top = `${pt.y}px`;
-      tag.style.borderColor = ch.color;
-      tag.textContent = isActiveMine ? `▼ ${ch.name}` : ch.name;
-      frag.appendChild(tag);
+      const label = isActiveMine ? `▼ ${ch.name}` : ch.name;
+      upsertOverlayEl(seenKeys, `ch:${ch.idx}`, 'w-chef-tag', pt.x, pt.y, label, () => label, ch.color);
     }
-    // Show what's inside a held Pot or Pan right above the chef too!
     if (ch.holding && (ch.holding.kind === 'pot' || ch.holding.kind === 'pan')) {
       const ptPot = scene3d.projectToScreen(x, 2.25, z);
-      appendCookwareOverlay(frag, ch.holding, ptPot, false, false);
+      upsertCookwareOverlay(seenKeys, `chh:${ch.idx}`, ch.holding, ptPot, false, false);
+    }
+  }
+
+  // Prune any overlay element no longer active
+  for (const [k, entry] of overlayPool.entries()) {
+    if (!seenKeys.has(k)) {
+      entry.el.remove();
+      overlayPool.delete(k);
     }
   }
 
@@ -757,10 +787,6 @@ function renderWorldOverlay(snap, nowSec) {
     state.lastBurnBeep = nowSec;
     sfx.burnBeep();
   }
-
-  worldOverlay.innerHTML = '';
-  for (const p of existingPopups) worldOverlay.appendChild(p);
-  worldOverlay.appendChild(frag);
 }
 
 // =========================================================================
@@ -1117,7 +1143,7 @@ function animate(now) {
     }
     scene3d.updateFromState(state.snap, dt, nowSec);
     renderWorldOverlay(state.snap, nowSec);
+    scene3d.render();
   }
-  scene3d.render();
 }
 requestAnimationFrame(animate);
