@@ -1077,6 +1077,19 @@ const toggleMute = () => {
 document.getElementById('btn-mute').addEventListener('click', toggleMute);
 document.getElementById('btn-hud-mute').addEventListener('click', toggleMute);
 
+const refreshGfxButtons = () => {
+  const isUltra = scene3d.quality === 'ultra';
+  document.getElementById('btn-gfx-quality').textContent = isUltra ? '✨ Ultra GFX' : '⚡ Fast GFX';
+  document.getElementById('btn-hud-gfx').textContent = isUltra ? '✨ Ultra' : '⚡ Fast';
+};
+const toggleGfx = () => {
+  scene3d.setQuality(scene3d.quality === 'ultra' ? 'balanced' : 'ultra');
+  refreshGfxButtons();
+};
+document.getElementById('btn-gfx-quality').addEventListener('click', toggleGfx);
+document.getElementById('btn-hud-gfx').addEventListener('click', toggleGfx);
+refreshGfxButtons();
+
 // Initial lobby render
 renderWorldTabs();
 renderKitchenGrid();

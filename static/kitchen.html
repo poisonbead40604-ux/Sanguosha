@@ -11,7 +11,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
       }
     }
   </script>
@@ -32,6 +33,7 @@
         <a href="/" class="oc-pill" style="text-decoration:none;">← Wreavo</a>
         <div class="oc-brand">👨‍🍳 OVERCOOKED! <span class="oc-brand-tag">18 LEVELS · 2P &amp; 3P</span></div>
         <div style="display:flex;gap:8px;">
+          <button type="button" class="oc-pill" id="btn-gfx-quality" title="Toggle Ultra Ray-Traced PBR / Balanced FPS">✨ Ultra GFX</button>
           <button type="button" class="oc-pill" id="btn-open-keybinds">🎮 Controls</button>
           <button type="button" class="oc-pill" id="btn-mute">🔊 Sound</button>
         </div>
@@ -109,6 +111,7 @@
       <!-- TOP-RIGHT: Subtle Shift Utility Buttons -->
       <div class="hud-top-right">
         <span class="hud-mode-badge" id="hud-mode-badge">2P KITCHEN</span>
+        <button type="button" class="oc-pill sm" id="btn-hud-gfx" title="Toggle Graphics Quality">✨ Ultra</button>
         <button type="button" class="oc-pill sm" id="btn-hud-keybinds" title="Keyboard & Controller Settings">🎮</button>
         <button type="button" class="oc-pill sm" id="btn-hud-mute">🔊</button>
         <button type="button" class="oc-pill sm" id="btn-hud-lobby">Kitchens</button>
