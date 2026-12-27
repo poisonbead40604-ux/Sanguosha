@@ -549,6 +549,10 @@ function handleKitchenState(snap) {
       case 'place':     sfx.place(); break;
       case 'throw':     sfx.throwItem(); break;
       case 'catch':     sfx.catchItem(); break;
+      case 'bounce':
+        sfx.bounce(ev.strength || 0.5);
+        scene3d.triggerBounceFX(ev.x, ev.y, ev.z, ev.strength || 0.5);
+        break;
       case 'dash':      sfx.dash(); break;
       case 'plop':      sfx.plop(); break;
       case 'pour':      sfx.pour(); break;

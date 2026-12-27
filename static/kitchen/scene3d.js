@@ -1442,6 +1442,21 @@ export class KitchenScene3D {
     });
   }
 
+  triggerBounceFX(x, y, z, strength = 0.55) {
+    const count = strength > 0.6 ? 5 : 3;
+    for (let i = 0; i < count; i++) {
+      this.spawnParticle(
+        x + (Math.random() - 0.5) * 0.14,
+        Math.max(0.08, y),
+        z + (Math.random() - 0.5) * 0.14,
+        0xf5e9d3,
+        0.7 + Math.random() * 0.85 * strength,
+        0.045 + strength * 0.03,
+        0.26 + Math.random() * 0.14
+      );
+    }
+  }
+
   updateFromState(snap, dt, timeSec) {
     if (!snap || !snap.tiles || !snap.tiles.length) return;
     this.ensureKitchenBuilt(snap);
@@ -1599,59 +1614,157 @@ export class KitchenScene3D {
       }
     }
 
-    // Floor Items with Glowing Pickup Halo
+    // Live Physical Floor Items (60 FPS Smooth Rolling, Contact Shadow, Squash & Halo!)
     const seenFloor = new Set();
+    const rollAxis = new THREE.Vector3();
     for (const fi of snap.floor_items || []) {
       seenFloor.add(fi.id);
-      let m = this.floorMeshes.get(fi.id);
-      if (!m) {
+      let entry = this.floorMeshes.get(fi.id);
+      if (!entry) {
         const wrap = new THREE.Group();
+        const itemPivot = new THREE.Group();
         const itemMesh = this._buildItemMesh(fi.item);
+        // Center item vertically inside pivot so quaternion rolling rotates around its true center!
+        itemMesh.position.y = -0.15;
+        itemPivot.position.y = 0.15;
+        itemPivot.add(itemMesh);
+
+        // Grounded soft contact AO shadow directly under the item
+        const ao = new THREE.Mesh(this.geo.plane1, this.mats.aoShadow);
+        ao.rotation.x = -Math.PI / 2;
+        ao.scale.set(0.56, 0.56, 1);
+        ao.position.y = 0.012;
+        ao.renderOrder = 2;
+
         const halo = new THREE.Mesh(
           this.geo.floorHalo,
-          new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0.62 })
+          new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0.58 })
         );
         halo.rotation.x = -Math.PI / 2;
         halo.position.y = 0.02;
         halo.renderOrder = 3;
-        wrap.add(halo, itemMesh);
-        wrap.userData.halo = halo;
+
+        wrap.add(ao, halo, itemPivot);
         this.dynamicGroup.add(wrap);
-        this.floorMeshes.set(fi.id, wrap);
-        m = wrap;
+        entry = {
+          wrap, itemPivot, ao, halo,
+          sx: fi.x, sy: fi.y || 0, sz: fi.z,
+          prevY: fi.y || 0,
+          squash: 0,
+        };
+        this.floorMeshes.set(fi.id, entry);
       }
-      m.position.set(fi.x, 0.03, fi.z);
-      const nearChef = (snap.chefs || []).some((ch) => Math.hypot(ch.x - fi.x, ch.z - fi.z) <= 1.25);
-      if (m.userData.halo) {
-        m.userData.halo.material.color.setHex(nearChef ? 0x4ade80 : 0xfef08a);
-        m.userData.halo.material.opacity = nearChef ? 0.92 : 0.45;
+
+      // Smooth 60 FPS extrapolated + lerped position (zero 20Hz steppiness!)
+      const alpha = 1 - Math.exp(-24 * dt);
+      const vx = fi.vx || 0;
+      const vz = fi.vz || 0;
+      const targetY = fi.y || 0;
+      entry.sx += (fi.x - entry.sx) * alpha + vx * dt * 0.18;
+      entry.sy += (targetY - entry.sy) * alpha;
+      entry.sz += (fi.z - entry.sz) * alpha + vz * dt * 0.18;
+
+      entry.wrap.position.set(entry.sx, 0, entry.sz);
+      entry.itemPivot.position.y = Math.max(-2.5, entry.sy) + 0.15;
+
+      // Dynamic drop shadow shrinks softly when hopping/dropping & hides when falling in a chasm
+      const alt = Math.max(0, entry.sy);
+      entry.ao.visible = entry.sy > -0.12;
+      const shScale = Math.max(0.24, 0.56 - alt * 0.22);
+      entry.ao.scale.set(shScale, shScale, 1);
+
+      // Tactile squash-and-stretch on landing impact!
+      if (entry.prevY > 0.05 && entry.sy <= 0.025) {
+        entry.squash = 1.0;
       }
+      entry.prevY = entry.sy;
+      if (entry.squash > 0.01) {
+        entry.squash *= Math.exp(-16 * dt);
+        const sq = entry.squash * 0.22;
+        entry.itemPivot.scale.set(1 + sq, Math.max(0.74, 1 - sq * 1.15), 1 + sq);
+      } else {
+        entry.itemPivot.scale.set(1, 1, 1);
+      }
+
+      // Physically Accurate Quaternion Rolling along Velocity Vector!
+      const spd = Math.hypot(vx, vz);
+      if (spd > 0.08) {
+        if (fi.rollable) {
+          rollAxis.set(vz / spd, 0, -vx / spd);
+          const angle = (spd * dt) / 0.19;
+          entry.itemPivot.rotateOnWorldAxis(rollAxis, angle);
+        } else {
+          // Non-round items slide with subtle natural yaw drift!
+          entry.itemPivot.rotation.y += (vx - vz) * dt * 0.45;
+        }
+      }
+
+      const nearChef = entry.sy > -0.1 && (snap.chefs || []).some((ch) => Math.hypot(ch.x - fi.x, ch.z - fi.z) <= 1.25);
+      entry.halo.visible = entry.sy > -0.12;
+      entry.halo.material.color.setHex(nearChef ? 0x4ade80 : 0xfef08a);
+      entry.halo.material.opacity = nearChef ? 0.88 : 0.40;
     }
-    for (const [id, m] of this.floorMeshes.entries()) {
+    for (const [id, entry] of this.floorMeshes.entries()) {
       if (!seenFloor.has(id)) {
-        if (m.userData.halo) m.userData.halo.material.dispose();
-        this.dynamicGroup.remove(m);
+        entry.halo.material.dispose();
+        this.dynamicGroup.remove(entry.wrap);
         this.floorMeshes.delete(id);
       }
     }
 
-    // Parabolic Flying Thrown Ingredients
+    // Parabolic 3D Thrown Ingredients (60 FPS Extrapolated Arc, Velocity Tumble & Ground Drop Shadow!)
     const seenThrown = new Set();
     for (const th of snap.thrown_items || []) {
       seenThrown.add(th.id);
-      let m = this.thrownMeshes.get(th.id);
-      if (!m) {
-        m = this._buildItemMesh({ kind: th.kind });
-        this.dynamicGroup.add(m);
-        this.thrownMeshes.set(th.id, m);
+      let entry = this.thrownMeshes.get(th.id);
+      if (!entry) {
+        const root = new THREE.Group();
+        const pivot = new THREE.Group();
+        const mesh = this._buildItemMesh({ kind: th.kind });
+        mesh.position.y = -0.16;
+        pivot.add(mesh);
+
+        const shadow = new THREE.Mesh(this.geo.plane1, this.mats.aoShadow);
+        shadow.rotation.x = -Math.PI / 2;
+        shadow.position.y = 0.015;
+        shadow.renderOrder = 2;
+
+        root.add(shadow, pivot);
+        this.dynamicGroup.add(root);
+        entry = { root, pivot, shadow, sx: th.x, sy: th.y, sz: th.z };
+        this.thrownMeshes.set(th.id, entry);
       }
-      m.position.set(th.x, th.y, th.z);
-      m.rotation.x += dt * 9;
-      m.rotation.z += dt * 7;
+
+      const alpha = 1 - Math.exp(-26 * dt);
+      const vx = th.vx || 0;
+      const vy = th.vy || 0;
+      const vz = th.vz || 0;
+      entry.sx += (th.x - entry.sx) * alpha + vx * dt * 0.22;
+      entry.sy += (th.y - entry.sy) * alpha + vy * dt * 0.16;
+      entry.sz += (th.z - entry.sz) * alpha + vz * dt * 0.22;
+
+      entry.root.position.set(entry.sx, 0, entry.sz);
+      entry.pivot.position.y = entry.sy;
+
+      // Height-scaled dynamic ground drop shadow (makes 3D arc & catch depth crystal clear!)
+      const alt = Math.max(0, entry.sy);
+      entry.shadow.visible = entry.sy > -0.1;
+      const shScale = Math.max(0.22, 0.58 - alt * 0.16);
+      entry.shadow.scale.set(shScale, shScale, 1);
+
+      // Flight-aligned physical tumble!
+      const hSpd = Math.hypot(vx, vz);
+      if (hSpd > 0.25) {
+        rollAxis.set(vz / hSpd, 0, -vx / hSpd);
+        entry.pivot.rotateOnWorldAxis(rollAxis, Math.min(18, hSpd * 2.4 + 4.5) * dt);
+      } else {
+        entry.pivot.rotation.x += dt * 7;
+        entry.pivot.rotation.z += dt * 5;
+      }
     }
-    for (const [id, m] of this.thrownMeshes.entries()) {
+    for (const [id, entry] of this.thrownMeshes.entries()) {
       if (!seenThrown.has(id)) {
-        this.dynamicGroup.remove(m);
+        this.dynamicGroup.remove(entry.root);
         this.thrownMeshes.delete(id);
       }
     }

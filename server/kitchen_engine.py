@@ -568,6 +568,24 @@ def _identify_plate_recipe(plate_items: list[str]) -> str | None:
     return None
 
 
+def _item_physics(kind: str) -> dict:
+    """Physical properties (radius, bounciness, floor rolling friction, mass) per kitchen item."""
+    if kind in ("pot", "pan", "plate", "extinguisher"):
+        return {
+            "radius": 0.25, "restitution": 0.20, "wall_bounce": 0.40,
+            "drag": 5.5, "mass": 2.6, "rollable": False,
+        }
+    if kind in ("onion", "tomato", "bun", "lettuce", "mushroom", "cucumber"):
+        return {
+            "radius": 0.19, "restitution": 0.52, "wall_bounce": 0.64,
+            "drag": 1.85, "mass": 1.0, "rollable": True,
+        }
+    return {
+        "radius": 0.17, "restitution": 0.34, "wall_bounce": 0.50,
+        "drag": 3.1, "mass": 1.15, "rollable": False,
+    }
+
+
 def _can_add_to_plate(plate: dict, food_token: str) -> bool:
     if plate.get("dirty"):
         return False
@@ -1081,11 +1099,18 @@ class KitchenRoom:
                 drop_tile = self.tiles.get(f"{c},{r}")
                 if not drop_tile or drop_tile["type"] != "floor":
                     dx, dz = chef.x, chef.z
+                phys = _item_physics(chef.holding["kind"])
                 self.floor_items.append({
                     "id": self._uid(),
                     "x": round(dx, 3),
+                    "y": 0.36,
                     "z": round(dz, 3),
+                    "vx": chef.facing_x * 1.15 + chef.vx * 0.45,
+                    "vy": 0.45,
+                    "vz": chef.facing_z * 1.15 + chef.vz * 0.45,
                     "item": chef.holding,
+                    "falling": False,
+                    **phys,
                 })
                 chef.holding = None
                 self._push_event("place")
@@ -1189,18 +1214,22 @@ class KitchenRoom:
             self._push_event("cannot_throw")
             return
 
-        spd = 5.4
+        phys = _item_physics(held["kind"])
+        spd = 6.2
         self.thrown_items.append({
             "id": self._uid(),
-            "x": chef.x + chef.facing_x * 0.42,
-            "y": 0.92,
-            "z": chef.z + chef.facing_z * 0.42,
-            "vx": chef.facing_x * spd,
-            "vy": 2.55,
-            "vz": chef.facing_z * spd,
+            "x": chef.x + chef.facing_x * 0.44,
+            "y": 0.94,
+            "z": chef.z + chef.facing_z * 0.44,
+            "vx": chef.facing_x * spd + chef.vx * 0.45,
+            "vy": 3.35,
+            "vz": chef.facing_z * spd + chef.vz * 0.45,
             "item": held,
             "thrower_idx": chef.idx,
             "age": 0.0,
+            "bounces": 0,
+            "falling_gap": False,
+            **phys,
         })
         chef.holding = None
         self._push_event("throw", x=round(chef.x, 2), z=round(chef.z, 2))
@@ -1291,83 +1320,324 @@ class KitchenRoom:
                     self._push_event("wash_done", x=tile["c"] + 0.5, z=tile["r"] + 0.5)
                 continue
 
-        # Parabolic 3D Thrown Ingredients
+        # =====================================================================
+        # RIGID-BODY 3D THROWN ITEMS (Sub-stepped Arc, Counter-Side Ricochets,
+        # Top Landings, Multi-Bounce Floor Impacts -> Seamless Rolling!)
+        # =====================================================================
+        sub_steps = 2
+        sub_dt = dt / sub_steps
         for i in range(len(self.thrown_items) - 1, -1, -1):
             th = self.thrown_items[i]
-            th["age"] += dt
-            th["x"] += th["vx"] * dt
-            th["z"] += th["vz"] * dt
-            th["vy"] -= 13.5 * dt
-            th["y"] += th["vy"] * dt
+            removed = False
+            rad = th.get("radius", 0.18)
+            rest = th.get("restitution", 0.45)
+            wb = th.get("wall_bounce", 0.58)
 
-            caught = False
-            if th["age"] > 0.08:
-                for ch in self.chefs:
-                    if ch.idx == th["thrower_idx"] or ch.holding is not None:
-                        continue
-                    if math.hypot(ch.x - th["x"], ch.z - th["z"]) < 0.58 and th["y"] < 1.35:
-                        ch.holding = th["item"]
-                        self.thrown_items.pop(i)
-                        self._push_event("catch", x=round(ch.x, 2), z=round(ch.z, 2))
-                        caught = True
-                        break
-            if caught:
-                continue
+            for _ in range(sub_steps):
+                th["age"] += sub_dt
+                prev_x, prev_y, prev_z = th["x"], th["y"], th["z"]
 
-            if th["x"] < 0.12 or th["x"] > self.cols - 0.12:
-                th["x"] = max(0.12, min(self.cols - 0.12, th["x"]))
-                th["vx"] *= -0.35
-                th["vy"] = min(th["vy"], -0.4)
-            if th["z"] < 0.12 or th["z"] > self.rows - 0.12:
-                th["z"] = max(0.12, min(self.rows - 0.12, th["z"]))
-                th["vz"] *= -0.35
-                th["vy"] = min(th["vy"], -0.4)
+                # Mild air drag + crisp gravity
+                air_drag = max(0.0, 1.0 - 0.14 * sub_dt)
+                th["vx"] *= air_drag
+                th["vz"] *= air_drag
+                th["vy"] -= 14.8 * sub_dt
 
-            c = int(math.floor(th["x"]))
-            r = int(math.floor(th["z"]))
-            tile = self.tiles.get(f"{c},{r}")
-            if not tile:
-                self.thrown_items.pop(i)
-                continue
+                nx = prev_x + th["vx"] * sub_dt
+                ny = prev_y + th["vy"] * sub_dt
+                nz = prev_z + th["vz"] * sub_dt
 
-            if tile["item"] is not None and tile["item"]["kind"] in ("pot", "pan", "plate") and th["y"] <= 1.38 and th["age"] > 0.05:
-                if self._try_combine_into_container(tile["item"], th["item"]):
+                # Outer kitchen wall ricochet
+                if nx < rad:
+                    nx = rad
+                    th["vx"] = abs(th["vx"]) * wb
+                    self._push_event("bounce", x=round(nx, 2), y=round(max(0.15, ny), 2), z=round(nz, 2), strength=0.6)
+                elif nx > self.cols - rad:
+                    nx = self.cols - rad
+                    th["vx"] = -abs(th["vx"]) * wb
+                    self._push_event("bounce", x=round(nx, 2), y=round(max(0.15, ny), 2), z=round(nz, 2), strength=0.6)
+                if nz < rad:
+                    nz = rad
+                    th["vz"] = abs(th["vz"]) * wb
+                    self._push_event("bounce", x=round(nx, 2), y=round(max(0.15, ny), 2), z=round(nz, 2), strength=0.6)
+                elif nz > self.rows - rad:
+                    nz = self.rows - rad
+                    th["vz"] = -abs(th["vz"]) * wb
+                    self._push_event("bounce", x=round(nx, 2), y=round(max(0.15, ny), 2), z=round(nz, 2), strength=0.6)
+
+                # Teammate mid-air catch (or thrower self-catch off a wall rebound!)
+                caught = False
+                if th["age"] > 0.08 and not th.get("falling_gap"):
+                    for ch in self.chefs:
+                        if ch.holding is not None:
+                            continue
+                        if ch.idx == th["thrower_idx"] and th["age"] < 0.38:
+                            continue
+                        if math.hypot(ch.x - nx, ch.z - nz) < 0.62 and 0.05 <= ny <= 1.45:
+                            ch.holding = th["item"]
+                            self.thrown_items.pop(i)
+                            self._push_event("catch", x=round(ch.x, 2), z=round(ch.z, 2))
+                            caught = True
+                            removed = True
+                            break
+                if caught:
+                    break
+
+                prev_c, prev_r = int(math.floor(prev_x)), int(math.floor(prev_z))
+                c, r = int(math.floor(nx)), int(math.floor(nz))
+                tile = self.tiles.get(f"{c},{r}")
+                if not tile:
                     self.thrown_items.pop(i)
-                    continue
+                    removed = True
+                    break
 
-            if tile["type"] != "floor" and tile["type"] != "gap" and th["y"] <= 0.86 and th["vy"] < 0:
-                landed = False
-                if tile["type"] == "trash":
-                    self._push_event("trash")
-                    landed = True
-                elif tile["item"] is not None:
+                # Magnetic splash into Pot / Pan / Plate when flying over it!
+                if (
+                    tile["item"] is not None
+                    and tile["item"]["kind"] in ("pot", "pan", "plate")
+                    and 0.65 <= ny <= 1.45
+                    and th["age"] > 0.05
+                ):
                     if self._try_combine_into_container(tile["item"], th["item"]):
-                        landed = True
-                elif tile["type"] in ("counter", "chop", "crate"):
-                    tile["item"] = th["item"]
-                    self._push_event("place")
-                    landed = True
+                        self.thrown_items.pop(i)
+                        removed = True
+                        break
 
-                if landed:
-                    self.thrown_items.pop(i)
+                is_solid = tile["type"] not in ("floor", "gap")
+
+                # Case A: Hitting the SIDE FACE of a counter/cabinet below counter height -> REAL WALL RICOCHET!
+                if is_solid and prev_y < 0.78 and ny < 0.84 and (prev_c != c or prev_r != r):
+                    if prev_c != c:
+                        nx = (c - rad) if prev_c < c else (c + 1.0 + rad)
+                        th["vx"] = -th["vx"] * wb
+                    if prev_r != r:
+                        nz = (r - rad) if prev_r < r else (r + 1.0 + rad)
+                        th["vz"] = -th["vz"] * wb
+                    th["x"], th["y"], th["z"] = nx, ny, nz
+                    self._push_event("bounce", x=round(nx, 2), y=round(max(0.2, ny), 2), z=round(nz, 2), strength=0.7)
                     continue
-                else:
-                    th["vx"] *= -0.35
-                    th["vz"] *= -0.35
-                    th["vy"] = 1.4
 
-            if th["y"] <= 0.16:
-                if tile["type"] == "gap":
-                    self.thrown_items.pop(i)
-                else:
-                    self.floor_items.append({
-                        "id": self._uid(),
-                        "x": max(0.5, min(self.cols - 0.5, th["x"])),
-                        "z": max(0.5, min(self.rows - 0.5, th["z"])),
-                        "item": th["item"],
-                    })
-                    self.thrown_items.pop(i)
-                    self._push_event("place")
+                # Case B: Landing ON TOP of a counter / station from above!
+                if is_solid and prev_y >= 0.76 and ny <= 0.89 and th["vy"] < 0:
+                    landed = False
+                    if tile["type"] == "trash":
+                        self._push_event("trash")
+                        landed = True
+                    elif tile["item"] is not None:
+                        if self._try_combine_into_container(tile["item"], th["item"]):
+                            landed = True
+                    elif tile["type"] in ("counter", "chop", "crate"):
+                        tile["item"] = th["item"]
+                        self._push_event("place")
+                        landed = True
+
+                    if landed:
+                        self.thrown_items.pop(i)
+                        removed = True
+                        break
+                    else:
+                        # Bounces playfully off occupied counter / stove top!
+                        ny = 0.90
+                        th["vy"] = max(1.65, abs(th["vy"]) * rest)
+                        th["vx"] = th["vx"] * 0.62 + (random.random() - 0.5) * 1.1
+                        th["vz"] = th["vz"] * 0.62 + (random.random() - 0.5) * 1.1
+                        self._push_event("bounce", x=round(nx, 2), y=0.9, z=round(nz, 2), strength=0.55)
+
+                # Case C: Floor Impact -> Multi-Bounce -> Seamless Rolling Floor Item! (Or tumble down Gap!)
+                if ny <= 0.16:
+                    if tile["type"] == "gap":
+                        th["falling_gap"] = True
+                        if ny < -2.4:
+                            self.thrown_items.pop(i)
+                            removed = True
+                            break
+                    elif not is_solid:
+                        impact_vy = abs(th["vy"])
+                        if impact_vy > 1.35 and th["bounces"] < 3:
+                            ny = 0.16
+                            th["vy"] = impact_vy * rest
+                            th["vx"] *= 0.84
+                            th["vz"] *= 0.84
+                            th["bounces"] += 1
+                            self._push_event(
+                                "bounce",
+                                x=round(nx, 2), y=0.16, z=round(nz, 2),
+                                strength=round(min(1.0, impact_vy / 5.5), 2),
+                            )
+                        else:
+                            # Transition to LIVE ROLLING floor item keeping full horizontal momentum!
+                            self.floor_items.append({
+                                "id": self._uid(),
+                                "x": max(rad, min(self.cols - rad, nx)),
+                                "y": 0.0,
+                                "z": max(rad, min(self.rows - rad, nz)),
+                                "vx": th["vx"] * 0.92,
+                                "vy": 0.0,
+                                "vz": th["vz"] * 0.92,
+                                "item": th["item"],
+                                "falling": False,
+                                "radius": rad,
+                                "restitution": rest,
+                                "wall_bounce": wb,
+                                "drag": th.get("drag", 2.2),
+                                "mass": th.get("mass", 1.0),
+                                "rollable": th.get("rollable", True),
+                            })
+                            self.thrown_items.pop(i)
+                            self._push_event("bounce", x=round(nx, 2), y=0.12, z=round(nz, 2), strength=0.32)
+                            removed = True
+                            break
+
+                th["x"], th["y"], th["z"] = nx, ny, nz
+            if removed:
+                continue
+
+        # =====================================================================
+        # LIVE PHYSICAL FLOOR ITEMS (Rolling, Sliding, Bouncing, Counter Rebounds,
+        # Item-to-Item Billiard Collisions & Chef Foot-Nudging/Kicking!)
+        # =====================================================================
+        for fi in self.floor_items:
+            if "vx" not in fi:
+                phys = _item_physics(fi["item"]["kind"])
+                fi.update({"y": 0.0, "vx": 0.0, "vy": 0.0, "vz": 0.0, "falling": False, **phys})
+
+        for _ in range(sub_steps):
+            for idx_f in range(len(self.floor_items) - 1, -1, -1):
+                fi = self.floor_items[idx_f]
+                rad = fi["radius"]
+                wb = fi["wall_bounce"]
+
+                if fi.get("falling"):
+                    fi["vy"] -= 15.0 * sub_dt
+                    fi["y"] += fi["vy"] * sub_dt
+                    fi["x"] += fi["vx"] * sub_dt * 0.5
+                    fi["z"] += fi["vz"] * sub_dt * 0.5
+                    if fi["y"] < -2.4:
+                        self.floor_items.pop(idx_f)
+                    continue
+
+                # Vertical drop / micro-bounce physics
+                if fi["y"] > 0.0 or fi["vy"] > 0.0:
+                    fi["vy"] -= 14.8 * sub_dt
+                    fi["y"] += fi["vy"] * sub_dt
+                    if fi["y"] <= 0.0:
+                        fi["y"] = 0.0
+                        if abs(fi["vy"]) > 1.15:
+                            fi["vy"] = abs(fi["vy"]) * fi["restitution"]
+                            self._push_event("bounce", x=round(fi["x"], 2), y=0.1, z=round(fi["z"], 2), strength=0.35)
+                        else:
+                            fi["vy"] = 0.0
+
+                # Check if item is over a chasm gap (even if stationary!)
+                cur_t = self.tiles.get(f"{int(math.floor(fi['x']))},{int(math.floor(fi['z']))}")
+                if cur_t and cur_t["type"] == "gap":
+                    fi["falling"] = True
+                    fi["vy"] = min(fi["vy"], -0.3)
+                    continue
+
+                # Smooth rolling / sliding friction
+                decay = math.exp(-fi["drag"] * sub_dt)
+                fi["vx"] *= decay
+                fi["vz"] *= decay
+                if abs(fi["vx"]) < 0.035 and abs(fi["vz"]) < 0.035:
+                    fi["vx"] = 0.0
+                    fi["vz"] = 0.0
+                    continue
+
+                # Horizontal X movement + counter/wall rebound
+                nx = fi["x"] + fi["vx"] * sub_dt
+                if nx < rad:
+                    nx = rad
+                    fi["vx"] = abs(fi["vx"]) * wb
+                elif nx > self.cols - rad:
+                    nx = self.cols - rad
+                    fi["vx"] = -abs(fi["vx"]) * wb
+                elif self._hits_solid_tile(nx, fi["z"], rad):
+                    fi["vx"] = -fi["vx"] * wb
+                    if abs(fi["vx"]) > 0.8:
+                        self._push_event("bounce", x=round(fi["x"], 2), y=0.12, z=round(fi["z"], 2), strength=0.35)
+                    nx = fi["x"]
+                fi["x"] = nx
+
+                # Horizontal Z movement + counter/wall rebound
+                nz = fi["z"] + fi["vz"] * sub_dt
+                if nz < rad:
+                    nz = rad
+                    fi["vz"] = abs(fi["vz"]) * wb
+                elif nz > self.rows - rad:
+                    nz = self.rows - rad
+                    fi["vz"] = -abs(fi["vz"]) * wb
+                elif self._hits_solid_tile(fi["x"], nz, rad):
+                    fi["vz"] = -fi["vz"] * wb
+                    if abs(fi["vz"]) > 0.8:
+                        self._push_event("bounce", x=round(fi["x"], 2), y=0.12, z=round(fi["z"], 2), strength=0.35)
+                    nz = fi["z"]
+                fi["z"] = nz
+
+                # Check if item just rolled off into a chasm gap!
+                cur_t2 = self.tiles.get(f"{int(math.floor(fi['x']))},{int(math.floor(fi['z']))}")
+                if cur_t2 and cur_t2["type"] == "gap":
+                    fi["falling"] = True
+                    fi["vy"] = -0.3
+
+            # Item-to-Item Elastic Collisions (Billiard-style physical scatter!)
+            n_fl = len(self.floor_items)
+            for a_i in range(n_fl):
+                a = self.floor_items[a_i]
+                if a.get("falling"):
+                    continue
+                for b_i in range(a_i + 1, n_fl):
+                    b = self.floor_items[b_i]
+                    if b.get("falling"):
+                        continue
+                    dx = b["x"] - a["x"]
+                    dz = b["z"] - a["z"]
+                    d = math.hypot(dx, dz)
+                    min_d = a["radius"] + b["radius"]
+                    if 0.0001 < d < min_d:
+                        nx_u, nz_u = dx / d, dz / d
+                        overlap = (min_d - d) * 0.5
+                        if not self._hits_solid_tile(a["x"] - nx_u * overlap, a["z"] - nz_u * overlap, a["radius"]):
+                            a["x"] -= nx_u * overlap
+                            a["z"] -= nz_u * overlap
+                        if not self._hits_solid_tile(b["x"] + nx_u * overlap, b["z"] + nz_u * overlap, b["radius"]):
+                            b["x"] += nx_u * overlap
+                            b["z"] += nz_u * overlap
+                        rvx = b["vx"] - a["vx"]
+                        rvz = b["vz"] - a["vz"]
+                        vn = rvx * nx_u + rvz * nz_u
+                        if vn < 0:
+                            inv_ma = 1.0 / a["mass"]
+                            inv_mb = 1.0 / b["mass"]
+                            j_imp = -(1.55) * vn / (inv_ma + inv_mb)
+                            a["vx"] -= j_imp * inv_ma * nx_u
+                            a["vz"] -= j_imp * inv_ma * nz_u
+                            b["vx"] += j_imp * inv_mb * nx_u
+                            b["vz"] += j_imp * inv_mb * nz_u
+
+            # Chef Foot-Nudge / Dash-Kick Interaction (Items feel solid under your feet!)
+            for ch in self.chefs:
+                ch_spd = math.hypot(ch.vx, ch.vz)
+                if ch_spd < 0.35:
+                    continue
+                for fi in self.floor_items:
+                    if fi.get("falling"):
+                        continue
+                    dx = fi["x"] - ch.x
+                    dz = fi["z"] - ch.z
+                    d = math.hypot(dx, dz)
+                    touch_d = CHEF_RADIUS + fi["radius"] * 0.85
+                    if 0.001 < d < touch_d:
+                        nx_u, nz_u = dx / d, dz / d
+                        kick = (4.0 if ch.dash_timer > 0 else 1.55) / fi["mass"]
+                        fi["vx"] += nx_u * kick + ch.vx * 0.25
+                        fi["vz"] += nz_u * kick + ch.vz * 0.25
+                        if ch.dash_timer > 0 and fi["y"] == 0.0:
+                            fi["vy"] = 1.35 / fi["mass"]
+                        push = (touch_d - d) * 0.7
+                        tx_p, tz_p = fi["x"] + nx_u * push, fi["z"] + nz_u * push
+                        if not self._hits_solid_tile(tx_p, tz_p, fi["radius"]):
+                            fi["x"], fi["z"] = tx_p, tz_p
 
         # Stoves: Boil Soups, Rice, Pasta & Sear Meat / Mushrooms!
         burning_tiles = []
@@ -1454,6 +1724,17 @@ class KitchenRoom:
 
         if self.time_left <= 0:
             self._finish_shift()
+
+    def _hits_solid_tile(self, x: float, z: float, r: float) -> bool:
+        for ox, oz in ((-r, -r), (r, -r), (-r, r), (r, r)):
+            c = int(math.floor(x + ox))
+            row = int(math.floor(z + oz))
+            if c < 0 or c >= self.cols or row < 0 or row >= self.rows:
+                return True
+            t = self.tiles.get(f"{c},{row}")
+            if not t or t["type"] not in ("floor", "gap"):
+                return True
+        return False
 
     def _is_walkable(self, x: float, z: float) -> bool:
         r = CHEF_RADIUS
@@ -1548,9 +1829,30 @@ class KitchenRoom:
                 for t in self.tiles.values()
                 if t["type"] != "floor"
             ],
-            "floor_items": self.floor_items,
+            "floor_items": [
+                {
+                    "id": fi["id"],
+                    "x": round(fi["x"], 3),
+                    "y": round(fi.get("y", 0.0), 3),
+                    "z": round(fi["z"], 3),
+                    "vx": round(fi.get("vx", 0.0), 2),
+                    "vz": round(fi.get("vz", 0.0), 2),
+                    "rollable": bool(fi.get("rollable", False)),
+                    "item": fi["item"],
+                }
+                for fi in self.floor_items
+            ],
             "thrown_items": [
-                {"id": th["id"], "x": round(th["x"], 2), "y": round(th["y"], 2), "z": round(th["z"], 2), "kind": th["item"]["kind"]}
+                {
+                    "id": th["id"],
+                    "x": round(th["x"], 3),
+                    "y": round(th["y"], 3),
+                    "z": round(th["z"], 3),
+                    "vx": round(th["vx"], 2),
+                    "vy": round(th["vy"], 2),
+                    "vz": round(th["vz"], 2),
+                    "kind": th["item"]["kind"],
+                }
                 for th in self.thrown_items
             ],
             "events": self.events[-10:],

@@ -37,6 +37,10 @@ class KitchenSFX {
   place()     { this.tone(310, 0.06, 'triangle', 0.12, 200); }
   throwItem() { this.tone(320, 0.10, 'sine', 0.12, 740); }
   catchItem() { this.tone(540, 0.07, 'triangle', 0.13, 880); }
+  bounce(str = 0.6) {
+    const s = Math.max(0.25, Math.min(1.0, str));
+    this.tone(190 + s * 130, 0.048, 'triangle', 0.05 + s * 0.08, 110);
+  }
   dash()      { this.tone(260, 0.08, 'triangle', 0.10, 520); }
   plop()      { this.tone(360, 0.09, 'sine', 0.14, 620); }
   pour()      { this.tone(460, 0.12, 'sine', 0.12, 340); }
