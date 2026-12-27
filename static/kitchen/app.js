@@ -556,6 +556,7 @@ function handleKitchenState(snap) {
       case 'dash':      sfx.dash(); break;
       case 'plop':      sfx.plop(); break;
       case 'pour':      sfx.pour(); break;
+      case 'plate_add': sfx.pickup(); break;
       case 'sizzle':    sfx.sizzle(); break;
       case 'chop_done': sfx.chopDone(); break;
       case 'wash_done': sfx.washDone(); break;
@@ -786,7 +787,8 @@ function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = fals
     const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
     if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">PLATE!</span>`;
     if (!onStove) return `${icons}${empties} <span class="w-tag-mini cold">STOVE!</span>`;
-    return `${icons}${empties}${full ? '<span class="w-tag-mini">COOK</span>' : ''}`;
+    if (full) return `${icons}<span class="w-tag-mini">COOKING</span>`;
+    return `${icons}${empties}<span class="w-tag-mini cold">${it.contents.length}/${maxSlots}</span>`;
   });
 
   if (it.cook > 0 && it.cook < 1) {

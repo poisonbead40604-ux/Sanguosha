@@ -981,8 +981,33 @@ class KitchenRoom:
 
         return False
 
+    def _is_cookware_ready(self, item: dict | None) -> bool:
+        if not item or item.get("burnt"):
+            return False
+        if item["kind"] == "pot":
+            if item.get("cooked_soup"):
+                return True
+            # Safeguard if cook reached 1.0 with full contents
+            if item.get("cook", 0.0) >= 1.0 and item.get("contents"):
+                first_ing = item["contents"][0]
+                is_solo = first_ing in BOIL_SOLO_INGREDIENTS
+                needed = 1 if is_solo else 3
+                if len(item["contents"]) == needed:
+                    item["cooked_soup"] = f"{first_ing}_cooked" if is_solo else f"{first_ing.replace('_chopped', '')}_soup_cooked"
+                    return True
+        if item["kind"] == "pan":
+            if item.get("cooked_item"):
+                return True
+            if item.get("cook", 0.0) >= 1.0 and item.get("contents"):
+                first_ing = item["contents"][0]
+                item["cooked_item"] = "meat_cooked" if first_ing == "meat_chopped" else "mushroom_fried"
+                return True
+        return False
+
     def _try_transfer_cookware_to_plate(self, cookware: dict, plate: dict) -> bool:
-        if plate["kind"] != "plate" or plate.get("dirty"):
+        if not cookware or not plate or plate["kind"] != "plate" or plate.get("dirty"):
+            return False
+        if not self._is_cookware_ready(cookware):
             return False
         if cookware["kind"] == "pot" and cookware.get("cooked_soup") and not cookware.get("burnt"):
             if _can_add_to_plate(plate, cookware["cooked_soup"]):
@@ -1002,6 +1027,97 @@ class KitchenRoom:
                 cookware["cooked_item"] = None
                 self._push_event("plate_add")
                 return True
+        return False
+
+    def _try_auto_plate(self, chef: ChefActor, primary_tile: dict | None) -> bool:
+        """Bulletproof Overcooked! 2 plating: works holding Pot/Pan OR Plate, across stoves,
+        counters, crates, sinks (clean_stack), and floor items, with generous cone targeting!"""
+        held = chef.holding
+        if not held:
+            return False
+
+        # Case 1: Holding READY Pot or Pan -> find compatible clean Plate (on counter, crate, floor, or sink!)
+        if held["kind"] in ("pot", "pan") and self._is_cookware_ready(held):
+            # 1a. Primary faced tile first
+            if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] == "plate":
+                if self._try_transfer_cookware_to_plate(held, primary_tile["item"]):
+                    return True
+            # 1b. Clean plate stack sitting on a Sink!
+            if primary_tile and primary_tile["type"] == "sink" and primary_tile["clean_stack"] > 0 and primary_tile["item"] is None:
+                fresh_plate = _make_plate(dirty=False)
+                if self._try_transfer_cookware_to_plate(held, fresh_plate):
+                    primary_tile["clean_stack"] -= 1
+                    primary_tile["item"] = fresh_plate
+                    return True
+            # 1c. Nearby counter/crate tile in front cone (prevents missing by 10 degrees!)
+            best_t = None
+            best_sc = 999.0
+            for t in self.tiles.values():
+                if t["type"] in ("floor", "gap"):
+                    continue
+                has_plate = t["item"] is not None and t["item"]["kind"] == "plate" and not t["item"].get("dirty")
+                has_sink_plate = t["type"] == "sink" and t["clean_stack"] > 0 and t["item"] is None
+                if not has_plate and not has_sink_plate:
+                    continue
+                dx = (t["c"] + 0.5) - chef.x
+                dz = (t["r"] + 0.5) - chef.z
+                d = math.hypot(dx, dz)
+                if d <= 1.32:
+                    dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                    if dot >= 0.22:
+                        sc = d - dot * 0.45
+                        if sc < best_sc:
+                            best_sc = sc
+                            best_t = t
+            if best_t:
+                if best_t["item"] and best_t["item"]["kind"] == "plate":
+                    if self._try_transfer_cookware_to_plate(held, best_t["item"]):
+                        return True
+                elif best_t["type"] == "sink" and best_t["clean_stack"] > 0 and best_t["item"] is None:
+                    fresh_plate = _make_plate(dirty=False)
+                    if self._try_transfer_cookware_to_plate(held, fresh_plate):
+                        best_t["clean_stack"] -= 1
+                        best_t["item"] = fresh_plate
+                        return True
+            # 1d. Clean Plate sitting on the FLOOR!
+            for fi in self.floor_items:
+                if fi["item"]["kind"] == "plate" and not fi["item"].get("dirty"):
+                    if math.hypot(fi["x"] - chef.x, fi["z"] - chef.z) <= 1.32:
+                        if self._try_transfer_cookware_to_plate(held, fi["item"]):
+                            return True
+            return False
+
+        # Case 2: Holding clean Plate -> scoop out of READY Pot or Pan (on stove, counter, crate, or floor!)
+        if held["kind"] == "plate" and not held.get("dirty"):
+            if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] in ("pot", "pan"):
+                if self._try_transfer_cookware_to_plate(primary_tile["item"], held):
+                    return True
+            best_t = None
+            best_sc = 999.0
+            for t in self.tiles.values():
+                if not t["item"] or t["item"]["kind"] not in ("pot", "pan"):
+                    continue
+                if not self._is_cookware_ready(t["item"]):
+                    continue
+                dx = (t["c"] + 0.5) - chef.x
+                dz = (t["r"] + 0.5) - chef.z
+                d = math.hypot(dx, dz)
+                if d <= 1.32:
+                    dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                    if dot >= 0.22:
+                        sc = d - dot * 0.45
+                        if sc < best_sc:
+                            best_sc = sc
+                            best_t = t
+            if best_t and self._try_transfer_cookware_to_plate(best_t["item"], held):
+                return True
+            for fi in self.floor_items:
+                if fi["item"]["kind"] in ("pot", "pan") and self._is_cookware_ready(fi["item"]):
+                    if math.hypot(fi["x"] - chef.x, fi["z"] - chef.z) <= 1.32:
+                        if self._try_transfer_cookware_to_plate(fi["item"], held):
+                            return True
+            return False
+
         return False
 
     def _deliver_plate(self, plate: dict, tile: dict):
@@ -1064,6 +1180,11 @@ class KitchenRoom:
     def _trigger_grab_or_place(self, chef: ChefActor):
         tile = self._get_target_tile(chef)
         fi_idx, fi_dist = self._find_nearest_floor_item(chef, 1.25)
+
+        # 0. PRIORITY: Pouring/Plating out of a ready Pot/Pan onto a Plate (works on stove, counter, sink, crate, OR floor!)
+        if chef.holding is not None and chef.holding["kind"] in ("pot", "pan", "plate"):
+            if self._try_auto_plate(chef, tile):
+                return
 
         # 1. Hands empty: reliably pick up ground items whether facing open floor, near a wall, or facing an empty counter!
         if chef.holding is None and fi_idx >= 0:
@@ -1210,7 +1331,13 @@ class KitchenRoom:
         held = chef.holding
         if held is None:
             return
-        if held["kind"] in ("pot", "pan", "extinguisher", "plate"):
+        if held["kind"] in ("pot", "pan", "plate"):
+            # Pressing Action/Throw (F / Left-Click / X) while holding cookware or a plate also pours/plates!
+            if self._try_auto_plate(chef, self._get_target_tile(chef)):
+                return
+            self._push_event("cannot_throw")
+            return
+        if held["kind"] == "extinguisher":
             self._push_event("cannot_throw")
             return
 
