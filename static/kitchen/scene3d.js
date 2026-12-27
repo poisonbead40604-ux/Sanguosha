@@ -13,12 +13,19 @@ const CRATE_EMBLEMS = {
   lettuce:  { emoji: '🥬', bg: '#bbf7d0', ring: '#16a34a' },
   bun:      { emoji: '🍞', bg: '#fde68a', ring: '#d97706' },
   meat:     { emoji: '🥩', bg: '#fda4af', ring: '#be123c' },
+  rice:     { emoji: '🍚', bg: '#e0f2fe', ring: '#0284c7' },
+  nori:     { emoji: '🟩', bg: '#bbf7d0', ring: '#14532d' },
+  fish:     { emoji: '🍣', bg: '#ffedd5', ring: '#ea580c' },
+  cucumber: { emoji: '🥒', bg: '#dcfce7', ring: '#15803d' },
+  pasta:    { emoji: '🍝', bg: '#fef9c3', ring: '#ca8a04' },
 };
 
 const SOUP_COLORS = {
   onion:    0xfacc15,
   tomato:   0xef4444,
   mushroom: 0xa8927b,
+  rice:     0xffffff,
+  pasta:    0xfde047,
 };
 
 function makeCheckeredFloorTex(theme = 'bistro') {
@@ -26,9 +33,12 @@ function makeCheckeredFloorTex(theme = 'bistro') {
   c.width = 256; c.height = 256;
   const g = c.getContext('2d');
   const palettes = {
-    bistro:  ['#f6ebd9', '#e5cfa9'],
-    coastal: ['#e6f4f1', '#c7e3de'],
-    banquet: ['#f5e6d3', '#dec29e'],
+    bistro:      ['#f6ebd9', '#e5cfa9'],
+    coastal:     ['#e6f4f1', '#c7e3de'],
+    dojo:        ['#efe4c4', '#d8c593'],
+    trattoria:   ['#f5e4d4', '#dfa883'],
+    nightmarket: ['#cbd5e1', '#94a3b8'],
+    banquet:     ['#fbf3df', '#e5cc9b'],
   };
   const [c1, c2] = palettes[theme] || palettes.bistro;
   g.fillStyle = c1; g.fillRect(0, 0, 256, 256);
@@ -230,9 +240,17 @@ export class KitchenScene3D {
     floor.receiveShadow = true;
     this.kitchenGroup.add(floor);
 
-    // 2. Cozy Wooden Restaurant Outer Surround & Back Wall (classic Overcooked! 2 framing!)
+    // 2. Cozy Wooden Restaurant Outer Surround & Back Wall (6 World Themes!)
+    const wallColors = {
+      bistro:      0x5c3c24,
+      coastal:     0x1e4e5f,
+      dojo:        0x6b2121,
+      trattoria:   0x4d5e37,
+      nightmarket: 0x31234a,
+      banquet:     0x5c242c,
+    };
     const wallMat = new THREE.MeshStandardMaterial({
-      color: snap.theme === 'coastal' ? 0x1e4e5f : (snap.theme === 'banquet' ? 0x5c2c2c : 0x5c3c24),
+      color: wallColors[snap.theme] || 0x5c3c24,
       roughness: 0.75,
     });
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(this.cols + 2.4, 2.2, 0.45), wallMat);
@@ -466,7 +484,9 @@ export class KitchenScene3D {
       handle.position.set(0, 0.09, 0.36);
       g.add(skillet, handle);
       if (item.contents && item.contents.length > 0) {
-        const col = item.burnt ? 0x1c1917 : (item.cooked_item ? 0x6d3b1e : 0xe11d48);
+        const rawFirst = item.contents[0];
+        const isMush = rawFirst === 'mushroom_chopped';
+        const col = item.burnt ? 0x1c1917 : (item.cooked_item ? (isMush ? 0x5c3a21 : 0x6d3b1e) : (isMush ? 0xa1887f : 0xe11d48));
         const patty = new THREE.Mesh(
           new THREE.CylinderGeometry(0.20, 0.20, 0.08, 12),
           new THREE.MeshStandardMaterial({ color: col, roughness: 0.55 })
@@ -495,8 +515,11 @@ export class KitchenScene3D {
         smudge.position.y = 0.065;
         g.add(smudge);
       } else if (item.items && item.items.length > 0) {
-        // Render plated Soup OR stacked Burger / Salad!
+        // Render plated Soup, Sushi Maki, Pasta Bowl, OR stacked Burger / Salad!
         const soup = item.items.find((x) => x.endsWith('_soup_cooked'));
+        const isSushi = item.items.includes('nori') || item.items.includes('rice_cooked') || item.items.includes('fish_chopped') || item.items.includes('cucumber_chopped');
+        const isPasta = item.items.includes('pasta_cooked') || item.items.includes('mushroom_fried');
+
         if (soup) {
           const base = soup.replace('_soup_cooked', '');
           const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.20, 0.16, 14), this.mats.plateClean);
@@ -506,7 +529,31 @@ export class KitchenScene3D {
             new THREE.MeshStandardMaterial({ color: SOUP_COLORS[base] || 0xfacc15, roughness: 0.2 })
           );
           liq.position.y = 0.19;
-          g.add(bowl, liq);
+          const herb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshStandardMaterial({ color: 0x22c55e }));
+          herb.position.y = 0.22;
+          g.add(bowl, liq, herb);
+        } else if (isSushi) {
+          const fillCol = item.items.includes('fish_chopped') ? 0xfb7185 : (item.items.includes('cucumber_chopped') ? 0x22c55e : 0xe2e8f0);
+          for (const ox of [-0.11, 0.11]) {
+            const noriWrap = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, 0.14, 12), new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.7 }));
+            noriWrap.position.set(ox, 0.13, 0);
+            const riceCore = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.145, 12), this.mats.plateClean);
+            riceCore.position.set(ox, 0.132, 0);
+            const center = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.15, 10), new THREE.MeshStandardMaterial({ color: fillCol }));
+            center.position.set(ox, 0.135, 0);
+            g.add(noriWrap, riceCore, center);
+          }
+        } else if (isPasta) {
+          const nest = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.20, 0.11, 14), new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.55 }));
+          nest.position.y = 0.11;
+          g.add(nest);
+          if (item.items.includes('meat_cooked') || item.items.includes('mushroom_fried')) {
+            const sauceCol = item.items.includes('meat_cooked') ? 0xdc2626 : 0x78533a;
+            const sauce = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 8), new THREE.MeshStandardMaterial({ color: sauceCol, roughness: 0.35 }));
+            sauce.scale.y = 0.55;
+            sauce.position.y = 0.18;
+            g.add(sauce);
+          }
         } else {
           let stackY = 0.08;
           const hasBun = item.items.includes('bun');
@@ -520,7 +567,11 @@ export class KitchenScene3D {
           }
           if (item.items.includes('meat_cooked')) {
             const meatM = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.08, 12), new THREE.MeshStandardMaterial({ color: 0x6d3b1e, roughness: 0.55 }));
-            meatM.position.y = stackY; g.add(meatM); stackY += 0.075;
+            meatM.position.y = stackY; g.add(meatM); stackY += 0.065;
+            if (hasBun) {
+              const chz = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.025, 0.36), new THREE.MeshStandardMaterial({ color: 0xfacc15 }));
+              chz.position.y = stackY; chz.rotation.y = 0.4; g.add(chz); stackY += 0.02;
+            }
           }
           if (item.items.includes('tomato_chopped')) {
             const tomM = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.20, 0.05, 12), new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 }));
@@ -550,6 +601,14 @@ export class KitchenScene3D {
       bun: 0xe6a84f,
       meat: 0xe11d48,
       meat_cooked: 0x6d3b1e,
+      mushroom_fried: 0x5c3a21,
+      rice: 0xffffff,
+      rice_cooked: 0xffffff,
+      nori: 0x14532d,
+      fish: 0xfb923c,
+      cucumber: 0x16a34a,
+      pasta: 0xfde047,
+      pasta_cooked: 0xfde047,
     };
     const mat = new THREE.MeshStandardMaterial({ color: colorMap[base] || 0xf8fafc, roughness: 0.5 });
 

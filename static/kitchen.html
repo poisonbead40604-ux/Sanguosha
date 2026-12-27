@@ -30,8 +30,11 @@
     <div id="lobby-overlay" class="lobby-overlay">
       <div class="lobby-topbar">
         <a href="/" class="oc-pill" style="text-decoration:none;">← Wreavo</a>
-        <div class="oc-brand">👨‍🍳 OVERCOOKED! <span class="oc-brand-tag">2P &amp; 3P CO-OP</span></div>
-        <button type="button" class="oc-pill" id="btn-mute">🔊 Sound</button>
+        <div class="oc-brand">👨‍🍳 OVERCOOKED! <span class="oc-brand-tag">18 LEVELS · 2P &amp; 3P</span></div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="oc-pill" id="btn-open-keybinds">⚙️ Keybinds</button>
+          <button type="button" class="oc-pill" id="btn-mute">🔊 Sound</button>
+        </div>
       </div>
 
       <div class="lobby-card">
@@ -82,45 +85,15 @@
           <div id="kitchen-error" class="kitchen-error hidden"></div>
         </div>
 
-        <!-- 3 Playable Overcooked! 2 Kitchens -->
-        <div class="kitchen-picker-title">CHOOSE YOUR KITCHEN (WORKS FOR BOTH 2P &amp; 3P!)</div>
-        <div class="kitchen-grid" id="kitchen-grid">
-          <button type="button" class="kitchen-tile active" data-kid="bistro">
-            <div class="kt-emoji">🍲</div>
-            <div class="kt-body">
-              <div class="kt-name">1. Onion Kingdom Bistro</div>
-              <div class="kt-desc">3 Soup Pots + Chopping Boards + Salads. Classic open kitchen layout!</div>
-              <div class="kt-stars" id="stars-bistro">2P Stars: ⭐180 • ⭐⭐320 • ⭐⭐⭐480</div>
-            </div>
-          </button>
-
-          <button type="button" class="kitchen-tile" data-kid="split_throw">
-            <div class="kt-emoji">🍔</div>
-            <div class="kt-body">
-              <div class="kt-name">2. Throw Pass Kitchen</div>
-              <div class="kt-desc">Divided kitchen with a central gap — THROW raw/chopped ingredients across to 2 Pots &amp; 2 Frying Pans!</div>
-              <div class="kt-stars" id="stars-split_throw">2P Stars: ⭐180 • ⭐⭐320 • ⭐⭐⭐480</div>
-            </div>
-          </button>
-
-          <button type="button" class="kitchen-tile" data-kid="grand_rush">
-            <div class="kt-emoji">🔥</div>
-            <div class="kt-body">
-              <div class="kt-name">3. Grand Banquet Rush</div>
-              <div class="kt-desc">Full Menu (Soups, Burgers &amp; Salads) • 3 Pots + 2 Frying Pans • Peak Overcooked! 2 Chaos!</div>
-              <div class="kt-stars" id="stars-grand_rush">2P Stars: ⭐220 • ⭐⭐380 • ⭐⭐⭐560</div>
-            </div>
-          </button>
+        <!-- 18 Playable Overcooked! 2 Kitchens Across 6 Themed Worlds -->
+        <div class="kitchen-picker-head">
+          <div class="kitchen-picker-title">CHOOSE A LEVEL (18 KITCHENS · ALL PLAYABLE IN 2P &amp; 3P!)</div>
+          <div class="world-tabs" id="world-tabs"></div>
         </div>
+        <div class="kitchen-grid" id="kitchen-grid"></div>
 
         <div class="lobby-footer">
-          <div class="controls-cheat">
-            <span><b>Move:</b> WASD / Arrows</span>
-            <span><b>Pick Up / Place / Serve:</b> Space or E</span>
-            <span><b>Chop / Wash / THROW / Spray:</b> F or Left-Click</span>
-            <span><b>Dash:</b> Shift</span>
-            <span><b>Swap Chef (Solo):</b> Tab</span>
-          </div>
+          <div class="controls-cheat" id="lobby-controls-cheat"></div>
           <button type="button" class="oc-btn green lg" id="btn-start-shift">🔥 START SHIFT!</button>
         </div>
       </div>
@@ -136,6 +109,7 @@
       <!-- TOP-RIGHT: Subtle Shift Utility Buttons -->
       <div class="hud-top-right">
         <span class="hud-mode-badge" id="hud-mode-badge">2P KITCHEN</span>
+        <button type="button" class="oc-pill sm" id="btn-hud-keybinds" title="Keybinds">⚙️</button>
         <button type="button" class="oc-pill sm" id="btn-hud-mute">🔊</button>
         <button type="button" class="oc-pill sm" id="btn-hud-lobby">Kitchens</button>
         <button type="button" class="oc-pill sm danger" id="btn-hud-leave">Leave</button>
@@ -192,7 +166,37 @@
         <div class="res-thresholds" id="res-thresholds">⭐ 180 &nbsp;•&nbsp; ⭐⭐ 320 &nbsp;•&nbsp; ⭐⭐⭐ 480</div>
         <div class="res-actions">
           <button type="button" class="oc-btn green" id="btn-replay-shift">🔄 Replay Shift</button>
-          <button type="button" class="oc-btn orange" id="btn-results-lobby">🍽️ Choose Kitchen</button>
+          <button type="button" class="oc-btn teal" id="btn-next-level">➡️ Next Level</button>
+          <button type="button" class="oc-btn orange" id="btn-results-lobby">🍽️ All Levels</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================= -->
+    <!-- ADJUSTABLE KEYBINDS SETTINGS MODAL                                -->
+    <!-- ================================================================= -->
+    <div id="keybinds-modal" class="results-overlay hidden">
+      <div class="kb-board">
+        <div class="kb-head">
+          <h2>⚙️ Adjustable Keybinds</h2>
+          <button type="button" class="oc-pill sm" id="btn-close-keybinds">✕ Close</button>
+        </div>
+        <p class="kb-sub">Click any button below, then press the new key you want. Saved automatically!</p>
+
+        <div class="kb-columns">
+          <div class="kb-col">
+            <h3>🔵 Chef 1 (Online / Solo / Local P1)</h3>
+            <div id="kb-list-p1" class="kb-list"></div>
+          </div>
+          <div class="kb-col">
+            <h3>🔴 Chef 2 (Local 2P Same Keyboard)</h3>
+            <div id="kb-list-p2" class="kb-list"></div>
+          </div>
+        </div>
+
+        <div class="kb-footer">
+          <button type="button" class="oc-pill danger" id="btn-reset-keybinds">Reset Defaults</button>
+          <button type="button" class="oc-btn green" id="btn-done-keybinds">✓ Save &amp; Done</button>
         </div>
       </div>
     </div>

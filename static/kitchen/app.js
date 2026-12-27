@@ -1,38 +1,100 @@
 import { KitchenScene3D } from './scene3d.js';
 import { sfx } from './sfx.js';
+import { dishSVG, ingredientSVG, KITCHEN_CATALOG, METHOD_META, WORLDS } from './art.js';
 
-const ICON_MAP = {
-  onion: '🧅',
-  onion_chopped: '🧅',
-  onion_soup_cooked: '🍲',
-  tomato: '🍅',
-  tomato_chopped: '🍅',
-  tomato_soup_cooked: '🍅🍲',
-  mushroom: '🍄',
-  mushroom_chopped: '🍄',
-  mushroom_soup_cooked: '🍄🍲',
-  lettuce: '🥬',
-  lettuce_chopped: '🥬',
-  bun: '🍞',
-  meat: '🥩',
-  meat_chopped: '🥩',
-  meat_cooked: '🍔',
+// =========================================================================
+// Adjustable Keybinds (persisted in localStorage!)
+// =========================================================================
+const KB_STORAGE_KEY = 'oc_keybinds_v1';
+
+const DEFAULT_KEYBINDS = {
+  p1: {
+    up: 'KeyW',
+    down: 'KeyS',
+    left: 'KeyA',
+    right: 'KeyD',
+    grab: 'Space',
+    action: 'KeyF',
+    dash: 'ShiftLeft',
+    swap: 'Tab',
+  },
+  p2: {
+    up: 'ArrowUp',
+    down: 'ArrowDown',
+    left: 'ArrowLeft',
+    right: 'ArrowRight',
+    grab: 'Enter',
+    action: 'Period',
+    dash: 'ShiftRight',
+  },
 };
 
-const DISH_ICON = {
-  onion_soup: '🍲',
-  tomato_soup: '🍅',
-  mushroom_soup: '🍄',
-  salad: '🥗',
-  plain_burger: '🍔',
-  deluxe_burger: '🍔',
-};
+const KB_LABELS_P1 = [
+  ['up', 'Move Up'],
+  ['down', 'Move Down'],
+  ['left', 'Move Left'],
+  ['right', 'Move Right'],
+  ['grab', 'Pick Up / Place / Serve'],
+  ['action', 'Chop / Wash / THROW / Spray'],
+  ['dash', 'Dash'],
+  ['swap', 'Swap Chef (Solo)'],
+];
 
-const STAR_LABELS = {
-  bistro:      { 2: '2P Stars: ⭐180 • ⭐⭐320 • ⭐⭐⭐480', 3: '3P Stars: ⭐240 • ⭐⭐420 • ⭐⭐⭐620' },
-  split_throw: { 2: '2P Stars: ⭐180 • ⭐⭐320 • ⭐⭐⭐480', 3: '3P Stars: ⭐240 • ⭐⭐430 • ⭐⭐⭐640' },
-  grand_rush:  { 2: '2P Stars: ⭐220 • ⭐⭐380 • ⭐⭐⭐560', 3: '3P Stars: ⭐300 • ⭐⭐500 • ⭐⭐⭐740' },
-};
+const KB_LABELS_P2 = [
+  ['up', 'Move Up'],
+  ['down', 'Move Down'],
+  ['left', 'Move Left'],
+  ['right', 'Move Right'],
+  ['grab', 'Pick Up / Place / Serve'],
+  ['action', 'Chop / Wash / THROW / Spray'],
+  ['dash', 'Dash'],
+];
+
+function loadKeybinds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KB_STORAGE_KEY) || '{}');
+    return {
+      p1: { ...DEFAULT_KEYBINDS.p1, ...(raw.p1 || {}) },
+      p2: { ...DEFAULT_KEYBINDS.p2, ...(raw.p2 || {}) },
+    };
+  } catch {
+    return {
+      p1: { ...DEFAULT_KEYBINDS.p1 },
+      p2: { ...DEFAULT_KEYBINDS.p2 },
+    };
+  }
+}
+
+function saveKeybinds(kb) {
+  try { localStorage.setItem(KB_STORAGE_KEY, JSON.stringify(kb)); } catch {}
+}
+
+function prettyKey(code) {
+  if (!code) return '—';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  const map = {
+    Space: 'Space',
+    ShiftLeft: 'L-Shift',
+    ShiftRight: 'R-Shift',
+    ControlLeft: 'L-Ctrl',
+    ControlRight: 'R-Ctrl',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    Period: '.',
+    Slash: '/',
+    Comma: ',',
+    Semicolon: ';',
+    Enter: 'Enter',
+    Tab: 'Tab',
+  };
+  return map[code] || code;
+}
+
+let keybinds = loadKeybinds();
+let listeningBind = null; // { group: 'p1'|'p2', action: string, btnEl }
 
 // DOM Elements
 const canvas = document.getElementById('kitchen-canvas');
@@ -40,6 +102,7 @@ const worldOverlay = document.getElementById('world-overlay');
 const lobbyOverlay = document.getElementById('lobby-overlay');
 const shiftHud = document.getElementById('shift-hud');
 const resultsOverlay = document.getElementById('results-overlay');
+const keybindsModal = document.getElementById('keybinds-modal');
 
 const onlineStrip = document.getElementById('online-strip');
 const onlineJoinControls = document.getElementById('online-join-controls');
@@ -47,6 +110,9 @@ const onlineRoomStatus = document.getElementById('online-room-status');
 const kitchenCodeVal = document.getElementById('kitchen-code-val');
 const chefSeats = document.getElementById('chef-seats');
 const kitchenError = document.getElementById('kitchen-error');
+const worldTabsEl = document.getElementById('world-tabs');
+const kitchenGridEl = document.getElementById('kitchen-grid');
+const lobbyControlsCheat = document.getElementById('lobby-controls-cheat');
 
 const inpChefName = document.getElementById('inp-chef-name');
 const inpKitchenCode = document.getElementById('inp-kitchen-code');
@@ -64,9 +130,10 @@ const hudControlsStrip = document.getElementById('hud-controls-strip');
 const scene3d = new KitchenScene3D(canvas);
 
 const state = {
-  playerMode: 2,          // 2 or 3!
-  controlMode: 'online',  // 'online' | 'local2p' | 'solo'
+  playerMode: 2,
+  controlMode: 'online',
   kitchenId: 'bistro',
+  selectedWorld: 'all',
   ws: null,
   pingTimer: null,
   snap: null,
@@ -74,26 +141,121 @@ const state = {
   lastSecondWarn: -1,
   lastChopTick: 0,
   lastBurnBeep: 0,
-  popups: [],             // { id, x, z, text, bad, born }
 };
 
 const savedName = localStorage.getItem('pk_name');
 if (savedName) inpChefName.value = savedName;
 
 // =========================================================================
-// Lobby UI Helpers
+// Render 18-Level Picker, World Tabs & Keybind Labels
+// =========================================================================
+function renderWorldTabs() {
+  worldTabsEl.innerHTML = WORLDS.map((w) => `
+    <button type="button" class="world-tab${state.selectedWorld === w.id ? ' active' : ''}" data-world="${w.id}">
+      ${w.icon} ${w.name}
+    </button>
+  `).join('');
+  worldTabsEl.querySelectorAll('.world-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedWorld = btn.dataset.world;
+      renderWorldTabs();
+      renderKitchenGrid();
+    });
+  });
+}
+
+function renderKitchenGrid() {
+  const list = state.selectedWorld === 'all'
+    ? KITCHEN_CATALOG
+    : KITCHEN_CATALOG.filter((k) => k.world === state.selectedWorld);
+
+  kitchenGridEl.innerHTML = list.map((k) => {
+    const st = state.playerMode === 3 ? k.s3 : k.s2;
+    return `
+      <button type="button" class="kitchen-tile${state.kitchenId === k.id ? ' active' : ''}" data-kid="${k.id}">
+        <div class="kt-art">${dishSVG(k.recipePreview, 42)}</div>
+        <div class="kt-body">
+          <div class="kt-name"><span class="kt-code">${k.code}</span>${k.name}</div>
+          <div class="kt-desc">${k.desc}</div>
+          <div class="kt-stars">${state.playerMode}P Stars: ⭐${st[0]} • ⭐⭐${st[1]} • ⭐⭐⭐${st[2]}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  kitchenGridEl.querySelectorAll('.kitchen-tile').forEach((btn) => {
+    btn.addEventListener('click', () => setKitchenId(btn.dataset.kid));
+  });
+}
+
+function refreshControlHints() {
+  const k1 = keybinds.p1;
+  const k2 = keybinds.p2;
+  const move1 = `${prettyKey(k1.up)}${prettyKey(k1.left)}${prettyKey(k1.down)}${prettyKey(k1.right)}`;
+  const move2 = `${prettyKey(k2.up)}${prettyKey(k2.left)}${prettyKey(k2.down)}${prettyKey(k2.right)}`;
+
+  lobbyControlsCheat.innerHTML = `
+    <span><b>Move:</b> ${move1}</span>
+    <span><b>Pick Up / Serve:</b> ${prettyKey(k1.grab)} / E</span>
+    <span><b>Chop / Wash / THROW / Spray:</b> ${prettyKey(k1.action)} / Click</span>
+    <span><b>Dash:</b> ${prettyKey(k1.dash)}</span>
+    <span><b>Swap Chef:</b> ${prettyKey(k1.swap)}</span>
+  `;
+
+  if (!state.snap) return;
+  if (state.snap.control_mode === 'local2p') {
+    hudControlsStrip.innerHTML = `<b>P1 Blue:</b> ${move1} · ${prettyKey(k1.grab)} Grab · ${prettyKey(k1.action)} Chop/Throw · ${prettyKey(k1.dash)} Dash &nbsp;|&nbsp; <b>P2 Red:</b> ${move2} · ${prettyKey(k2.grab)} Grab · ${prettyKey(k2.action)} Chop/Throw · ${prettyKey(k2.dash)} Dash`;
+  } else if (state.snap.players.length < state.snap.chefs.length) {
+    hudControlsStrip.innerHTML = `<b>${move1}</b> Move · <b>${prettyKey(k1.grab)}/E</b> Grab/Serve · <b>${prettyKey(k1.action)}/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>${prettyKey(k1.dash)}</b> Dash · <b>${prettyKey(k1.swap)}</b> Swap Chef`;
+  } else {
+    hudControlsStrip.innerHTML = `<b>${move1}</b> Move · <b>${prettyKey(k1.grab)}/E</b> Grab/Serve · <b>${prettyKey(k1.action)}/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>${prettyKey(k1.dash)}</b> Dash`;
+  }
+}
+
+function renderKeybindsModal() {
+  const buildList = (group, labels, containerId) => {
+    const el = document.getElementById(containerId);
+    el.innerHTML = labels.map(([act, label]) => {
+      const isList = listeningBind && listeningBind.group === group && listeningBind.action === act;
+      return `
+        <div class="kb-row">
+          <span>${label}</span>
+          <button type="button" class="kb-key-btn${isList ? ' listening' : ''}" data-group="${group}" data-act="${act}">
+            ${isList ? 'Press key...' : prettyKey(keybinds[group][act])}
+          </button>
+        </div>
+      `;
+    }).join('');
+    el.querySelectorAll('.kb-key-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        listeningBind = { group: btn.dataset.group, action: btn.dataset.act };
+        renderKeybindsModal();
+      });
+    });
+  };
+  buildList('p1', KB_LABELS_P1, 'kb-list-p1');
+  buildList('p2', KB_LABELS_P2, 'kb-list-p2');
+}
+
+function openKeybindsModal() {
+  listeningBind = null;
+  renderKeybindsModal();
+  keybindsModal.classList.remove('hidden');
+}
+
+function closeKeybindsModal() {
+  listeningBind = null;
+  keybindsModal.classList.add('hidden');
+  refreshControlHints();
+}
+
+// =========================================================================
+// Lobby Helpers
 // =========================================================================
 function showError(msg) {
   if (!msg) { kitchenError.classList.add('hidden'); return; }
   kitchenError.textContent = msg;
   kitchenError.classList.remove('hidden');
-}
-
-function refreshStarLabels() {
-  for (const kid of ['bistro', 'split_throw', 'grand_rush']) {
-    const el = document.getElementById(`stars-${kid}`);
-    if (el) el.textContent = STAR_LABELS[kid][state.playerMode];
-  }
 }
 
 function sendWS(payload) {
@@ -105,7 +267,7 @@ function sendWS(payload) {
 function setPlayerMode(pm) {
   state.playerMode = pm;
   document.querySelectorAll('.pc-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.pm) === pm));
-  refreshStarLabels();
+  renderKitchenGrid();
   if (state.snap && state.snap.phase === 'lobby') {
     sendWS({ action: 'configure', player_mode: pm });
   }
@@ -123,7 +285,7 @@ function setControlMode(cm) {
 
 function setKitchenId(kid) {
   state.kitchenId = kid;
-  document.querySelectorAll('.kitchen-tile').forEach((b) => b.classList.toggle('active', b.dataset.kid === kid));
+  renderKitchenGrid();
   if (state.snap && state.snap.phase === 'lobby') {
     sendWS({ action: 'configure', kitchen_id: kid });
   }
@@ -156,9 +318,7 @@ function connectKitchen(initialPayload) {
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === 'pong') return;
     if (msg.type === 'error') { showError(msg.message); return; }
-    if (msg.type === 'kitchen_state') {
-      handleKitchenState(msg);
-    }
+    if (msg.type === 'kitchen_state') handleKitchenState(msg);
   };
 
   ws.onclose = () => {
@@ -195,19 +355,17 @@ function leaveKitchenRoom() {
 }
 
 // =========================================================================
-// State Sync, Overcooked! 2 HUD Rendering & SFX Events
+// State Sync, Overcooked! 2 Illustrated Order Tickets & World Bubbles
 // =========================================================================
 function handleKitchenState(snap) {
   const prevPhase = state.snap ? state.snap.phase : null;
   state.snap = snap;
 
-  // Sync lobby selectors cleanly with room state
   if (snap.phase === 'lobby') {
     state.playerMode = snap.player_mode;
     state.kitchenId = snap.kitchen_id;
     document.querySelectorAll('.pc-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.pm) === snap.player_mode));
-    document.querySelectorAll('.kitchen-tile').forEach((b) => b.classList.toggle('active', b.dataset.kid === snap.kitchen_id));
-    refreshStarLabels();
+    renderKitchenGrid();
 
     onlineJoinControls.classList.add('hidden');
     onlineRoomStatus.classList.remove('hidden');
@@ -225,7 +383,6 @@ function handleKitchenState(snap) {
     return;
   }
 
-  // Handle transient SFX & floating coin popups!
   for (const ev of snap.events || []) {
     if (state.seenEvents.has(ev.id)) continue;
     state.seenEvents.add(ev.id);
@@ -273,16 +430,9 @@ function handleKitchenState(snap) {
     shiftHud.classList.remove('hidden');
 
     if (prevPhase !== 'playing') {
-      hudModeBadge.textContent = `${snap.player_mode}P · ${snap.kitchen_name.toUpperCase()}`;
-      if (snap.control_mode === 'local2p') {
-        hudControlsStrip.innerHTML = '<b>P1 Blue:</b> WASD · E Grab · F Chop/Throw · LShift Dash &nbsp;|&nbsp; <b>P2 Red:</b> Arrows · Enter Grab · . Chop/Throw · RShift Dash';
-      } else if (snap.players.length < snap.chefs.length) {
-        hudControlsStrip.innerHTML = '<b>WASD/Arrows</b> Move · <b>Space/E</b> Grab/Place · <b>F/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>Shift</b> Dash · <b>Tab</b> Swap Chef';
-      } else {
-        hudControlsStrip.innerHTML = '<b>WASD/Arrows</b> Move · <b>Space/E</b> Grab/Place/Serve · <b>F/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>Shift</b> Dash';
-      }
+      hudModeBadge.textContent = `${snap.player_mode}P · ${snap.kitchen_code || ''} ${snap.kitchen_name.toUpperCase()}`;
+      refreshControlHints();
     }
-
     renderShiftHUD(snap);
   } else if (snap.phase === 'gameover' && snap.summary) {
     lobbyOverlay.classList.add('hidden');
@@ -302,31 +452,31 @@ function handleKitchenState(snap) {
 }
 
 function renderShiftHUD(snap) {
-  // 1. Top-Left Order Tickets (Left -> Right with Green -> Yellow -> Red bars!)
+  // 1. Top-Left Illustrated Paper Order Tickets!
   orderRail.innerHTML = snap.orders.map((o, idx) => {
     const pct = Math.max(0, Math.min(1, o.pct));
     const col = pct > 0.55 ? '#22c55e' : (pct > 0.25 ? '#eab308' : '#ef4444');
     const urgent = pct <= 0.22 ? ' urgent' : '';
     const first = idx === 0 ? ' first-order' : '';
-    const methodTag = o.method === 'pot' ? 'POT' : (o.method === 'pan' ? 'PAN' : 'CHOP');
-    const ingsHtml = o.icons.map((ic) => ICON_MAP[ic] || '🍽️').join('');
+    const mMeta = METHOD_META[o.method] || METHOD_META.pot;
+    const ingsHtml = o.icons.map((ic) => `<span class="ing-pill">${ingredientSVG(ic, 18)}</span>`).join('');
     return `
       <div class="order-ticket${first}${urgent}">
         <div class="ticket-timer-track"><div class="ticket-timer-bar" style="width:${Math.round(pct * 100)}%;background:${col}"></div></div>
         <div class="ticket-top">
-          <div class="ticket-dish-icon">${DISH_ICON[o.recipe_id] || '🍽️'}</div>
+          <div class="ticket-dish-icon">${dishSVG(o.recipe_id, 46)}</div>
           <div class="ticket-dish-name">${o.name}</div>
         </div>
-        <div class="ticket-ings">${ingsHtml}<span class="ticket-method">${methodTag}</span></div>
+        <div class="ticket-ings">${ingsHtml}</div>
+        <div class="ticket-method" style="background:${mMeta.color}">${mMeta.label}</div>
       </div>
     `;
   }).join('');
 
-  // 2. Bottom-Left Coin Score, Star Bar & Fiery Tip Multiplier!
+  // 2. Bottom-Left Coin Score, Star Bar & Fiery Tip Multiplier
   hudScoreVal.textContent = String(snap.score);
   const [t1, t2, t3] = snap.thresholds || [180, 320, 480];
-  const fillPct = Math.min(100, (snap.score / Math.max(1, t3)) * 100);
-  hudStarFill.style.width = `${fillPct}%`;
+  hudStarFill.style.width = `${Math.min(100, (snap.score / Math.max(1, t3)) * 100)}%`;
   document.getElementById('star-pip-1').classList.toggle('earned', snap.score >= t1);
   document.getElementById('star-pip-2').classList.toggle('earned', snap.score >= t2);
   document.getElementById('star-pip-3').classList.toggle('earned', snap.score >= t3);
@@ -362,18 +512,13 @@ function spawnPopup(x, z, text, bad = false) {
   setTimeout(() => el.remove(), 1180);
 }
 
-// =========================================================================
-// World-Space Floating Overcooked! 2 Progress Bars & Ingredient Icons
-// =========================================================================
 let overlayTick = 0;
 function renderWorldOverlay(snap, nowSec) {
-  // Keep floating popups intact; refresh bars/icons cleanly at ~20 Hz
   overlayTick++;
   if (overlayTick % 2 !== 0) return;
 
   const existingPopups = Array.from(worldOverlay.querySelectorAll('.w-popup'));
   const frag = document.createDocumentFragment();
-
   let anyBurning = false;
   let anyChopping = false;
 
@@ -381,7 +526,6 @@ function renderWorldOverlay(snap, nowSec) {
     const cx = t.c + 0.5;
     const cz = t.r + 0.5;
 
-    // Chopping Progress Bar
     if (t.type === 'chop' && t.item && t.item.chop > 0 && t.item.chop < 1) {
       const pt = scene3d.projectToScreen(cx, 1.55, cz);
       if (pt.visible) {
@@ -393,7 +537,6 @@ function renderWorldOverlay(snap, nowSec) {
       }
     }
 
-    // Dishwashing Sink Progress Bar
     if (t.type === 'sink' && t.wash > 0 && t.wash < 1) {
       const pt = scene3d.projectToScreen(cx, 1.55, cz);
       if (pt.visible) {
@@ -405,7 +548,6 @@ function renderWorldOverlay(snap, nowSec) {
       }
     }
 
-    // Pot / Pan Cooking + Burning Warning + Ingredient Icons!
     if (t.item && (t.item.kind === 'pot' || t.item.kind === 'pan')) {
       const it = t.item;
       const pt = scene3d.projectToScreen(cx, 1.65, cz);
@@ -425,19 +567,20 @@ function renderWorldOverlay(snap, nowSec) {
           frag.appendChild(b);
         } else {
           const isReady = Boolean(it.cooked_soup || it.cooked_item);
+          const isSolo = it.contents[0] === 'rice' || it.contents[0] === 'pasta';
+          const maxSlots = (it.kind === 'pot' && !isSolo) ? 3 : 1;
           const b = document.createElement('div');
           b.className = `w-bubble${isReady ? ' ready' : ''}`;
           b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-          const maxSlots = it.kind === 'pot' ? 3 : 1;
-          const icons = it.contents.map((x) => ICON_MAP[x] || '•').join('');
-          const empties = '○'.repeat(Math.max(0, maxSlots - it.contents.length));
-          b.textContent = isReady ? `✅ ${icons}` : `${icons}${empties}`;
+          const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
+          const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
+          b.innerHTML = isReady ? `✅ ${icons}` : `${icons}${empties}`;
           frag.appendChild(b);
 
           if (it.cook > 0 && it.cook < 1) {
             const bar = document.createElement('div');
             bar.className = 'w-progress';
-            bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 26}px`;
+            bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 28}px`;
             bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(it.cook * 100)}%"></div>`;
             frag.appendChild(bar);
           }
@@ -445,20 +588,18 @@ function renderWorldOverlay(snap, nowSec) {
       }
     }
 
-    // Plate Ingredient Bubble (when food is on a plate!)
     if (t.item && t.item.kind === 'plate' && !t.item.dirty && t.item.items.length > 0) {
       const pt = scene3d.projectToScreen(cx, 1.5, cz);
       if (pt.visible) {
         const b = document.createElement('div');
         b.className = 'w-bubble ready';
         b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-        b.textContent = t.item.items.map((x) => ICON_MAP[x] || '🍽️').join('');
+        b.innerHTML = t.item.items.map((x) => ingredientSVG(x, 18)).join('');
         frag.appendChild(b);
       }
     }
   }
 
-  // Chef Nametags + Active Swap Highlight!
   for (const ch of snap.chefs || []) {
     if (ch.chopping) anyChopping = true;
     const cm = scene3d.chefMeshes.get(ch.idx);
@@ -491,76 +632,99 @@ function renderWorldOverlay(snap, nowSec) {
 }
 
 // =========================================================================
-// Responsive Keyboard & Mouse Controls (1P Swap / Local 2P / Online 2P & 3P)
+// Customizable Keyboard & Mouse Input Routing!
 // =========================================================================
-const keys = {};
+const downCodes = {};
 let mouseActionHeld = false;
 
-function computeAxis(up, down, left, right) {
-  const dx = (keys[right] ? 1 : 0) - (keys[left] ? 1 : 0);
-  const dz = (keys[down] ? 1 : 0) - (keys[up] ? 1 : 0);
-  return { dx, dz };
-}
+function isDown(code) { return !!downCodes[code]; }
 
 function sendMovementTick() {
-  if (!state.snap || state.snap.phase !== 'playing') return;
+  if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
+  const k1 = keybinds.p1;
+  const k2 = keybinds.p2;
+
   if (state.snap.control_mode === 'local2p') {
-    const p1 = computeAxis('w', 's', 'a', 'd');
-    sendWS({ action: 'input', chef_idx: 0, dx: p1.dx, dz: p1.dz, action_held: !!(keys['f'] || mouseActionHeld) });
-    const p2 = computeAxis('arrowup', 'arrowdown', 'arrowleft', 'arrowright');
-    sendWS({ action: 'input', chef_idx: 1, dx: p2.dx, dz: p2.dz, action_held: !!(keys['.'] || keys['controlright']) });
+    const dx1 = (isDown(k1.right) ? 1 : 0) - (isDown(k1.left) ? 1 : 0);
+    const dz1 = (isDown(k1.down) ? 1 : 0) - (isDown(k1.up) ? 1 : 0);
+    sendWS({ action: 'input', chef_idx: 0, dx: dx1, dz: dz1, action_held: !!(isDown(k1.action) || mouseActionHeld) });
+
+    const dx2 = (isDown(k2.right) ? 1 : 0) - (isDown(k2.left) ? 1 : 0);
+    const dz2 = (isDown(k2.down) ? 1 : 0) - (isDown(k2.up) ? 1 : 0);
+    sendWS({ action: 'input', chef_idx: 1, dx: dx2, dz: dz2, action_held: !!(isDown(k2.action) || isDown('ControlRight')) });
   } else {
-    const dx = ((keys['d'] || keys['arrowright']) ? 1 : 0) - ((keys['a'] || keys['arrowleft']) ? 1 : 0);
-    const dz = ((keys['s'] || keys['arrowdown']) ? 1 : 0) - ((keys['w'] || keys['arrowup']) ? 1 : 0);
-    const actHeld = !!(keys['f'] || keys['control'] || mouseActionHeld);
+    // Online / Solo: custom P1 keys + Arrow Keys fallback if P1 didn't bind arrows elsewhere!
+    const dx = ((isDown(k1.right) || isDown('ArrowRight')) ? 1 : 0) - ((isDown(k1.left) || isDown('ArrowLeft')) ? 1 : 0);
+    const dz = ((isDown(k1.down) || isDown('ArrowDown')) ? 1 : 0) - ((isDown(k1.up) || isDown('ArrowUp')) ? 1 : 0);
+    const actHeld = !!(isDown(k1.action) || isDown('ControlLeft') || mouseActionHeld);
     sendWS({ action: 'input', dx, dz, action_held: actHeld });
   }
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
-  const k = e.key.toLowerCase();
-  const code = e.code.toLowerCase();
-  const wasDown = !!keys[k];
-  keys[k] = true;
-  keys[code] = true;
+  // Handle keybind rebinding capture first!
+  if (listeningBind) {
+    e.preventDefault();
+    if (e.code === 'Escape') {
+      listeningBind = null;
+      renderKeybindsModal();
+      return;
+    }
+    keybinds[listeningBind.group][listeningBind.action] = e.code;
+    saveKeybinds(keybinds);
+    listeningBind = null;
+    renderKeybindsModal();
+    refreshControlHints();
+    return;
+  }
 
-  if (!state.snap || state.snap.phase !== 'playing') return;
-  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'tab'].includes(k)) e.preventDefault();
+  if (e.code === 'Escape' && !keybindsModal.classList.contains('hidden')) {
+    closeKeybindsModal();
+    return;
+  }
+
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+  const code = e.code;
+  const wasDown = !!downCodes[code];
+  downCodes[code] = true;
+
+  if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(code)) e.preventDefault();
   if (wasDown) return;
 
+  const k1 = keybinds.p1;
+  const k2 = keybinds.p2;
+
   if (state.snap.control_mode === 'local2p') {
-    // Chef 1 (Blue): E / Space = Grab, F = Throw/Chop/Wash/Spray, LShift = Dash
-    if (k === 'e' || k === ' ') sendWS({ action: 'input', chef_idx: 0, grab: true });
-    if (k === 'f') sendWS({ action: 'input', chef_idx: 0, throw: true, action_held: true });
-    if (code === 'shiftleft') sendWS({ action: 'input', chef_idx: 0, dash: true });
-    // Chef 2 (Red): Enter / / = Grab, . / RCtrl = Throw/Chop/Wash/Spray, RShift = Dash
-    if (k === 'enter' || k === '/') sendWS({ action: 'input', chef_idx: 1, grab: true });
-    if (k === '.' || code === 'controlright') sendWS({ action: 'input', chef_idx: 1, throw: true, action_held: true });
-    if (code === 'shiftright') sendWS({ action: 'input', chef_idx: 1, dash: true });
+    if (code === k1.grab || code === 'KeyE') sendWS({ action: 'input', chef_idx: 0, grab: true });
+    if (code === k1.action) sendWS({ action: 'input', chef_idx: 0, throw: true, action_held: true });
+    if (code === k1.dash) sendWS({ action: 'input', chef_idx: 0, dash: true });
+
+    if (code === k2.grab || code === 'Slash') sendWS({ action: 'input', chef_idx: 1, grab: true });
+    if (code === k2.action || code === 'ControlRight') sendWS({ action: 'input', chef_idx: 1, throw: true, action_held: true });
+    if (code === k2.dash) sendWS({ action: 'input', chef_idx: 1, dash: true });
   } else {
-    if (k === ' ' || k === 'e') sendWS({ action: 'input', grab: true });
-    if (k === 'f' || k === 'control') sendWS({ action: 'input', throw: true, action_held: true });
-    if (k === 'shift') sendWS({ action: 'input', dash: true });
-    if (k === 'tab') sendWS({ action: 'input', swap: true });
+    if (code === k1.grab || code === 'KeyE') sendWS({ action: 'input', grab: true });
+    if (code === k1.action || code === 'ControlLeft') sendWS({ action: 'input', throw: true, action_held: true });
+    if (code === k1.dash || code === 'ShiftRight') sendWS({ action: 'input', dash: true });
+    if (code === k1.swap) sendWS({ action: 'input', swap: true });
   }
   sendMovementTick();
 });
 
 window.addEventListener('keyup', (e) => {
-  keys[e.key.toLowerCase()] = false;
-  keys[e.code.toLowerCase()] = false;
+  downCodes[e.code] = false;
   sendMovementTick();
 });
 
 window.addEventListener('blur', () => {
-  for (const k of Object.keys(keys)) keys[k] = false;
+  for (const c of Object.keys(downCodes)) downCodes[c] = false;
   mouseActionHeld = false;
   sendMovementTick();
 });
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (!state.snap || state.snap.phase !== 'playing') return;
+  if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
   if (e.button === 0) {
     mouseActionHeld = true;
     sendWS({ action: 'input', throw: true, action_held: true });
@@ -577,11 +741,25 @@ window.addEventListener('pointerup', () => {
 });
 
 // =========================================================================
-// Lobby & HUD Button Wiring
+// Lobby, Keybinds & Results Button Wiring
 // =========================================================================
 document.querySelectorAll('.pc-btn').forEach((b) => b.addEventListener('click', () => setPlayerMode(Number(b.dataset.pm))));
 document.querySelectorAll('.style-btn').forEach((b) => b.addEventListener('click', () => setControlMode(b.dataset.cm)));
-document.querySelectorAll('.kitchen-tile').forEach((b) => b.addEventListener('click', () => setKitchenId(b.dataset.kid)));
+
+document.getElementById('btn-open-keybinds').addEventListener('click', openKeybindsModal);
+document.getElementById('btn-hud-keybinds').addEventListener('click', openKeybindsModal);
+document.getElementById('btn-close-keybinds').addEventListener('click', closeKeybindsModal);
+document.getElementById('btn-done-keybinds').addEventListener('click', closeKeybindsModal);
+document.getElementById('btn-reset-keybinds').addEventListener('click', () => {
+  keybinds = {
+    p1: { ...DEFAULT_KEYBINDS.p1 },
+    p2: { ...DEFAULT_KEYBINDS.p2 },
+  };
+  saveKeybinds(keybinds);
+  listeningBind = null;
+  renderKeybindsModal();
+  refreshControlHints();
+});
 
 document.getElementById('btn-create-kitchen').addEventListener('click', () => {
   const name = inpChefName.value.trim() || 'Chef 1';
@@ -626,7 +804,6 @@ document.getElementById('btn-start-shift').addEventListener('click', () => {
       control_mode: state.controlMode,
     });
   } else {
-    // Instant auto-room + auto-start for Solo, Local 2P, or quick 1-click Online play!
     const name = inpChefName.value.trim() || 'Chef 1';
     localStorage.setItem('pk_name', name);
     connectKitchen({
@@ -643,6 +820,13 @@ document.getElementById('btn-start-shift').addEventListener('click', () => {
 
 document.getElementById('btn-replay-shift').addEventListener('click', () => {
   sendWS({ action: 'start_match', kitchen_id: state.kitchenId, player_mode: state.playerMode, control_mode: state.controlMode });
+});
+
+document.getElementById('btn-next-level').addEventListener('click', () => {
+  const idx = KITCHEN_CATALOG.findIndex((k) => k.id === state.kitchenId);
+  const next = KITCHEN_CATALOG[(idx + 1) % KITCHEN_CATALOG.length];
+  state.kitchenId = next.id;
+  sendWS({ action: 'start_match', kitchen_id: next.id, player_mode: state.playerMode, control_mode: state.controlMode });
 });
 
 const backToKitchens = () => {
@@ -667,6 +851,11 @@ const toggleMute = () => {
 };
 document.getElementById('btn-mute').addEventListener('click', toggleMute);
 document.getElementById('btn-hud-mute').addEventListener('click', toggleMute);
+
+// Initial lobby render
+renderWorldTabs();
+renderKitchenGrid();
+refreshControlHints();
 
 // =========================================================================
 // 60 FPS Render & Input Stream Loop
