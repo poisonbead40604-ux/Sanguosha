@@ -27,6 +27,13 @@ const DEFAULT_KEYBINDS = {
     action: 'Period',
     dash: 'ShiftRight',
   },
+  // Exact real Overcooked! 2 standard Gamepad mapping (Xbox / PlayStation / Switch Pro)
+  pad: {
+    grab: 0,    // A / Cross (✕) -> Pick Up / Place / Combine / Serve
+    action: 2,  // X / Square (□) -> Chop / Wash / THROW / Spray
+    dash: 1,    // B / Circle (○) -> Dash
+    swap: 4,    // LB / L1 -> Swap Chef
+  },
 };
 
 const KB_LABELS_P1 = [
@@ -50,17 +57,48 @@ const KB_LABELS_P2 = [
   ['dash', 'Dash'],
 ];
 
+const KB_LABELS_PAD = [
+  ['grab', 'Pick Up / Place / Serve'],
+  ['action', 'Chop / Wash / THROW / Spray'],
+  ['dash', 'Dash'],
+  ['swap', 'Swap Chef (Solo)'],
+];
+
+function prettyPadButton(idx) {
+  const names = {
+    0: 'A / ✕',
+    1: 'B / ○',
+    2: 'X / □',
+    3: 'Y / △',
+    4: 'LB / L1',
+    5: 'RB / R1',
+    6: 'LT / L2',
+    7: 'RT / R2',
+    8: 'Back / Share',
+    9: 'Start / Opt',
+    10: 'L3',
+    11: 'R3',
+    12: 'D-Up',
+    13: 'D-Down',
+    14: 'D-Left',
+    15: 'D-Right',
+  };
+  return names[idx] ?? `Btn ${idx}`;
+}
+
 function loadKeybinds() {
   try {
     const raw = JSON.parse(localStorage.getItem(KB_STORAGE_KEY) || '{}');
     return {
       p1: { ...DEFAULT_KEYBINDS.p1, ...(raw.p1 || {}) },
       p2: { ...DEFAULT_KEYBINDS.p2, ...(raw.p2 || {}) },
+      pad: { ...DEFAULT_KEYBINDS.pad, ...(raw.pad || {}) },
     };
   } catch {
     return {
       p1: { ...DEFAULT_KEYBINDS.p1 },
       p2: { ...DEFAULT_KEYBINDS.p2 },
+      pad: { ...DEFAULT_KEYBINDS.pad },
     };
   }
 }
@@ -94,7 +132,9 @@ function prettyKey(code) {
 }
 
 let keybinds = loadKeybinds();
-let listeningBind = null; // { group: 'p1'|'p2', action: string, btnEl }
+let listeningBind = null; // { group: 'p1'|'p2'|'pad', action: string }
+const prevPadButtons = new Map(); // gamepadIndex -> boolean[]
+let activePadCount = 0;
 
 // DOM Elements
 const canvas = document.getElementById('kitchen-canvas');
@@ -195,20 +235,23 @@ function refreshControlHints() {
   const move2 = `${prettyKey(k2.up)}${prettyKey(k2.left)}${prettyKey(k2.down)}${prettyKey(k2.right)}`;
 
   lobbyControlsCheat.innerHTML = `
-    <span><b>Move:</b> ${move1}</span>
-    <span><b>Pick Up / Serve:</b> ${prettyKey(k1.grab)} / E</span>
-    <span><b>Chop / Wash / THROW / Spray:</b> ${prettyKey(k1.action)} / Click</span>
-    <span><b>Dash:</b> ${prettyKey(k1.dash)}</span>
-    <span><b>Swap Chef:</b> ${prettyKey(k1.swap)}</span>
+    <span><b>Move:</b> ${move1} / Stick</span>
+    <span><b>Grab / Serve:</b> ${prettyKey(k1.grab)} / ${prettyPadButton(keybinds.pad.grab)}</span>
+    <span><b>Chop / Wash / THROW:</b> ${prettyKey(k1.action)} / ${prettyPadButton(keybinds.pad.action)}</span>
+    <span><b>Dash:</b> ${prettyKey(k1.dash)} / ${prettyPadButton(keybinds.pad.dash)}</span>
+    <span><b>Swap:</b> ${prettyKey(k1.swap)} / ${prettyPadButton(keybinds.pad.swap)}</span>
   `;
 
   if (!state.snap) return;
+  const padTip = activePadCount > 0
+    ? ` &nbsp;|&nbsp; <b>🎮 Pad:</b> ${prettyPadButton(keybinds.pad.grab)} Grab · ${prettyPadButton(keybinds.pad.action)} Chop/Throw · ${prettyPadButton(keybinds.pad.dash)} Dash`
+    : '';
   if (state.snap.control_mode === 'local2p') {
-    hudControlsStrip.innerHTML = `<b>P1 Blue:</b> ${move1} · ${prettyKey(k1.grab)} Grab · ${prettyKey(k1.action)} Chop/Throw · ${prettyKey(k1.dash)} Dash &nbsp;|&nbsp; <b>P2 Red:</b> ${move2} · ${prettyKey(k2.grab)} Grab · ${prettyKey(k2.action)} Chop/Throw · ${prettyKey(k2.dash)} Dash`;
+    hudControlsStrip.innerHTML = `<b>P1 Blue:</b> ${move1} · ${prettyKey(k1.grab)} Grab · ${prettyKey(k1.action)} Chop/Throw · ${prettyKey(k1.dash)} Dash &nbsp;|&nbsp; <b>P2 Red:</b> ${move2} · ${prettyKey(k2.grab)} Grab · ${prettyKey(k2.action)} Chop/Throw · ${prettyKey(k2.dash)} Dash${padTip}`;
   } else if (state.snap.players.length < state.snap.chefs.length) {
-    hudControlsStrip.innerHTML = `<b>${move1}</b> Move · <b>${prettyKey(k1.grab)}/E</b> Grab/Serve · <b>${prettyKey(k1.action)}/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>${prettyKey(k1.dash)}</b> Dash · <b>${prettyKey(k1.swap)}</b> Swap Chef`;
+    hudControlsStrip.innerHTML = `<b>${move1}</b> Move · <b>${prettyKey(k1.grab)}/E</b> Grab/Serve · <b>${prettyKey(k1.action)}/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>${prettyKey(k1.dash)}</b> Dash · <b>${prettyKey(k1.swap)}</b> Swap${padTip}`;
   } else {
-    hudControlsStrip.innerHTML = `<b>${move1}</b> Move · <b>${prettyKey(k1.grab)}/E</b> Grab/Serve · <b>${prettyKey(k1.action)}/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>${prettyKey(k1.dash)}</b> Dash`;
+    hudControlsStrip.innerHTML = `<b>${move1}</b> Move · <b>${prettyKey(k1.grab)}/E</b> Grab/Serve · <b>${prettyKey(k1.action)}/Click</b> Chop/Wash/<b>THROW</b>/Spray · <b>${prettyKey(k1.dash)}</b> Dash${padTip}`;
   }
 }
 
@@ -217,11 +260,12 @@ function renderKeybindsModal() {
     const el = document.getElementById(containerId);
     el.innerHTML = labels.map(([act, label]) => {
       const isList = listeningBind && listeningBind.group === group && listeningBind.action === act;
+      const valText = group === 'pad' ? prettyPadButton(keybinds.pad[act]) : prettyKey(keybinds[group][act]);
       return `
         <div class="kb-row">
           <span>${label}</span>
           <button type="button" class="kb-key-btn${isList ? ' listening' : ''}" data-group="${group}" data-act="${act}">
-            ${isList ? 'Press key...' : prettyKey(keybinds[group][act])}
+            ${isList ? (group === 'pad' ? 'Press btn...' : 'Press key...') : valText}
           </button>
         </div>
       `;
@@ -235,6 +279,22 @@ function renderKeybindsModal() {
   };
   buildList('p1', KB_LABELS_P1, 'kb-list-p1');
   buildList('p2', KB_LABELS_P2, 'kb-list-p2');
+  buildList('pad', KB_LABELS_PAD, 'kb-list-pad');
+  refreshPadStatusPill();
+}
+
+function refreshPadStatusPill() {
+  const pill = document.getElementById('pad-status-pill');
+  if (!pill) return;
+  const pads = (navigator.getGamepads ? Array.from(navigator.getGamepads()) : []).filter(Boolean);
+  activePadCount = pads.length;
+  if (pads.length > 0) {
+    pill.textContent = `🟢 ${pads.length} Connected`;
+    pill.classList.add('connected');
+  } else {
+    pill.textContent = '⚪ Press pad btn';
+    pill.classList.remove('connected');
+  }
 }
 
 function openKeybindsModal() {
@@ -512,6 +572,86 @@ function spawnPopup(x, z, text, bad = false) {
   setTimeout(() => el.remove(), 1180);
 }
 
+function appendCookwareOverlay(frag, it, pt, onStove, onFire = false) {
+  if (!it || (it.kind !== 'pot' && it.kind !== 'pan') || !pt.visible) return false;
+  let burningFlag = false;
+
+  if (onFire) {
+    const b = document.createElement('div');
+    b.className = 'w-bubble fire-warn';
+    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
+    b.textContent = '🔥 FIRE! EXTINGUISH';
+    frag.appendChild(b);
+    return true;
+  }
+
+  if (it.burnt) {
+    // 100% clear UNUSABLE indicator -> dump in Trash to reuse!
+    const b = document.createElement('div');
+    b.className = 'w-bubble burnt-locked';
+    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
+    b.textContent = '🚫 BURNT · TRASH!';
+    frag.appendChild(b);
+    return false;
+  }
+
+  // Empty & Usable! Show clean open status so player immediately sees which pots/pans are free!
+  if (!it.contents || it.contents.length === 0) {
+    const b = document.createElement('div');
+    b.className = 'w-bubble open';
+    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
+    b.innerHTML = it.kind === 'pot' ? '🍲 OPEN ○○○' : '🍳 OPEN ○';
+    frag.appendChild(b);
+    return false;
+  }
+
+  const isSolo = it.contents[0] === 'rice' || it.contents[0] === 'pasta';
+  const maxSlots = (it.kind === 'pot' && !isSolo) ? 3 : 1;
+  const isReady = Boolean(it.cooked_soup || it.cooked_item);
+  const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
+  const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
+
+  if (it.burn > 0.18) {
+    burningFlag = true;
+    const b = document.createElement('div');
+    b.className = 'w-bubble burn-warn';
+    b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
+    b.innerHTML = `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">BURN!</span>`;
+    frag.appendChild(b);
+
+    const bar = document.createElement('div');
+    bar.className = 'w-progress warn';
+    bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 28}px`;
+    bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(it.burn * 100)}%"></div>`;
+    frag.appendChild(bar);
+    return true;
+  }
+
+  const b = document.createElement('div');
+  if (isReady) {
+    b.className = 'w-bubble ready';
+    b.innerHTML = `✅ ${icons} <span class="w-tag-mini ok">PLATE!</span>`;
+  } else if (!onStove) {
+    b.className = 'w-bubble no-heat';
+    b.innerHTML = `${icons}${empties} <span class="w-tag-mini cold">STOVE!</span>`;
+  } else {
+    b.className = 'w-bubble';
+    const full = it.contents.length >= maxSlots;
+    b.innerHTML = `${icons}${empties}${full ? '<span class="w-tag-mini">COOK</span>' : ''}`;
+  }
+  b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
+  frag.appendChild(b);
+
+  if (it.cook > 0 && it.cook < 1) {
+    const bar = document.createElement('div');
+    bar.className = 'w-progress';
+    bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 28}px`;
+    bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(it.cook * 100)}%"></div>`;
+    frag.appendChild(bar);
+  }
+  return burningFlag;
+}
+
 let overlayTick = 0;
 function renderWorldOverlay(snap, nowSec) {
   overlayTick++;
@@ -525,6 +665,17 @@ function renderWorldOverlay(snap, nowSec) {
   for (const t of snap.tiles || []) {
     const cx = t.c + 0.5;
     const cz = t.r + 0.5;
+
+    if (t.fire > 0 && (!t.item || (t.item.kind !== 'pot' && t.item.kind !== 'pan'))) {
+      const pt = scene3d.projectToScreen(cx, 1.65, cz);
+      if (pt.visible) {
+        const b = document.createElement('div');
+        b.className = 'w-bubble fire-warn';
+        b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
+        b.textContent = '🔥 FIRE!';
+        frag.appendChild(b);
+      }
+    }
 
     if (t.type === 'chop' && t.item && t.item.chop > 0 && t.item.chop < 1) {
       const pt = scene3d.projectToScreen(cx, 1.55, cz);
@@ -548,43 +699,11 @@ function renderWorldOverlay(snap, nowSec) {
       }
     }
 
+    // Pot & Pan Contents + Usability Status (whether on Stove OR on Counter!)
     if (t.item && (t.item.kind === 'pot' || t.item.kind === 'pan')) {
-      const it = t.item;
       const pt = scene3d.projectToScreen(cx, 1.65, cz);
-      if (pt.visible && (it.contents.length > 0 || it.burnt)) {
-        if (it.burnt) {
-          const b = document.createElement('div');
-          b.className = 'w-bubble burn-warn';
-          b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-          b.textContent = '🔥 BURNT!';
-          frag.appendChild(b);
-        } else if (it.burn > 0.2) {
-          anyBurning = true;
-          const b = document.createElement('div');
-          b.className = 'w-bubble burn-warn';
-          b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-          b.textContent = '⚠️ BURNING!';
-          frag.appendChild(b);
-        } else {
-          const isReady = Boolean(it.cooked_soup || it.cooked_item);
-          const isSolo = it.contents[0] === 'rice' || it.contents[0] === 'pasta';
-          const maxSlots = (it.kind === 'pot' && !isSolo) ? 3 : 1;
-          const b = document.createElement('div');
-          b.className = `w-bubble${isReady ? ' ready' : ''}`;
-          b.style.left = `${pt.x}px`; b.style.top = `${pt.y}px`;
-          const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-          const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
-          b.innerHTML = isReady ? `✅ ${icons}` : `${icons}${empties}`;
-          frag.appendChild(b);
-
-          if (it.cook > 0 && it.cook < 1) {
-            const bar = document.createElement('div');
-            bar.className = 'w-progress';
-            bar.style.left = `${pt.x}px`; bar.style.top = `${pt.y - 28}px`;
-            bar.innerHTML = `<div class="w-progress-fill" style="width:${Math.round(it.cook * 100)}%"></div>`;
-            frag.appendChild(bar);
-          }
-        }
+      if (appendCookwareOverlay(frag, t.item, pt, t.type === 'stove', t.fire > 0)) {
+        anyBurning = true;
       }
     }
 
@@ -597,6 +716,14 @@ function renderWorldOverlay(snap, nowSec) {
         b.innerHTML = t.item.items.map((x) => ingredientSVG(x, 18)).join('');
         frag.appendChild(b);
       }
+    }
+  }
+
+  // Also show Pot/Pan contents bubble if dropped on the floor!
+  for (const fi of snap.floor_items || []) {
+    if (fi.item && (fi.item.kind === 'pot' || fi.item.kind === 'pan')) {
+      const pt = scene3d.projectToScreen(fi.x, 0.95, fi.z);
+      appendCookwareOverlay(frag, fi.item, pt, false, false);
     }
   }
 
@@ -615,6 +742,11 @@ function renderWorldOverlay(snap, nowSec) {
       tag.textContent = isActiveMine ? `▼ ${ch.name}` : ch.name;
       frag.appendChild(tag);
     }
+    // Show what's inside a held Pot or Pan right above the chef too!
+    if (ch.holding && (ch.holding.kind === 'pot' || ch.holding.kind === 'pan')) {
+      const ptPot = scene3d.projectToScreen(x, 2.25, z);
+      appendCookwareOverlay(frag, ch.holding, ptPot, false, false);
+    }
   }
 
   if (anyChopping && nowSec - state.lastChopTick > 0.24) {
@@ -632,12 +764,93 @@ function renderWorldOverlay(snap, nowSec) {
 }
 
 // =========================================================================
-// Customizable Keyboard & Mouse Input Routing!
+// Customizable Keyboard, Mouse & Gamepad (Controller) Input Routing!
 // =========================================================================
 const downCodes = {};
 let mouseActionHeld = false;
+const padMoveState = [
+  { dx: 0, dz: 0, actHeld: false },
+  { dx: 0, dz: 0, actHeld: false },
+];
 
 function isDown(code) { return !!downCodes[code]; }
+
+function readPadAxes(gp) {
+  let dx = gp.axes[0] || 0;
+  let dz = gp.axes[1] || 0;
+  if (Math.hypot(dx, dz) < 0.22) { dx = 0; dz = 0; }
+  // Also support D-Pad (buttons 12-15 on W3C Standard Gamepad)
+  if (gp.buttons[14]?.pressed) dx = -1;
+  if (gp.buttons[15]?.pressed) dx = 1;
+  if (gp.buttons[12]?.pressed) dz = -1;
+  if (gp.buttons[13]?.pressed) dz = 1;
+  return { dx, dz };
+}
+
+function pollGamepads() {
+  if (!navigator.getGamepads) return;
+  const raw = Array.from(navigator.getGamepads()).filter(Boolean);
+  if (raw.length !== activePadCount) {
+    activePadCount = raw.length;
+    refreshPadStatusPill();
+    refreshControlHints();
+  }
+
+  padMoveState[0].dx = 0; padMoveState[0].dz = 0; padMoveState[0].actHeld = false;
+  padMoveState[1].dx = 0; padMoveState[1].dz = 0; padMoveState[1].actHeld = false;
+
+  raw.forEach((gp, slotIdx) => {
+    const prev = prevPadButtons.get(gp.index) || [];
+    const cur = gp.buttons.map((b) => Boolean(b && b.pressed));
+    const justPressed = (btnIdx) => Boolean(cur[btnIdx] && !prev[btnIdx]);
+
+    // 1. If waiting to rebind a controller button in the Controls modal -> capture first rising edge!
+    if (listeningBind && listeningBind.group === 'pad') {
+      for (let bIdx = 0; bIdx < cur.length; bIdx++) {
+        if (justPressed(bIdx)) {
+          keybinds.pad[listeningBind.action] = bIdx;
+          saveKeybinds(keybinds);
+          listeningBind = null;
+          renderKeybindsModal();
+          refreshControlHints();
+          break;
+        }
+      }
+      prevPadButtons.set(gp.index, cur);
+      return;
+    }
+
+    // 2. Gameplay input routing (Gamepad 0 -> Chef 1 / Active Chef; Gamepad 1 -> Local 2P Chef 2!)
+    if (state.snap && state.snap.phase === 'playing' && keybindsModal.classList.contains('hidden')) {
+      const targetSlot = state.snap.control_mode === 'local2p' ? Math.min(1, slotIdx) : 0;
+      if (slotIdx === 0 || (slotIdx === 1 && state.snap.control_mode === 'local2p')) {
+        const axes = readPadAxes(gp);
+        padMoveState[targetSlot].dx = axes.dx;
+        padMoveState[targetSlot].dz = axes.dz;
+        padMoveState[targetSlot].actHeld = Boolean(cur[keybinds.pad.action]);
+
+        const basePayload = state.snap.control_mode === 'local2p' ? { action: 'input', chef_idx: targetSlot } : { action: 'input' };
+        if (justPressed(keybinds.pad.grab)) {
+          sendWS({ ...basePayload, grab: true });
+        }
+        if (justPressed(keybinds.pad.action)) {
+          sendWS({ ...basePayload, throw: true, action_held: true });
+        }
+        if (justPressed(keybinds.pad.dash)) {
+          sendWS({ ...basePayload, dash: true });
+        }
+        if (justPressed(keybinds.pad.swap) && state.snap.control_mode !== 'local2p') {
+          sendWS({ action: 'input', swap: true });
+        }
+      }
+    }
+
+    prevPadButtons.set(gp.index, cur);
+  });
+}
+
+window.addEventListener('gamepadconnected', () => { refreshPadStatusPill(); refreshControlHints(); });
+window.addEventListener('gamepaddisconnected', () => { refreshPadStatusPill(); refreshControlHints(); });
 
 function sendMovementTick() {
   if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
@@ -645,25 +858,30 @@ function sendMovementTick() {
   const k2 = keybinds.p2;
 
   if (state.snap.control_mode === 'local2p') {
-    const dx1 = (isDown(k1.right) ? 1 : 0) - (isDown(k1.left) ? 1 : 0);
-    const dz1 = (isDown(k1.down) ? 1 : 0) - (isDown(k1.up) ? 1 : 0);
-    sendWS({ action: 'input', chef_idx: 0, dx: dx1, dz: dz1, action_held: !!(isDown(k1.action) || mouseActionHeld) });
+    const kdx1 = (isDown(k1.right) ? 1 : 0) - (isDown(k1.left) ? 1 : 0);
+    const kdz1 = (isDown(k1.down) ? 1 : 0) - (isDown(k1.up) ? 1 : 0);
+    const dx1 = Math.abs(padMoveState[0].dx) > 0.1 ? padMoveState[0].dx : kdx1;
+    const dz1 = Math.abs(padMoveState[0].dz) > 0.1 ? padMoveState[0].dz : kdz1;
+    sendWS({ action: 'input', chef_idx: 0, dx: dx1, dz: dz1, action_held: !!(isDown(k1.action) || mouseActionHeld || padMoveState[0].actHeld) });
 
-    const dx2 = (isDown(k2.right) ? 1 : 0) - (isDown(k2.left) ? 1 : 0);
-    const dz2 = (isDown(k2.down) ? 1 : 0) - (isDown(k2.up) ? 1 : 0);
-    sendWS({ action: 'input', chef_idx: 1, dx: dx2, dz: dz2, action_held: !!(isDown(k2.action) || isDown('ControlRight')) });
+    const kdx2 = (isDown(k2.right) ? 1 : 0) - (isDown(k2.left) ? 1 : 0);
+    const kdz2 = (isDown(k2.down) ? 1 : 0) - (isDown(k2.up) ? 1 : 0);
+    const dx2 = Math.abs(padMoveState[1].dx) > 0.1 ? padMoveState[1].dx : kdx2;
+    const dz2 = Math.abs(padMoveState[1].dz) > 0.1 ? padMoveState[1].dz : kdz2;
+    sendWS({ action: 'input', chef_idx: 1, dx: dx2, dz: dz2, action_held: !!(isDown(k2.action) || isDown('ControlRight') || padMoveState[1].actHeld) });
   } else {
-    // Online / Solo: custom P1 keys + Arrow Keys fallback if P1 didn't bind arrows elsewhere!
-    const dx = ((isDown(k1.right) || isDown('ArrowRight')) ? 1 : 0) - ((isDown(k1.left) || isDown('ArrowLeft')) ? 1 : 0);
-    const dz = ((isDown(k1.down) || isDown('ArrowDown')) ? 1 : 0) - ((isDown(k1.up) || isDown('ArrowUp')) ? 1 : 0);
-    const actHeld = !!(isDown(k1.action) || isDown('ControlLeft') || mouseActionHeld);
+    const kdx = ((isDown(k1.right) || isDown('ArrowRight')) ? 1 : 0) - ((isDown(k1.left) || isDown('ArrowLeft')) ? 1 : 0);
+    const kdz = ((isDown(k1.down) || isDown('ArrowDown')) ? 1 : 0) - ((isDown(k1.up) || isDown('ArrowUp')) ? 1 : 0);
+    const dx = Math.abs(padMoveState[0].dx) > 0.1 ? padMoveState[0].dx : kdx;
+    const dz = Math.abs(padMoveState[0].dz) > 0.1 ? padMoveState[0].dz : kdz;
+    const actHeld = !!(isDown(k1.action) || isDown('ControlLeft') || mouseActionHeld || padMoveState[0].actHeld);
     sendWS({ action: 'input', dx, dz, action_held: actHeld });
   }
 }
 
 window.addEventListener('keydown', (e) => {
-  // Handle keybind rebinding capture first!
-  if (listeningBind) {
+  // Handle keyboard keybind rebinding capture first!
+  if (listeningBind && listeningBind.group !== 'pad') {
     e.preventDefault();
     if (e.code === 'Escape') {
       listeningBind = null;
@@ -675,6 +893,12 @@ window.addEventListener('keydown', (e) => {
     listeningBind = null;
     renderKeybindsModal();
     refreshControlHints();
+    return;
+  }
+  if (listeningBind && listeningBind.group === 'pad' && e.code === 'Escape') {
+    e.preventDefault();
+    listeningBind = null;
+    renderKeybindsModal();
     return;
   }
 
@@ -754,6 +978,7 @@ document.getElementById('btn-reset-keybinds').addEventListener('click', () => {
   keybinds = {
     p1: { ...DEFAULT_KEYBINDS.p1 },
     p2: { ...DEFAULT_KEYBINDS.p2 },
+    pad: { ...DEFAULT_KEYBINDS.pad },
   };
   saveKeybinds(keybinds);
   listeningBind = null;
@@ -868,6 +1093,8 @@ function animate(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
   const nowSec = now * 0.001;
+
+  pollGamepads();
 
   if (state.snap && state.snap.phase === 'playing') {
     inputAccum += dt;

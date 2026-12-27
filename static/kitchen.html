@@ -32,7 +32,7 @@
         <a href="/" class="oc-pill" style="text-decoration:none;">← Wreavo</a>
         <div class="oc-brand">👨‍🍳 OVERCOOKED! <span class="oc-brand-tag">18 LEVELS · 2P &amp; 3P</span></div>
         <div style="display:flex;gap:8px;">
-          <button type="button" class="oc-pill" id="btn-open-keybinds">⚙️ Keybinds</button>
+          <button type="button" class="oc-pill" id="btn-open-keybinds">🎮 Controls</button>
           <button type="button" class="oc-pill" id="btn-mute">🔊 Sound</button>
         </div>
       </div>
@@ -109,7 +109,7 @@
       <!-- TOP-RIGHT: Subtle Shift Utility Buttons -->
       <div class="hud-top-right">
         <span class="hud-mode-badge" id="hud-mode-badge">2P KITCHEN</span>
-        <button type="button" class="oc-pill sm" id="btn-hud-keybinds" title="Keybinds">⚙️</button>
+        <button type="button" class="oc-pill sm" id="btn-hud-keybinds" title="Keyboard & Controller Settings">🎮</button>
         <button type="button" class="oc-pill sm" id="btn-hud-mute">🔊</button>
         <button type="button" class="oc-pill sm" id="btn-hud-lobby">Kitchens</button>
         <button type="button" class="oc-pill sm danger" id="btn-hud-leave">Leave</button>
@@ -173,24 +173,32 @@
     </div>
 
     <!-- ================================================================= -->
-    <!-- ADJUSTABLE KEYBINDS SETTINGS MODAL                                -->
+    <!-- ADJUSTABLE KEYBOARD & CONTROLLER SETTINGS MODAL                   -->
     <!-- ================================================================= -->
     <div id="keybinds-modal" class="results-overlay hidden">
       <div class="kb-board">
         <div class="kb-head">
-          <h2>⚙️ Adjustable Keybinds</h2>
+          <h2>🎮 Keyboard &amp; Controller Controls</h2>
           <button type="button" class="oc-pill sm" id="btn-close-keybinds">✕ Close</button>
         </div>
-        <p class="kb-sub">Click any button below, then press the new key you want. Saved automatically!</p>
+        <p class="kb-sub">Click any button to rebind. Controller defaults match real <b>Overcooked! 2</b> (Left Stick/D-Pad Move · A/✕ Grab · X/□ Chop/Throw · B/○ Dash · LB/L1 Swap).</p>
 
-        <div class="kb-columns">
+        <div class="kb-columns kb-three">
           <div class="kb-col">
-            <h3>🔵 Chef 1 (Online / Solo / Local P1)</h3>
+            <h3>🔵 Keyboard · Chef 1</h3>
             <div id="kb-list-p1" class="kb-list"></div>
           </div>
           <div class="kb-col">
-            <h3>🔴 Chef 2 (Local 2P Same Keyboard)</h3>
+            <h3>🔴 Keyboard · Chef 2 (Local)</h3>
             <div id="kb-list-p2" class="kb-list"></div>
+          </div>
+          <div class="kb-col kb-col-pad">
+            <div class="pad-head-row">
+              <h3>🎮 Controller (Gamepad)</h3>
+              <span id="pad-status-pill" class="pad-pill">⚪ No Pad</span>
+            </div>
+            <div class="pad-stick-note">Left Stick / D-Pad: Move Chef</div>
+            <div id="kb-list-pad" class="kb-list"></div>
           </div>
         </div>
 

@@ -1025,28 +1025,66 @@ class KitchenRoom:
 
         self.pending_plate_returns.append(PLATE_RETURN_DELAY)
 
+    def _find_nearest_floor_item(self, chef: ChefActor, max_dist: float = 1.25) -> tuple[int, float]:
+        best_i = -1
+        best_score = 999.0
+        best_dist = 999.0
+        for i, fi in enumerate(self.floor_items):
+            dx = fi["x"] - chef.x
+            dz = fi["z"] - chef.z
+            d = math.hypot(dx, dz)
+            if d <= max_dist:
+                # Slight priority for items in front of chef's facing direction
+                dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                score = d - dot * 0.28
+                if score < best_score:
+                    best_score = score
+                    best_i = i
+                    best_dist = d
+        return best_i, best_dist
+
     def _trigger_grab_or_place(self, chef: ChefActor):
         tile = self._get_target_tile(chef)
+        fi_idx, fi_dist = self._find_nearest_floor_item(chef, 1.25)
 
-        if chef.holding is None and (not tile or tile["type"] == "floor"):
-            best_i = -1
-            best_d = 0.95
-            for i, fi in enumerate(self.floor_items):
-                d = math.hypot(fi["x"] - chef.x, fi["z"] - chef.z)
-                if d < best_d:
-                    best_d = d
-                    best_i = i
-            if best_i >= 0:
-                chef.holding = self.floor_items.pop(best_i)["item"]
+        # 1. Hands empty: reliably pick up ground items whether facing open floor, near a wall, or facing an empty counter!
+        if chef.holding is None and fi_idx >= 0:
+            tile_has_pickup = (
+                tile is not None
+                and tile["type"] not in ("floor", "gap")
+                and (
+                    tile["item"] is not None
+                    or tile["type"] == "crate"
+                    or (tile["type"] == "plate_return" and tile["dirty_stack"] > 0)
+                    or (tile["type"] == "sink" and tile["clean_stack"] > 0)
+                )
+            )
+            # Pick up from floor if facing floor/gap, OR counter has nothing to grab, OR item is right at chef's feet!
+            if not tile_has_pickup or fi_dist <= 0.68:
+                chef.holding = self.floor_items.pop(fi_idx)["item"]
                 self._push_event("pickup")
+                return
+
+        # 2. Holding a Plate/Pot/Pan near a floor item -> allow scooping floor ingredient straight into it!
+        if chef.holding is not None and chef.holding["kind"] in ("plate", "pot", "pan") and fi_idx >= 0 and (not tile or tile["type"] in ("floor", "gap")):
+            if self._try_combine_into_container(chef.holding, self.floor_items[fi_idx]["item"]):
+                self.floor_items.pop(fi_idx)
                 return
 
         if not tile or tile["type"] in ("floor", "gap"):
             if chef.holding is not None:
+                # Place on walkable floor right in front of chef (never embedded inside a wall!)
+                dx = chef.x + chef.facing_x * 0.42
+                dz = chef.z + chef.facing_z * 0.42
+                c = int(math.floor(dx))
+                r = int(math.floor(dz))
+                drop_tile = self.tiles.get(f"{c},{r}")
+                if not drop_tile or drop_tile["type"] != "floor":
+                    dx, dz = chef.x, chef.z
                 self.floor_items.append({
                     "id": self._uid(),
-                    "x": chef.x + chef.facing_x * 0.42,
-                    "z": chef.z + chef.facing_z * 0.42,
+                    "x": round(dx, 3),
+                    "z": round(dz, 3),
                     "item": chef.holding,
                 })
                 chef.holding = None

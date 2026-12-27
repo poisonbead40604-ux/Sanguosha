@@ -898,17 +898,33 @@ export class KitchenScene3D {
       }
     }
 
-    // 3. Floor Items
+    // 3. Floor Items (with subtle glowing pickup halo ring so ground items are easy to spot & grab!)
     const seenFloor = new Set();
     for (const fi of snap.floor_items || []) {
       seenFloor.add(fi.id);
       let m = this.floorMeshes.get(fi.id);
       if (!m) {
-        m = this._buildItemMesh(fi.item);
-        this.dynamicGroup.add(m);
-        this.floorMeshes.set(fi.id, m);
+        const wrap = new THREE.Group();
+        const itemMesh = this._buildItemMesh(fi.item);
+        const halo = new THREE.Mesh(
+          new THREE.RingGeometry(0.24, 0.33, 18),
+          new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+        );
+        halo.rotation.x = -Math.PI / 2;
+        halo.position.y = 0.02;
+        wrap.add(halo, itemMesh);
+        wrap.userData.halo = halo;
+        this.dynamicGroup.add(wrap);
+        this.floorMeshes.set(fi.id, wrap);
+        m = wrap;
       }
-      m.position.set(fi.x, 0.04, fi.z);
+      m.position.set(fi.x, 0.03, fi.z);
+      // Brighten halo when a chef is within pickup range (<= 1.25 tiles)!
+      const nearChef = (snap.chefs || []).some((ch) => Math.hypot(ch.x - fi.x, ch.z - fi.z) <= 1.25);
+      if (m.userData.halo) {
+        m.userData.halo.material.color.setHex(nearChef ? 0x4ade80 : 0xfef08a);
+        m.userData.halo.material.opacity = nearChef ? 0.92 : 0.48;
+      }
     }
     for (const [id, m] of this.floorMeshes.entries()) {
       if (!seenFloor.has(id)) {
