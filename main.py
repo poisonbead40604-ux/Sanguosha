@@ -19,6 +19,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from server import db
 from server.duel_engine import DuelRoom, gen_duel_code
+from server.kitchen_engine import KitchenRoom, gen_kitchen_code
 from server.engine import Room, gen_room_code
 from server.manhunt_engine import ManhuntRoom, gen_manhunt_code
 from server.roster import ROSTER_BY_ID
@@ -36,6 +37,8 @@ MANHUNT_EMPTY_CLEANUP: dict[str, asyncio.Task] = {}
 MANHUNT_RETURN_TASKS: dict[str, asyncio.Task] = {}
 DUEL_ROOMS: dict[str, DuelRoom] = {}
 DUEL_CONNS: dict[str, dict[str, WebSocket]] = {}
+KITCHEN_ROOMS: dict[str, KitchenRoom] = {}
+KITCHEN_CONNS: dict[str, dict[str, WebSocket]] = {}
 PHOTO_CACHE: dict[str, str | None] = {}
 ONLINE_USERS: dict[int, set[WebSocket]] = {}
 
@@ -295,6 +298,10 @@ async def duel_app(request):
 
 async def bladeball_app(request):
     return FileResponse(STATIC_DIR / "duel.html")
+
+
+async def kitchen_app(request):
+    return FileResponse(STATIC_DIR / "kitchen.html")
 
 
 async def server_info(request):
@@ -1090,10 +1097,181 @@ async def ws_duel_endpoint(ws: WebSocket):
                 await broadcast_duel(room)
 
 
+# ================= OVERCOOKED! CO-OP KITCHEN WEBSOCKET =================
+
+async def broadcast_kitchen(room: KitchenRoom):
+    conns = KITCHEN_CONNS.get(room.code, {})
+    items = list(conns.items())
+    if not items:
+        return
+    results = await asyncio.gather(
+        *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid))) for pid, ws in items),
+        return_exceptions=True,
+    )
+    for (pid, ws), status in zip(items, results):
+        if status == "dead":
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            MANHUNT_WS_LOCKS.pop(id(ws), None)
+
+
+def _ensure_kitchen_loop(room: KitchenRoom):
+    if room._loop_task and not room._loop_task.done():
+        return
+
+    async def _loop():
+        last_t = time.time()
+        try:
+            while room.phase == "playing" and room.code in KITCHEN_ROOMS:
+                await asyncio.sleep(0.05)  # Silky 20 Hz authoritative kitchen tick!
+                try:
+                    now = time.time()
+                    dt = min(0.12, max(0.0, now - last_t))
+                    last_t = now
+                    room.tick(dt)
+                    await broadcast_kitchen(room)
+                    room.events.clear()
+                except Exception as exc:
+                    print(f"[kitchen loop error in {room.code}]: {exc}")
+        except asyncio.CancelledError:
+            pass
+
+    room._loop_task = asyncio.create_task(_loop())
+
+
+async def ws_kitchen_endpoint(ws: WebSocket):
+    await ws.accept()
+    room: KitchenRoom | None = None
+    player_id: str | None = None
+
+    async def send_err(msg: str):
+        await _send_ws_safe(ws, json.dumps({"type": "error", "message": msg}))
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            data = json.loads(raw)
+            action = data.get("action")
+
+            if action == "ping":
+                await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                continue
+
+            if action == "create_room":
+                code = gen_kitchen_code(set(KITCHEN_ROOMS.keys()))
+                room = KitchenRoom(code=code)
+                room.configure(data)
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                pname = auth_user["username"] if auth_user else str(data.get("name", "Chef 1"))
+                uid = auth_user["id"] if auth_user else None
+                p = room.add_player(pname, user_id=uid)
+                player_id = p.id
+                KITCHEN_ROOMS[code] = room
+                KITCHEN_CONNS[code] = {player_id: ws}
+                if data.get("auto_start"):
+                    room.start_match()
+                    _ensure_kitchen_loop(room)
+                await broadcast_kitchen(room)
+                continue
+
+            if action == "join_room":
+                code = str(data.get("code", "")).strip().upper()
+                target = KITCHEN_ROOMS.get(code)
+                if not target:
+                    await send_err(f"Kitchen room '{code}' not found.")
+                    continue
+                if len(target.players) >= 3:
+                    await send_err("Kitchen is full (max 3 chefs).")
+                    continue
+                if target.phase != "lobby":
+                    await send_err("Shift already in progress.")
+                    continue
+                room = target
+                auth_user = db.get_user_by_token(data.get("auth_token"))
+                pname = auth_user["username"] if auth_user else str(data.get("name", "Chef"))
+                uid = auth_user["id"] if auth_user else None
+                p = room.add_player(pname, user_id=uid)
+                player_id = p.id
+                KITCHEN_CONNS.setdefault(code, {})[player_id] = ws
+                await broadcast_kitchen(room)
+                continue
+
+            if not room or not player_id:
+                await send_err("Create or join a kitchen first.")
+                continue
+
+            if action == "leave_room":
+                conns = KITCHEN_CONNS.get(room.code, {})
+                if conns.get(player_id) is ws:
+                    conns.pop(player_id, None)
+                room.remove_player(player_id)
+                player_id = None
+                if not conns or not room.players:
+                    if room._loop_task and not room._loop_task.done():
+                        room._loop_task.cancel()
+                    KITCHEN_ROOMS.pop(room.code, None)
+                    KITCHEN_CONNS.pop(room.code, None)
+                else:
+                    await broadcast_kitchen(room)
+                room = None
+                continue
+
+            if action == "configure":
+                err = room.configure(data)
+                if err:
+                    await send_err(err)
+                else:
+                    await broadcast_kitchen(room)
+                continue
+
+            if action == "start_match":
+                err = room.start_match(
+                    override_kitchen=data.get("kitchen_id"),
+                    override_player_mode=data.get("player_mode"),
+                    override_control=data.get("control_mode"),
+                )
+                if err:
+                    await send_err(err)
+                else:
+                    _ensure_kitchen_loop(room)
+                    await broadcast_kitchen(room)
+                continue
+
+            if action == "return_lobby":
+                if room._loop_task and not room._loop_task.done():
+                    room._loop_task.cancel()
+                room.return_to_lobby()
+                await broadcast_kitchen(room)
+                continue
+
+            if action == "input":
+                room.handle_input(player_id, data)
+                continue
+
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        print(f"[ws_kitchen error]: {exc}")
+    finally:
+        MANHUNT_WS_LOCKS.pop(id(ws), None)
+        if room and player_id:
+            conns = KITCHEN_CONNS.get(room.code, {})
+            if conns.get(player_id) is ws:
+                conns.pop(player_id, None)
+            room.remove_player(player_id)
+            if not conns or not room.players:
+                if room._loop_task and not room._loop_task.done():
+                    room._loop_task.cancel()
+                KITCHEN_ROOMS.pop(room.code, None)
+                KITCHEN_CONNS.pop(room.code, None)
+            else:
+                await broadcast_kitchen(room)
+
+
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball", "/kitchen") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -1109,6 +1287,7 @@ app = Starlette(
         Route("/soccer/", soccer_app),
         Route("/duel", duel_app),
         Route("/bladeball", bladeball_app),
+        Route("/kitchen", kitchen_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),
@@ -1125,6 +1304,7 @@ app = Starlette(
         WebSocketRoute("/ws", ws_endpoint),
         WebSocketRoute("/ws/manhunt", ws_manhunt_endpoint),
         WebSocketRoute("/ws/duel", ws_duel_endpoint),
+        WebSocketRoute("/ws/kitchen", ws_kitchen_endpoint),
         Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
 )

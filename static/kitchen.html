@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>OVERCOOKED! · Co-Op Kitchen · Wreavo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=JetBrains+Mono:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/kitchen.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="kitchen-app">
+    <!-- Persistent 3D Kitchen Viewport -->
+    <canvas id="kitchen-canvas"></canvas>
+
+    <!-- Floating World-Space Overcooked! 2 Progress Bars, Pot/Plate Icons & Coin Popups -->
+    <div id="world-overlay" class="world-overlay"></div>
+
+    <!-- ================================================================= -->
+    <!-- OVERCOOKED! 2 LOBBY OVERLAY (Warm Onion Kingdom Style)            -->
+    <!-- ================================================================= -->
+    <div id="lobby-overlay" class="lobby-overlay">
+      <div class="lobby-topbar">
+        <a href="/" class="oc-pill" style="text-decoration:none;">← Wreavo</a>
+        <div class="oc-brand">👨‍🍳 OVERCOOKED! <span class="oc-brand-tag">2P &amp; 3P CO-OP</span></div>
+        <button type="button" class="oc-pill" id="btn-mute">🔊 Sound</button>
+      </div>
+
+      <div class="lobby-card">
+        <div class="lobby-head">
+          <div>
+            <h1>Onion Kingdom Kitchen</h1>
+            <p class="lobby-sub">Chop veggies, boil multiple soup pots, fry burgers, throw ingredients across gaps, wash plates, and put out fires!</p>
+          </div>
+          <!-- 2-Player vs 3-Player Version Switcher -->
+          <div class="player-count-switch" id="player-count-switch">
+            <button type="button" class="pc-btn active" data-pm="2">👥 2-Player Version</button>
+            <button type="button" class="pc-btn" data-pm="3">👥 3-Player Version</button>
+          </div>
+        </div>
+
+        <!-- Play Style Tabs -->
+        <div class="play-style-row" id="play-style-row">
+          <button type="button" class="style-btn active" data-cm="online">🌐 Online Co-Op (Room Code)</button>
+          <button type="button" class="style-btn" data-cm="local2p">⌨️ Local 2P (Same Keyboard)</button>
+          <button type="button" class="style-btn" data-cm="solo">🧑‍🍳 Solo (Tab-Swap Chefs)</button>
+        </div>
+
+        <!-- Online Room Strip -->
+        <div id="online-strip" class="online-strip">
+          <div id="online-join-controls" class="online-join-controls">
+            <label class="oc-field">
+              <span>Chef Name</span>
+              <input id="inp-chef-name" type="text" maxlength="18" placeholder="Wreavo" />
+            </label>
+            <button type="button" class="oc-btn orange" id="btn-create-kitchen">Create Kitchen Room</button>
+            <span class="or-sep">OR</span>
+            <label class="oc-field code-box">
+              <span>Room Code</span>
+              <input id="inp-kitchen-code" type="text" maxlength="5" placeholder="ABCD" style="text-transform:uppercase;" />
+            </label>
+            <button type="button" class="oc-btn teal" id="btn-join-kitchen">Join Room</button>
+          </div>
+
+          <div id="online-room-status" class="online-room-status hidden">
+            <div class="code-badge">
+              <span class="code-lbl">ROOM CODE</span>
+              <span class="code-val" id="kitchen-code-val">----</span>
+              <button type="button" class="oc-pill sm" id="btn-copy-code">Copy</button>
+            </div>
+            <div class="chef-seats" id="chef-seats"></div>
+            <button type="button" class="oc-pill danger" id="btn-leave-kitchen">Leave Room</button>
+          </div>
+          <div id="kitchen-error" class="kitchen-error hidden"></div>
+        </div>
+
+        <!-- 3 Playable Overcooked! 2 Kitchens -->
+        <div class="kitchen-picker-title">CHOOSE YOUR KITCHEN (WORKS FOR BOTH 2P &amp; 3P!)</div>
+        <div class="kitchen-grid" id="kitchen-grid">
+          <button type="button" class="kitchen-tile active" data-kid="bistro">
+            <div class="kt-emoji">🍲</div>
+            <div class="kt-body">
+              <div class="kt-name">1. Onion Kingdom Bistro</div>
+              <div class="kt-desc">3 Soup Pots + Chopping Boards + Salads. Classic open kitchen layout!</div>
+              <div class="kt-stars" id="stars-bistro">2P Stars: ⭐180 • ⭐⭐320 • ⭐⭐⭐480</div>
+            </div>
+          </button>
+
+          <button type="button" class="kitchen-tile" data-kid="split_throw">
+            <div class="kt-emoji">🍔</div>
+            <div class="kt-body">
+              <div class="kt-name">2. Throw Pass Kitchen</div>
+              <div class="kt-desc">Divided kitchen with a central gap — THROW raw/chopped ingredients across to 2 Pots &amp; 2 Frying Pans!</div>
+              <div class="kt-stars" id="stars-split_throw">2P Stars: ⭐180 • ⭐⭐320 • ⭐⭐⭐480</div>
+            </div>
+          </button>
+
+          <button type="button" class="kitchen-tile" data-kid="grand_rush">
+            <div class="kt-emoji">🔥</div>
+            <div class="kt-body">
+              <div class="kt-name">3. Grand Banquet Rush</div>
+              <div class="kt-desc">Full Menu (Soups, Burgers &amp; Salads) • 3 Pots + 2 Frying Pans • Peak Overcooked! 2 Chaos!</div>
+              <div class="kt-stars" id="stars-grand_rush">2P Stars: ⭐220 • ⭐⭐380 • ⭐⭐⭐560</div>
+            </div>
+          </button>
+        </div>
+
+        <div class="lobby-footer">
+          <div class="controls-cheat">
+            <span><b>Move:</b> WASD / Arrows</span>
+            <span><b>Pick Up / Place / Serve:</b> Space or E</span>
+            <span><b>Chop / Wash / THROW / Spray:</b> F or Left-Click</span>
+            <span><b>Dash:</b> Shift</span>
+            <span><b>Swap Chef (Solo):</b> Tab</span>
+          </div>
+          <button type="button" class="oc-btn green lg" id="btn-start-shift">🔥 START SHIFT!</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================= -->
+    <!-- IN-SHIFT OVERCOOKED! 2 HUD (1-to-1 Peripheral Layout!)            -->
+    <!-- ================================================================= -->
+    <div id="shift-hud" class="shift-hud hidden">
+      <!-- TOP-LEFT: Horizontal Left-to-Right Paper Order Tickets! -->
+      <div id="order-rail" class="order-rail"></div>
+
+      <!-- TOP-RIGHT: Subtle Shift Utility Buttons -->
+      <div class="hud-top-right">
+        <span class="hud-mode-badge" id="hud-mode-badge">2P KITCHEN</span>
+        <button type="button" class="oc-pill sm" id="btn-hud-mute">🔊</button>
+        <button type="button" class="oc-pill sm" id="btn-hud-lobby">Kitchens</button>
+        <button type="button" class="oc-pill sm danger" id="btn-hud-leave">Leave</button>
+      </div>
+
+      <!-- BOTTOM-LEFT: Iconic Golden Coin Score + Fiery Tip Multiplier + 3-Star Bar! -->
+      <div class="hud-score-cluster">
+        <div class="coin-pill">
+          <div class="coin-disc">$</div>
+          <div class="coin-numbers">
+            <div class="coin-val" id="hud-score-val">0</div>
+            <div class="star-track">
+              <div class="star-fill" id="hud-star-fill"></div>
+              <span class="star-pip s1" id="star-pip-1">★</span>
+              <span class="star-pip s2" id="star-pip-2">★</span>
+              <span class="star-pip s3" id="star-pip-3">★</span>
+            </div>
+          </div>
+        </div>
+        <div class="tip-flame-badge hidden" id="tip-flame-badge">
+          <span class="flame-icon">🔥</span>
+          <span id="tip-mult-text">×2</span>
+          <span class="tip-sub">TIP!</span>
+        </div>
+      </div>
+
+      <!-- BOTTOM-CENTER: Clean Compact Controls Strip -->
+      <div class="hud-controls-strip" id="hud-controls-strip">
+        <b>WASD</b> Move • <b>Space/E</b> Grab/Place • <b>F / Click</b> Chop / Wash / <b>THROW</b> / Spray • <b>Shift</b> Dash
+      </div>
+
+      <!-- BOTTOM-RIGHT: Classic Overcooked! 2 Countdown Clock! -->
+      <div class="clock-pill" id="clock-pill">
+        <div class="clock-icon">⏳</div>
+        <div class="clock-val" id="hud-clock-val">3:00</div>
+      </div>
+    </div>
+
+    <!-- ================================================================= -->
+    <!-- END-OF-SHIFT OVERCOOKED! 2 WOODEN CLIPBOARD RESULTS               -->
+    <!-- ================================================================= -->
+    <div id="results-overlay" class="results-overlay hidden">
+      <div class="results-board">
+        <div class="results-clip"></div>
+        <div class="results-kicker" id="res-kitchen-name">ONION KINGDOM BISTRO · 2P</div>
+        <h2>TIME'S UP!</h2>
+        <div class="results-stars" id="res-stars">☆ ☆ ☆</div>
+        <div class="results-table">
+          <div class="res-row"><span>Orders Delivered</span><b id="res-delivered">0</b></div>
+          <div class="res-row"><span>Tips Earned</span><b id="res-tips" style="color:#15803d;">+0</b></div>
+          <div class="res-row"><span>Orders Failed</span><b id="res-failed" style="color:#dc2626;">0</b></div>
+          <div class="res-row total"><span>TOTAL SCORE</span><b id="res-total">0</b></div>
+        </div>
+        <div class="res-thresholds" id="res-thresholds">⭐ 180 &nbsp;•&nbsp; ⭐⭐ 320 &nbsp;•&nbsp; ⭐⭐⭐ 480</div>
+        <div class="res-actions">
+          <button type="button" class="oc-btn green" id="btn-replay-shift">🔄 Replay Shift</button>
+          <button type="button" class="oc-btn orange" id="btn-results-lobby">🍽️ Choose Kitchen</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/kitchen/app.js"></script>
+</body>
+</html>
