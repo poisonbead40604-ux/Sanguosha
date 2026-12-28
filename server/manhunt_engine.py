@@ -117,31 +117,32 @@ def generate_world_pickups(seed: int) -> dict[str, dict[str, Any]]:
                 continue
 
             # Every normal city block has 2 enterable buildings at bx +- 14.5
+            # Spawn indoor batteries & powerups cleanly in the open central corridor (never inside partition walls/furniture!)
             for side in (-1, 1):
                 cx = bx + side * 14.5
                 cz = bz
-                if rng.random() < 0.82:
+                if rng.random() < 0.85:
                     pid = f"b_{pid_counter}"
                     pid_counter += 1
                     pickups[pid] = {
                         "id": pid,
                         "kind": "battery",
-                        "x": round(cx + rng.uniform(-3.0, 3.0), 2),
+                        "x": round(cx + rng.uniform(-1.35, 1.35), 2),
                         "y": 1.05,
-                        "z": round(cz + rng.uniform(-4.5, 4.5), 2),
+                        "z": round(cz + rng.uniform(-4.2, 4.2), 2),
                         "available": True,
                         "respawn_at": 0.0,
                         "indoor": True,
                     }
-                if rng.random() < 0.30:
+                if rng.random() < 0.34:
                     pid = f"p_{pid_counter}"
                     pid_counter += 1
                     pickups[pid] = {
                         "id": pid,
                         "kind": rng.choice(POWERUP_TYPES),
-                        "x": round(cx + rng.uniform(-3.0, 3.0), 2),
+                        "x": round(cx + rng.uniform(-1.35, 1.35), 2),
                         "y": 1.05,
-                        "z": round(cz + rng.uniform(-4.5, 4.5), 2),
+                        "z": round(cz + rng.uniform(-4.2, 4.2), 2),
                         "available": True,
                         "respawn_at": 0.0,
                         "indoor": True,
@@ -668,15 +669,24 @@ class ManhuntRoom:
         self.doors[door_id] = not cur
         return True
 
-    def pickup_item(self, pid: str, pickup_id: str) -> str | None:
+    def pickup_item(self, pid: str, pickup_id: str, px: float | None = None, pz: float | None = None) -> str | None:
         p = self.get_player(pid)
         if not p or self.phase != "playing" or p.caught:
             return "Not playing."
         item = self.pickups.get(pickup_id)
         if not item or not item["available"]:
             return "Already taken."
-        dist = math.hypot(p.x - item["x"], p.z - item["z"])
-        if dist > 6.5:
+        # Use freshest client coords (when within normal step range of server coords) so running pickups NEVER fail!
+        check_x, check_z = p.x, p.z
+        if px is not None and pz is not None:
+            try:
+                fx, fz = float(px), float(pz)
+                if math.hypot(fx - p.x, fz - p.z) < 12.0:
+                    check_x, check_z = fx, fz
+            except (TypeError, ValueError):
+                pass
+        dist = math.hypot(check_x - item["x"], check_z - item["z"])
+        if dist > 7.5:
             return "Too far from item."
 
         kind = item["kind"]
@@ -844,10 +854,10 @@ class ManhuntRoom:
             self.add_alert("RUNNERS ESCAPED!", self.win_reason, audience="all", kind="spot")
             return True
 
-        # 2. Drain flashlight batteries & enforce 3-minute cumulative Bus Pass limit!
+        # 2. Drain flashlight batteries (~1.25%/sec -> ~80s per battery, clearly visible!) & enforce 3-minute Bus Pass!
         for p in self.players:
             if p.flashlight_on:
-                p.battery_pct = max(0.0, p.battery_pct - dt * 0.87)
+                p.battery_pct = max(0.0, p.battery_pct - dt * 1.25)
                 if p.battery_pct <= 0.0:
                     p.flashlight_on = False
             if p.in_bus_id:

@@ -168,6 +168,7 @@ class ManhuntApp {
     this._lastServerRxTs = performance.now();
     this._lastSyncReqTs = 0;
     this._zeroPingSinceTs = 0;
+    this._pickupCooldowns = new Map();
     this.lastAlertId = "";
     this.toastTimer = 0;
     this.currentPrompt = null; // { kind, id, text, dist }
@@ -224,6 +225,13 @@ class ManhuntApp {
       this.scene.remove(this.city.root);
       for (const b of this.buses?.buses || []) this.scene.remove(b.mesh);
     }
+    // Clear old match pickup meshes so coordinates NEVER go stale across rematches!
+    for (const entry of this.pickupMeshes.values()) {
+      this.pickupsGroup.remove(entry.group);
+    }
+    this.pickupMeshes.clear();
+    this._pickupCooldowns.clear();
+
     this.city = new CityWorld(this.scene, seed);
     this.buses = new BusSystem(this.scene, this.city);
     this._applyGraphicsQuality();
@@ -612,8 +620,15 @@ class ManhuntApp {
 
   // ==================== 3D PICKUPS & REMOTE AVATARS ====================
   _syncPickups(list) {
+    const seen = new Set();
     for (const item of list) {
+      seen.add(item.id);
       let entry = this.pickupMeshes.get(item.id);
+      if (entry && entry.kind !== item.kind) {
+        this.pickupsGroup.remove(entry.group);
+        this.pickupMeshes.delete(item.id);
+        entry = null;
+      }
       if (!entry) {
         const g = new THREE.Group();
         if (item.kind === "battery") {
@@ -651,9 +666,20 @@ class ManhuntApp {
         this.pickupsGroup.add(g);
         entry = { group: g, ...item };
         this.pickupMeshes.set(item.id, entry);
+      } else {
+        entry.x = item.x;
+        entry.y = item.y;
+        entry.z = item.z;
+        entry.group.position.set(item.x, item.y, item.z);
       }
       entry.available = item.available;
       entry.group.visible = !!item.available;
+    }
+    for (const [id, entry] of this.pickupMeshes.entries()) {
+      if (!seen.has(id)) {
+        this.pickupsGroup.remove(entry.group);
+        this.pickupMeshes.delete(id);
+      }
     }
   }
 
@@ -1391,6 +1417,17 @@ class ManhuntApp {
     }
     this.flashlightOn = !this.flashlightOn;
     sfx.flashlight(this.flashlightOn);
+    // Immediately tell server so battery drain & remote flashlight cone start with 0ms delay!
+    this._send({
+      action: "move",
+      x: this.physics.x,
+      y: this.physics.y,
+      z: this.physics.z,
+      yaw: this.physics.yaw,
+      pitch: this.physics.pitch,
+      flashlight_on: this.flashlightOn,
+      in_bus_id: this.physics.inBusId,
+    });
   }
 
   _startBatteryReload() {
@@ -1422,7 +1459,7 @@ class ManhuntApp {
     const py = this.physics.y;
     const pz = this.physics.z;
 
-    // 1. Nearby Closed Door FIRST (so an indoor battery behind a closed door NEVER steals [E]!)
+    // Scan BOTH nearby Doors (4.35m) and Pickups (4.2m) so whichever is actually closer wins!
     let bestDoor = null;
     let bestDD = 4.35;
     for (const dObj of this.city.doors.values()) {
@@ -1433,26 +1470,35 @@ class ManhuntApp {
         bestDoor = dObj;
       }
     }
-    if (bestDoor && !bestDoor.open && bestDD < 3.6) {
-      return { kind: "door", id: bestDoor.id, text: "Open Building Door", open: false };
-    }
 
-    // 2. Nearby Pickup (Battery or Powerup)
     let bestPickup = null;
-    let bestPD = 3.2;
+    let bestPD = 4.2;
     for (const p of this.pickupMeshes.values()) {
       if (!p.available) continue;
       const d = Math.hypot(p.x - px, p.z - pz);
-      if (d < bestPD && Math.abs(p.y - (py + 1.0)) < 2.2) {
+      if (d < bestPD && Math.abs(p.y - (py + 1.0)) < 2.6) {
         bestPD = d;
         bestPickup = p;
       }
     }
+
+    // 1. If a closed door is strictly closer than the pickup (outside door blocking entry), open door first!
+    if (bestDoor && !bestDoor.open && bestDD < 3.4 && (!bestPickup || bestDD + 0.35 < bestPD)) {
+      return { kind: "door", id: bestDoor.id, text: "Open Building Door", open: false };
+    }
+
+    // 2. Nearby Pickup (Battery or Powerup)
     if (bestPickup) {
       const label = bestPickup.kind === "battery"
         ? "Pick Up AA Battery Pack"
         : `Pick Up ${POWERUP_META[bestPickup.kind]?.label || bestPickup.kind}`;
-      return { kind: "pickup", id: bestPickup.id, text: label, isPowerup: bestPickup.kind !== "battery" };
+      return {
+        kind: "pickup",
+        id: bestPickup.id,
+        pickupKind: bestPickup.kind,
+        text: label,
+        isPowerup: bestPickup.kind !== "battery",
+      };
     }
 
     // 3. Nearby Fire-Escape Ladder
@@ -1503,8 +1549,7 @@ class ManhuntApp {
       const res = this.physics.toggleLadder(this.city);
       if (res) sfx.step("ladder");
     } else if (target.kind === "pickup") {
-      this._send({ action: "pickup", pickup_id: target.id });
-      sfx.pickup(target.isPowerup);
+      this._attemptPickup(target.id, target.pickupKind);
     } else if (target.kind === "door") {
       // INSTANT optimistic open/close so doors NEVER feel stuck or delayed!
       const nextOpen = !target.open;
@@ -1512,6 +1557,38 @@ class ManhuntApp {
       this._doorLocalLocks.set(target.id, performance.now() + 900);
       this._send({ action: "toggle_door", door_id: target.id });
       sfx.door(nextOpen);
+    }
+  }
+
+  _attemptPickup(pickupId, pickupKind, silentIfFull = false) {
+    const entry = this.pickupMeshes.get(pickupId);
+    if (!entry || !entry.available) return;
+    const now = performance.now();
+    if ((this._pickupCooldowns.get(pickupId) || 0) > now) return;
+    if (pickupKind === "battery" && this.spareBatteries >= 4) {
+      if (!silentIfFull) this._showToast("🔋 Battery pouch full (max 4 spares)!", "warn", 1.8);
+      this._pickupCooldowns.set(pickupId, now + 1500);
+      return;
+    }
+    this._pickupCooldowns.set(pickupId, now + 1500);
+    // Optimistically hide & send freshest (x, z) so pickups feel 0ms instant!
+    entry.available = false;
+    entry.group.visible = false;
+    this._send({
+      action: "pickup",
+      pickup_id: pickupId,
+      x: this.physics.x,
+      z: this.physics.z,
+    });
+    const isPow = pickupKind !== "battery";
+    sfx.pickup(isPow);
+    if (!isPow) {
+      this.spareBatteries = Math.min(4, this.spareBatteries + 1);
+      this._showToast("🔋 Picked up AA Battery Pack!", "info", 1.8);
+    } else {
+      this.heldPowerup = pickupKind;
+      const meta = POWERUP_META[pickupKind];
+      this._showToast(`${meta?.icon || "✦"} Picked up ${meta?.label || pickupKind}! Press [${prettyKeyCode(this.settings.getKey("usePowerup"))}]`, "info", 2.4);
     }
   }
 
@@ -1941,12 +2018,28 @@ class ManhuntApp {
         this.renderer.shadowMap.needsUpdate = true;
       }
 
-      // Animate glowing pickups (only nearby visible ones!)
+      // Smooth local flashlight battery drain (matches server 1.25%/s so HUD bar drains smoothly in real time!)
+      if (this.flashlightOn && this.reloadingTimer <= 0 && !this.isSpectator) {
+        this.batteryPct = Math.max(0, this.batteryPct - dt * 1.25);
+        if (this.batteryPct <= 0.1) {
+          this.batteryPct = 0;
+          this.flashlightOn = false;
+          sfx.flashlight(false);
+          this._showToast(`🔦 Flashlight battery dead! Press [${prettyKeyCode(this.settings.getKey("reloadBattery"))}] to reload.`, "warn", 3.0);
+        }
+      }
+
+      // Animate glowing pickups (only nearby visible ones!) + effortless walk-over auto-pickup (< 1.45m)!
       for (const p of this.pickupMeshes.values()) {
         if (!p.available) continue;
-        if (Math.abs(p.x - this.physics.x) > 85 || Math.abs(p.z - this.physics.z) > 85) continue;
+        const dx = p.x - this.physics.x;
+        const dz = p.z - this.physics.z;
+        if (Math.abs(dx) > 85 || Math.abs(dz) > 85) continue;
         p.group.rotation.y += dt * 1.8;
         p.group.position.y = p.y + Math.sin(now * 0.0035 + p.x) * 0.1;
+        if (!this.isSpectator && !this.physics.inBusId && (dx * dx + dz * dz) < 1.45 * 1.45 && Math.abs(p.y - (this.physics.y + 1.0)) < 2.2) {
+          this._attemptPickup(p.id, p.kind, true);
+        }
       }
 
       // Smoothly interpolate Remote Avatars

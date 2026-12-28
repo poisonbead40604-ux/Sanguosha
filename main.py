@@ -674,6 +674,7 @@ def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 2.5):
             if room.code in MANHUNT_ROOMS and room.phase == "gameover":
                 if room._loop_task and not room._loop_task.done():
                     room._loop_task.cancel()
+                room._loop_task = None
                 room.return_to_lobby()
                 await broadcast_manhunt(room)
         except asyncio.CancelledError:
@@ -708,7 +709,7 @@ def _schedule_empty_cleanup(code: str, grace_sec: float = 120.0):
 
 
 def _ensure_manhunt_loop(room: ManhuntRoom):
-    if room._loop_task and not room._loop_task.done():
+    if room._loop_task and not room._loop_task.done() and not getattr(room._loop_task, "cancelling", lambda: 0)():
         return
 
     async def _loop():
@@ -732,6 +733,9 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
                     print(f"[manhunt loop error in {room.code}]: {exc}")
         except asyncio.CancelledError:
             pass
+        finally:
+            if room._loop_task is asyncio.current_task():
+                room._loop_task = None
 
     room._loop_task = asyncio.create_task(_loop())
 
@@ -835,6 +839,8 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 continue
 
             if action == "move":
+                if room.phase == "playing":
+                    _ensure_manhunt_loop(room)
                 major = room.update_player_state(player_id, data)
                 if major:
                     if room.phase == "gameover":
@@ -904,7 +910,12 @@ async def ws_manhunt_endpoint(ws: WebSocket):
             elif action == "toggle_door":
                 room.toggle_door(player_id, str(data.get("door_id", "")))
             elif action == "pickup":
-                err = room.pickup_item(player_id, str(data.get("pickup_id", "")))
+                err = room.pickup_item(
+                    player_id,
+                    str(data.get("pickup_id", "")),
+                    px=data.get("x"),
+                    pz=data.get("z"),
+                )
             elif action == "reload_battery":
                 err = room.reload_battery(player_id)
             elif action == "use_powerup":
@@ -924,6 +935,7 @@ async def ws_manhunt_endpoint(ws: WebSocket):
             elif action == "rematch":
                 if room._loop_task and not room._loop_task.done():
                     room._loop_task.cancel()
+                room._loop_task = None
                 prev = MANHUNT_RETURN_TASKS.pop(room.code, None)
                 if prev and not prev.done():
                     prev.cancel()
@@ -1280,6 +1292,7 @@ async def ws_kitchen_endpoint(ws: WebSocket):
             if action == "return_lobby":
                 if room._loop_task and not room._loop_task.done():
                     room._loop_task.cancel()
+                room._loop_task = None
                 room.return_to_lobby()
                 await broadcast_kitchen(room)
                 continue
