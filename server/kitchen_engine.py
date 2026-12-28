@@ -859,12 +859,15 @@ class KitchenRoom:
                 return ch
         return self.chefs[p.seat % len(self.chefs)]
 
-    def handle_input(self, pid: str, data: dict):
+    def handle_input(self, pid: str, data: dict) -> bool:
+        """Process player input; returns True if an immediate broadcast should fire (0ms tick wait!)."""
         if self.phase != "playing":
-            return
+            return False
         p = self.get_player(pid)
         if not p:
-            return
+            return False
+
+        urgent = False
 
         if data.get("swap") and len(self.players) < len(self.chefs):
             taken = {pl.active_chef_idx for pl in self.players if pl.id != pid}
@@ -874,12 +877,12 @@ class KitchenRoom:
                     p.active_chef_idx = cand
                     break
             self._push_event("swap", seat=p.seat, chef=p.active_chef_idx)
-            return
+            return True
 
         chef_slot = data.get("chef_idx")
         chef = self._chef_for_player(pid, int(chef_slot) if chef_slot is not None else None)
         if not chef:
-            return
+            return False
 
         if "dx" in data and "dz" in data:
             dx = max(-1.0, min(1.0, float(data.get("dx", 0.0))))
@@ -895,13 +898,20 @@ class KitchenRoom:
                 chef.facing_z = dz / mag
 
         if "action_held" in data:
-            chef.action_held = bool(data["action_held"])
+            new_held = bool(data["action_held"])
+            if new_held != chef.action_held:
+                urgent = True
+            chef.action_held = new_held
         if data.get("dash"):
             self._trigger_dash(chef)
+            urgent = True
         if data.get("grab"):
             self._trigger_grab_or_place(chef)
+            urgent = True
         if data.get("throw"):
             self._trigger_throw(chef)
+            urgent = True
+        return urgent
 
     def _trigger_dash(self, chef: ChefActor):
         if chef.dash_cd > 0 or chef.dash_timer > 0:
@@ -1177,13 +1187,219 @@ class KitchenRoom:
                     best_dist = d
         return best_i, best_dist
 
+    def _explain_combine_failure(self, container: dict, item: dict) -> str | None:
+        """Returns a clear short hint if the player tried to put an incompatible item in a pot/pan/plate."""
+        ckind = container["kind"]
+        ikind = item["kind"]
+        if ckind in ("pot", "pan") and container.get("burnt"):
+            return "🔥 BURNT · TRASH!"
+        if ckind == "pot":
+            if ikind in CHOPPABLE:
+                return "🔪 CHOP FIRST!"
+            if ikind in FRY_INGREDIENTS:
+                return "🍳 USE FRY PAN!"
+            if ikind in ("bun", "nori", "lettuce_chopped", "fish_chopped", "cucumber_chopped"):
+                return "🍽️ PUT ON PLATE!"
+            if container.get("cooked_soup"):
+                return "✅ READY · PLATE!"
+            if len(container["contents"]) >= 3 or (container["contents"] and container["contents"][0] in BOIL_SOLO_INGREDIENTS):
+                return "🍲 POT FULL!"
+            if container["contents"] and ikind.endswith("_chopped") and container["contents"][0] != ikind:
+                return "🥣 SAME VEGGIE ONLY!"
+        elif ckind == "pan":
+            if ikind in ("meat", "mushroom"):
+                return "🔪 CHOP FIRST!"
+            if ikind in BOIL_SOLO_INGREDIENTS or ikind in ("onion", "tomato", "onion_chopped", "tomato_chopped"):
+                return "🍲 USE BOIL POT!"
+            if container.get("cooked_item"):
+                return "✅ READY · PLATE!"
+            if len(container["contents"]) >= 1:
+                return "🍳 PAN FULL!"
+        elif ckind == "plate":
+            if container.get("dirty"):
+                return "🫧 WASH PLATE FIRST!"
+            if ikind in CHOPPABLE:
+                return "🔪 CHOP FIRST!"
+            if ikind in ("onion_chopped", "tomato_chopped", "mushroom_chopped", "rice", "pasta"):
+                return "🍲 COOK IN POT!"
+            if ikind == "meat_chopped":
+                return "🍳 FRY IN PAN!"
+        return None
+
+    def _can_combine_into_container(self, container: dict, item: dict) -> bool:
+        """Pure check without mutating state (for smart cone target prioritization)."""
+        if not container or not item:
+            return False
+        ckind = container["kind"]
+        ikind = item["kind"]
+        if ckind == "pot":
+            if container.get("burnt"):
+                return False
+            if ikind in BOIL_SOLO_INGREDIENTS and len(container["contents"]) == 0:
+                return True
+            if ikind.endswith("_chopped"):
+                base = ikind.replace("_chopped", "")
+                if base in SOUP_INGREDIENTS and len(container["contents"]) < 3:
+                    if not container["contents"] or container["contents"][0] == ikind:
+                        return True
+            return False
+        if ckind == "pan":
+            if container.get("burnt"):
+                return False
+            return ikind in FRY_INGREDIENTS and len(container["contents"]) == 0
+        if ckind == "plate" and not container.get("dirty"):
+            return _can_add_to_plate(container, ikind)
+        return False
+
+    def _try_smart_combine(self, chef: ChefActor, primary_tile: dict | None) -> bool:
+        """Bulletproof Ingredient <-> Pot/Pan/Plate combining across stoves, counters, crates & floor!"""
+        held = chef.holding
+        if not held:
+            return False
+
+        # Case A: Chef is holding an INGREDIENT -> find compatible Pot, Pan, or Plate in front!
+        if held["kind"] not in ("pot", "pan", "plate", "extinguisher"):
+            # 1. Exact primary tile first
+            if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] in ("pot", "pan", "plate"):
+                if self._try_combine_into_container(primary_tile["item"], held):
+                    chef.holding = None
+                    return True
+            # 2. Generous front cone scan for ANY compatible Pot/Pan/Plate (fixes 10-15 deg missed-stove bugs!)
+            best_t = None
+            best_sc = 999.0
+            for t in self.tiles.values():
+                if not t["item"] or t["item"]["kind"] not in ("pot", "pan", "plate"):
+                    continue
+                if not self._can_combine_into_container(t["item"], held):
+                    continue
+                dx = (t["c"] + 0.5) - chef.x
+                dz = (t["r"] + 0.5) - chef.z
+                d = math.hypot(dx, dz)
+                if d <= 1.32:
+                    dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                    if dot >= 0.22:
+                        sc = d - dot * 0.45
+                        if sc < best_sc:
+                            best_sc = sc
+                            best_t = t
+            if best_t and self._try_combine_into_container(best_t["item"], held):
+                chef.holding = None
+                return True
+            # 3. Also allow dropping into a compatible Pot/Pan/Plate sitting on the FLOOR!
+            for fi in self.floor_items:
+                if fi["item"]["kind"] in ("pot", "pan", "plate"):
+                    if math.hypot(fi["x"] - chef.x, fi["z"] - chef.z) <= 1.32:
+                        if self._try_combine_into_container(fi["item"], held):
+                            chef.holding = None
+                            return True
+            # 4. If primary tile IS a pot/pan/plate that rejected the item, emit clear helpful hint!
+            if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] in ("pot", "pan", "plate"):
+                msg = self._explain_combine_failure(primary_tile["item"], held)
+                if msg:
+                    self._push_event("hint", x=primary_tile["c"] + 0.5, z=primary_tile["r"] + 0.5, text=msg)
+                    return True
+            return False
+
+        # Case B: Chef is holding a POT, PAN, or PLATE -> scoop compatible loose ingredient from counter or floor!
+        if held["kind"] in ("pot", "pan", "plate"):
+            if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] not in ("pot", "pan", "plate", "extinguisher"):
+                if self._try_combine_into_container(held, primary_tile["item"]):
+                    primary_tile["item"] = None
+                    return True
+            best_t = None
+            best_sc = 999.0
+            for t in self.tiles.values():
+                if not t["item"] or t["item"]["kind"] in ("pot", "pan", "plate", "extinguisher"):
+                    continue
+                if not self._can_combine_into_container(held, t["item"]):
+                    continue
+                dx = (t["c"] + 0.5) - chef.x
+                dz = (t["r"] + 0.5) - chef.z
+                d = math.hypot(dx, dz)
+                if d <= 1.30:
+                    dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                    if dot >= 0.25:
+                        sc = d - dot * 0.45
+                        if sc < best_sc:
+                            best_sc = sc
+                            best_t = t
+            if best_t and self._try_combine_into_container(held, best_t["item"]):
+                best_t["item"] = None
+                return True
+            # Floor ingredient scoop into held pot/pan/plate (works even near counters!)
+            for idx_fi, fi in enumerate(self.floor_items):
+                if fi["item"]["kind"] not in ("pot", "pan", "plate", "extinguisher"):
+                    if math.hypot(fi["x"] - chef.x, fi["z"] - chef.z) <= 1.25:
+                        if self._try_combine_into_container(held, fi["item"]):
+                            self.floor_items.pop(idx_fi)
+                            return True
+            return False
+
+        return False
+
+    def _get_highlight_tile_coords(self, chef: ChefActor) -> list[int] | None:
+        """Returns the exact [c, r] tile that pressing Grab will target so 3D highlight matches 100%."""
+        primary = self._get_target_tile(chef)
+        held = chef.holding
+        if held:
+            # Mirror exact priority of _try_auto_plate & _try_smart_combine
+            if held["kind"] in ("pot", "pan") and self._is_cookware_ready(held):
+                if primary and ((primary["item"] and primary["item"]["kind"] == "plate" and not primary["item"].get("dirty")) or (primary["type"] == "sink" and primary["clean_stack"] > 0 and primary["item"] is None)):
+                    return [primary["c"], primary["r"]]
+                best_t, best_sc = None, 999.0
+                for t in self.tiles.values():
+                    if t["type"] in ("floor", "gap"): continue
+                    ok = (t["item"] and t["item"]["kind"] == "plate" and not t["item"].get("dirty")) or (t["type"] == "sink" and t["clean_stack"] > 0 and t["item"] is None)
+                    if not ok: continue
+                    dx, dz = (t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z
+                    d = math.hypot(dx, dz)
+                    if d <= 1.32:
+                        dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                        if dot >= 0.22 and (d - dot * 0.45) < best_sc:
+                            best_sc, best_t = d - dot * 0.45, t
+                if best_t: return [best_t["c"], best_t["r"]]
+            elif held["kind"] == "plate" and not held.get("dirty"):
+                if primary and primary["item"] and primary["item"]["kind"] in ("pot", "pan") and self._is_cookware_ready(primary["item"]):
+                    return [primary["c"], primary["r"]]
+                best_t, best_sc = None, 999.0
+                for t in self.tiles.values():
+                    if not t["item"] or t["item"]["kind"] not in ("pot", "pan") or not self._is_cookware_ready(t["item"]): continue
+                    dx, dz = (t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z
+                    d = math.hypot(dx, dz)
+                    if d <= 1.32:
+                        dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                        if dot >= 0.22 and (d - dot * 0.45) < best_sc:
+                            best_sc, best_t = d - dot * 0.45, t
+                if best_t: return [best_t["c"], best_t["r"]]
+            elif held["kind"] not in ("pot", "pan", "plate", "extinguisher"):
+                if primary and primary["item"] and self._can_combine_into_container(primary["item"], held):
+                    return [primary["c"], primary["r"]]
+                best_t, best_sc = None, 999.0
+                for t in self.tiles.values():
+                    if not t["item"] or not self._can_combine_into_container(t["item"], held): continue
+                    dx, dz = (t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z
+                    d = math.hypot(dx, dz)
+                    if d <= 1.32:
+                        dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                        if dot >= 0.22 and (d - dot * 0.45) < best_sc:
+                            best_sc, best_t = d - dot * 0.45, t
+                if best_t: return [best_t["c"], best_t["r"]]
+        if primary and primary["type"] not in ("floor", "gap"):
+            return [primary["c"], primary["r"]]
+        return None
+
     def _trigger_grab_or_place(self, chef: ChefActor):
         tile = self._get_target_tile(chef)
         fi_idx, fi_dist = self._find_nearest_floor_item(chef, 1.25)
 
-        # 0. PRIORITY: Pouring/Plating out of a ready Pot/Pan onto a Plate (works on stove, counter, sink, crate, OR floor!)
+        # 0a. PRIORITY: Pouring/Plating out of a ready Pot/Pan onto a Plate (works on stove, counter, sink, crate, OR floor!)
         if chef.holding is not None and chef.holding["kind"] in ("pot", "pan", "plate"):
             if self._try_auto_plate(chef, tile):
+                return
+
+        # 0b. PRIORITY: Smart Ingredient <-> Pot/Pan/Plate combining across all stations & floor (with clear hints!)
+        if chef.holding is not None:
+            if self._try_smart_combine(chef, tile):
                 return
 
         # 1. Hands empty: reliably pick up ground items whether facing open floor, near a wall, or facing an empty counter!
@@ -1412,40 +1628,62 @@ class KitchenRoom:
             if not chef.action_held:
                 continue
             tile = self._get_target_tile(chef)
-            if not tile:
-                continue
 
             if chef.holding and chef.holding["kind"] == "extinguisher":
                 chef.spraying = True
                 for t in self.tiles.values():
                     if t["fire"] > 0:
                         d = math.hypot((t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z)
-                        if d < 2.1:
+                        if d < 2.2:
                             t["fire"] = max(0.0, t["fire"] - dt / EXTINGUISH_TIME)
                             if t["fire"] == 0.0:
                                 self._push_event("fire_out", x=t["c"] + 0.5, z=t["r"] + 0.5)
                 continue
 
-            if chef.holding is None and tile["type"] == "chop" and tile["item"] is not None:
-                it = tile["item"]
-                if it["kind"] in CHOPPABLE:
+            if chef.holding is None:
+                # Find chopping board (exact target first, or generous front-cone fallback!)
+                chop_t = tile if (tile and tile["type"] == "chop" and tile["item"] and tile["item"]["kind"] in CHOPPABLE) else None
+                if not chop_t:
+                    best_sc = 999.0
+                    for t in self.tiles.values():
+                        if t["type"] == "chop" and t["item"] and t["item"]["kind"] in CHOPPABLE:
+                            dx, dz = (t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z
+                            d = math.hypot(dx, dz)
+                            if d <= 1.28:
+                                dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                                if dot >= 0.25 and (d - dot * 0.45) < best_sc:
+                                    best_sc, chop_t = d - dot * 0.45, t
+                if chop_t:
+                    it = chop_t["item"]
                     chef.chopping = True
                     it["chop"] = min(1.0, it.get("chop", 0.0) + dt / CHOP_TIME)
                     if it["chop"] >= 1.0:
                         it["kind"] = f"{it['kind']}_chopped"
                         it["chop"] = 1.0
-                        self._push_event("chop_done", x=tile["c"] + 0.5, z=tile["r"] + 0.5)
-                continue
+                        self._push_event("chop_done", x=chop_t["c"] + 0.5, z=chop_t["r"] + 0.5)
+                    continue
 
-            if chef.holding is None and tile["type"] == "sink" and tile["dirty_stack"] > 0:
-                chef.washing = True
-                tile["wash"] = min(1.0, tile["wash"] + dt / WASH_TIME)
-                if tile["wash"] >= 1.0:
-                    tile["wash"] = 0.0
-                    tile["dirty_stack"] -= 1
-                    tile["clean_stack"] += 1
-                    self._push_event("wash_done", x=tile["c"] + 0.5, z=tile["r"] + 0.5)
-                continue
+                # Find sink with dirty plates (exact target first, or generous front-cone fallback!)
+                wash_t = tile if (tile and tile["type"] == "sink" and tile["dirty_stack"] > 0) else None
+                if not wash_t:
+                    best_sc = 999.0
+                    for t in self.tiles.values():
+                        if t["type"] == "sink" and t["dirty_stack"] > 0:
+                            dx, dz = (t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z
+                            d = math.hypot(dx, dz)
+                            if d <= 1.28:
+                                dot = (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d)
+                                if dot >= 0.25 and (d - dot * 0.45) < best_sc:
+                                    best_sc, wash_t = d - dot * 0.45, t
+                if wash_t:
+                    chef.washing = True
+                    wash_t["wash"] = min(1.0, wash_t["wash"] + dt / WASH_TIME)
+                    if wash_t["wash"] >= 1.0:
+                        wash_t["wash"] = 0.0
+                        wash_t["dirty_stack"] -= 1
+                        wash_t["clean_stack"] += 1
+                        self._push_event("wash_done", x=wash_t["c"] + 0.5, z=wash_t["r"] + 0.5)
+                    continue
 
         # =====================================================================
         # RIGID-BODY 3D THROWN ITEMS (Sub-stepped Arc, Counter-Side Ricochets,
@@ -1944,6 +2182,7 @@ class KitchenRoom:
                     "holding": ch.holding,
                     "chopping": ch.chopping, "washing": ch.washing, "spraying": ch.spraying,
                     "dashing": ch.dash_timer > 0,
+                    "tt": self._get_highlight_tile_coords(ch),
                 }
                 for ch in self.chefs
             ],

@@ -553,6 +553,10 @@ function handleKitchenState(snap) {
         sfx.bounce(ev.strength || 0.5);
         scene3d.triggerBounceFX(ev.x, ev.y, ev.z, ev.strength || 0.5);
         break;
+      case 'hint':
+        sfx.hint();
+        spawnPopup(ev.x, ev.z, ev.text || '!', true);
+        break;
       case 'dash':      sfx.dash(); break;
       case 'plop':      sfx.plop(); break;
       case 'pour':      sfx.pour(); break;
@@ -715,6 +719,7 @@ function clearWorldOverlay() {
   lastOrderIdsKey = '';
   lastScoreStr = '';
   lastClockStr = '';
+  lastInputSig = '';
 }
 
 function upsertOverlayEl(seenKeys, key, className, x, y, sig, buildHtml, borderColor = null) {
@@ -978,30 +983,78 @@ function pollGamepads() {
 window.addEventListener('gamepadconnected', () => { refreshPadStatusPill(); refreshControlHints(); });
 window.addEventListener('gamepaddisconnected', () => { refreshPadStatusPill(); refreshControlHints(); });
 
-function sendMovementTick() {
-  if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
+let lastInputSig = '';
+
+function getLocalMoveVectors() {
   const k1 = keybinds.p1;
   const k2 = keybinds.p2;
-
-  if (state.snap.control_mode === 'local2p') {
+  if (state.snap && state.snap.control_mode === 'local2p') {
     const kdx1 = (isDown(k1.right) ? 1 : 0) - (isDown(k1.left) ? 1 : 0);
     const kdz1 = (isDown(k1.down) ? 1 : 0) - (isDown(k1.up) ? 1 : 0);
     const dx1 = Math.abs(padMoveState[0].dx) > 0.1 ? padMoveState[0].dx : kdx1;
     const dz1 = Math.abs(padMoveState[0].dz) > 0.1 ? padMoveState[0].dz : kdz1;
-    sendWS({ action: 'input', chef_idx: 0, dx: dx1, dz: dz1, action_held: !!(isDown(k1.action) || mouseActionHeld || padMoveState[0].actHeld) });
+    const act1 = !!(isDown(k1.action) || mouseActionHeld || padMoveState[0].actHeld);
 
     const kdx2 = (isDown(k2.right) ? 1 : 0) - (isDown(k2.left) ? 1 : 0);
     const kdz2 = (isDown(k2.down) ? 1 : 0) - (isDown(k2.up) ? 1 : 0);
     const dx2 = Math.abs(padMoveState[1].dx) > 0.1 ? padMoveState[1].dx : kdx2;
     const dz2 = Math.abs(padMoveState[1].dz) > 0.1 ? padMoveState[1].dz : kdz2;
-    sendWS({ action: 'input', chef_idx: 1, dx: dx2, dz: dz2, action_held: !!(isDown(k2.action) || isDown('ControlRight') || padMoveState[1].actHeld) });
+    const act2 = !!(isDown(k2.action) || isDown('ControlRight') || padMoveState[1].actHeld);
+    return { mode: 'local2p', dx1, dz1, act1, dx2, dz2, act2 };
+  }
+  const kdx = ((isDown(k1.right) || isDown('ArrowRight')) ? 1 : 0) - ((isDown(k1.left) || isDown('ArrowLeft')) ? 1 : 0);
+  const kdz = ((isDown(k1.down) || isDown('ArrowDown')) ? 1 : 0) - ((isDown(k1.up) || isDown('ArrowUp')) ? 1 : 0);
+  const dx = Math.abs(padMoveState[0].dx) > 0.1 ? padMoveState[0].dx : kdx;
+  const dz = Math.abs(padMoveState[0].dz) > 0.1 ? padMoveState[0].dz : kdz;
+  const act = !!(isDown(k1.action) || isDown('ControlLeft') || mouseActionHeld || padMoveState[0].actHeld);
+  return { mode: 'single', dx, dz, act };
+}
+
+function updateClientPrediction() {
+  scene3d.clearLocalInputs();
+  if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
+  const v = getLocalMoveVectors();
+  if (v.mode === 'local2p') {
+    scene3d.setLocalInput(0, v.dx1, v.dz1);
+    scene3d.setLocalInput(1, v.dx2, v.dz2);
   } else {
-    const kdx = ((isDown(k1.right) || isDown('ArrowRight')) ? 1 : 0) - ((isDown(k1.left) || isDown('ArrowLeft')) ? 1 : 0);
-    const kdz = ((isDown(k1.down) || isDown('ArrowDown')) ? 1 : 0) - ((isDown(k1.up) || isDown('ArrowUp')) ? 1 : 0);
-    const dx = Math.abs(padMoveState[0].dx) > 0.1 ? padMoveState[0].dx : kdx;
-    const dz = Math.abs(padMoveState[0].dz) > 0.1 ? padMoveState[0].dz : kdz;
-    const actHeld = !!(isDown(k1.action) || isDown('ControlLeft') || mouseActionHeld || padMoveState[0].actHeld);
-    sendWS({ action: 'input', dx, dz, action_held: actHeld });
+    const myIdx = state.snap.players.length === 1
+      ? state.snap.you_active_chef
+      : (state.snap.chefs.find((c) => c.owner_seat === state.snap.you_seat)?.idx ?? state.snap.you_seat);
+    scene3d.setLocalInput(myIdx, v.dx, v.dz);
+  }
+}
+
+function sendMovementTick(force = false) {
+  if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
+  const v = getLocalMoveVectors();
+  updateClientPrediction();
+
+  if (v.mode === 'local2p') {
+    const sig = `2:${v.dx1.toFixed(2)},${v.dz1.toFixed(2)},${v.act1 ? 1 : 0}|${v.dx2.toFixed(2)},${v.dz2.toFixed(2)},${v.act2 ? 1 : 0}`;
+    if (!force && sig === lastInputSig) return;
+    lastInputSig = sig;
+    sendWS({ action: 'input', chef_idx: 0, dx: v.dx1, dz: v.dz1, action_held: v.act1 });
+    sendWS({ action: 'input', chef_idx: 1, dx: v.dx2, dz: v.dz2, action_held: v.act2 });
+  } else {
+    const sig = `1:${v.dx.toFixed(2)},${v.dz.toFixed(2)},${v.act ? 1 : 0}`;
+    if (!force && sig === lastInputSig) return;
+    lastInputSig = sig;
+    sendWS({ action: 'input', dx: v.dx, dz: v.dz, action_held: v.act });
+  }
+}
+
+function sendAtomicAction(extra, chefIdx = null) {
+  const v = getLocalMoveVectors();
+  updateClientPrediction();
+  if (v.mode === 'local2p') {
+    const slot = chefIdx ?? 0;
+    const dx = slot === 0 ? v.dx1 : v.dx2;
+    const dz = slot === 0 ? v.dz1 : v.dz2;
+    const act = slot === 0 ? v.act1 : v.act2;
+    sendWS({ action: 'input', chef_idx: slot, dx, dz, action_held: act, ...extra });
+  } else {
+    sendWS({ action: 'input', dx: v.dx, dz: v.dz, action_held: v.act, ...extra });
   }
 }
 
@@ -1053,18 +1106,18 @@ window.addEventListener('keydown', (e) => {
   const k2 = keybinds.p2;
 
   if (state.snap.control_mode === 'local2p') {
-    if (code === k1.grab || code === 'KeyE') sendWS({ action: 'input', chef_idx: 0, grab: true });
-    if (code === k1.action) sendWS({ action: 'input', chef_idx: 0, throw: true, action_held: true });
-    if (code === k1.dash) sendWS({ action: 'input', chef_idx: 0, dash: true });
+    if (code === k1.grab || code === 'KeyE') { sendAtomicAction({ grab: true }, 0); return; }
+    if (code === k1.action) { sendAtomicAction({ throw: true, action_held: true }, 0); return; }
+    if (code === k1.dash) { sendAtomicAction({ dash: true }, 0); return; }
 
-    if (code === k2.grab || code === 'Slash') sendWS({ action: 'input', chef_idx: 1, grab: true });
-    if (code === k2.action || code === 'ControlRight') sendWS({ action: 'input', chef_idx: 1, throw: true, action_held: true });
-    if (code === k2.dash) sendWS({ action: 'input', chef_idx: 1, dash: true });
+    if (code === k2.grab || code === 'Slash') { sendAtomicAction({ grab: true }, 1); return; }
+    if (code === k2.action || code === 'ControlRight') { sendAtomicAction({ throw: true, action_held: true }, 1); return; }
+    if (code === k2.dash) { sendAtomicAction({ dash: true }, 1); return; }
   } else {
-    if (code === k1.grab || code === 'KeyE') sendWS({ action: 'input', grab: true });
-    if (code === k1.action || code === 'ControlLeft') sendWS({ action: 'input', throw: true, action_held: true });
-    if (code === k1.dash || code === 'ShiftRight') sendWS({ action: 'input', dash: true });
-    if (code === k1.swap) sendWS({ action: 'input', swap: true });
+    if (code === k1.grab || code === 'KeyE') { sendAtomicAction({ grab: true }); return; }
+    if (code === k1.action || code === 'ControlLeft') { sendAtomicAction({ throw: true, action_held: true }); return; }
+    if (code === k1.dash || code === 'ShiftRight') { sendAtomicAction({ dash: true }); return; }
+    if (code === k1.swap) { sendWS({ action: 'input', swap: true }); return; }
   }
   sendMovementTick();
 });
@@ -1077,16 +1130,16 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => {
   for (const c of Object.keys(downCodes)) downCodes[c] = false;
   mouseActionHeld = false;
-  sendMovementTick();
+  sendMovementTick(true);
 });
 
 canvas.addEventListener('pointerdown', (e) => {
   if (!state.snap || state.snap.phase !== 'playing' || !keybindsModal.classList.contains('hidden')) return;
   if (e.button === 0) {
     mouseActionHeld = true;
-    sendWS({ action: 'input', throw: true, action_held: true });
+    sendAtomicAction({ throw: true, action_held: true });
   } else if (e.button === 2) {
-    sendWS({ action: 'input', grab: true });
+    sendAtomicAction({ grab: true });
   }
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1243,8 +1296,9 @@ function animate(now) {
   pollGamepads();
 
   if (state.snap && state.snap.phase === 'playing') {
+    updateClientPrediction();
     inputAccum += dt;
-    if (inputAccum >= 0.05) {
+    if (inputAccum >= 0.033) {
       inputAccum = 0;
       sendMovementTick();
     }

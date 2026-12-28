@@ -666,6 +666,8 @@ export class KitchenScene3D {
     this.reflector = null;
     this.floorTileMesh = null;
     this.tileVisuals = new Map();
+    this.solidTiles = new Set();
+    this.localInputs = new Map(); // chefIdx -> { dx, dz } for 0ms client-side prediction!
     this.chefMeshes = new Map();
     this.thrownMeshes = new Map();
     this.floorMeshes = new Map();
@@ -747,6 +749,27 @@ export class KitchenScene3D {
     this.reflector = null;
     this.floorTileMesh = null;
     this.tileVisuals.clear();
+    this.solidTiles.clear();
+  }
+
+  setLocalInput(chefIdx, dx, dz) {
+    this.localInputs.set(chefIdx, { dx, dz });
+  }
+
+  clearLocalInputs() {
+    this.localInputs.clear();
+  }
+
+  _isWalkableLocal(x, z) {
+    const r = 0.34;
+    const pts = [[-r, -r], [r, -r], [-r, r], [r, r]];
+    for (const [ox, oz] of pts) {
+      const c = Math.floor(x + ox);
+      const row = Math.floor(z + oz);
+      if (c < 0 || c >= this.cols || row < 0 || row >= this.rows) return false;
+      if (this.solidTiles.has(`${c},${row}`)) return false;
+    }
+    return true;
   }
 
   ensureKitchenBuilt(snap) {
@@ -1064,6 +1087,7 @@ export class KitchenScene3D {
       }
 
       this.tileVisuals.set(`${t.c},${t.r}`, vis);
+      if (t.type !== 'floor') this.solidTiles.add(`${t.c},${t.r}`);
     }
 
     // Stainless Steel Commercial Range Hoods above back-row stoves!
@@ -1465,9 +1489,13 @@ export class KitchenScene3D {
 
     const highlighted = new Set();
     for (const ch of snap.chefs) {
-      const tc = Math.floor(ch.x + ch.fx * 0.68);
-      const tr = Math.floor(ch.z + ch.fz * 0.68);
-      highlighted.add(`${tc},${tr}`);
+      if (ch.tt && ch.tt.length === 2) {
+        highlighted.add(`${ch.tt[0]},${ch.tt[1]}`);
+      } else {
+        const tc = Math.floor(ch.x + ch.fx * 0.68);
+        const tr = Math.floor(ch.z + ch.fz * 0.68);
+        highlighted.add(`${tc},${tr}`);
+      }
     }
 
     let firePosSumX = 0, firePosSumZ = 0, fireCount = 0;
@@ -1554,17 +1582,39 @@ export class KitchenScene3D {
         this.chefMeshes.set(ch.idx, cm);
       }
 
-      const lerpAlpha = 1 - Math.exp(-18 * dt);
-      cm.smoothX += (ch.x - cm.smoothX) * lerpAlpha;
-      cm.smoothZ += (ch.z - cm.smoothZ) * lerpAlpha;
-      const targetYaw = Math.atan2(ch.fx, ch.fz);
+      // 0ms Client-Side Movement & Facing Prediction for locally controlled chef(s)!
+      const loc = this.localInputs.get(ch.idx);
+      const hasLocalMove = loc && Math.hypot(loc.dx, loc.dz) > 0.12;
+      if (loc && !ch.dashing) {
+        if (hasLocalMove) {
+          const mag = Math.hypot(loc.dx, loc.dz);
+          const ndx = mag > 1 ? loc.dx / mag : loc.dx;
+          const ndz = mag > 1 ? loc.dz / mag : loc.dz;
+          const predSpeed = 3.95;
+          const nx = cm.smoothX + ndx * predSpeed * dt;
+          if (this._isWalkableLocal(nx, cm.smoothZ)) cm.smoothX = nx;
+          const nz = cm.smoothZ + ndz * predSpeed * dt;
+          if (this._isWalkableLocal(cm.smoothX, nz)) cm.smoothZ = nz;
+        }
+        // Smooth reconciliation toward authoritative server position (instant snap if large drift)
+        const err = Math.hypot(ch.x - cm.smoothX, ch.z - cm.smoothZ);
+        const corrAlpha = err > 0.85 ? 1.0 : (1 - Math.exp((hasLocalMove ? -11 : -24) * dt));
+        cm.smoothX += (ch.x - cm.smoothX) * corrAlpha;
+        cm.smoothZ += (ch.z - cm.smoothZ) * corrAlpha;
+      } else {
+        const lerpAlpha = 1 - Math.exp((ch.dashing ? -30 : -22) * dt);
+        cm.smoothX += (ch.x - cm.smoothX) * lerpAlpha;
+        cm.smoothZ += (ch.z - cm.smoothZ) * lerpAlpha;
+      }
+
+      const targetYaw = hasLocalMove ? Math.atan2(loc.dx, loc.dz) : Math.atan2(ch.fx, ch.fz);
       const diff = Math.atan2(Math.sin(targetYaw - cm.smoothYaw), Math.cos(targetYaw - cm.smoothYaw));
-      cm.smoothYaw += diff * (1 - Math.exp(-16 * dt));
+      cm.smoothYaw += diff * (1 - Math.exp((hasLocalMove ? -34 : -24) * dt));
 
       cm.root.position.set(cm.smoothX, 0, cm.smoothZ);
       cm.root.rotation.y = cm.smoothYaw;
 
-      const spd = Math.hypot(ch.vx, ch.vz);
+      const spd = hasLocalMove ? 3.95 : Math.hypot(ch.vx, ch.vz);
       if (spd > 0.3) {
         cm.walkPhase += dt * (ch.dashing ? 24 : 14);
         cm.body.position.y = Math.abs(Math.sin(cm.walkPhase)) * 0.11;

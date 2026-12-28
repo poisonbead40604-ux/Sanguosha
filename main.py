@@ -1123,7 +1123,7 @@ def _ensure_kitchen_loop(room: KitchenRoom):
         last_t = time.time()
         try:
             while room.phase == "playing" and room.code in KITCHEN_ROOMS:
-                await asyncio.sleep(0.05)  # Silky 20 Hz authoritative kitchen tick!
+                await asyncio.sleep(0.033)  # Crisp 30 Hz authoritative kitchen tick!
                 try:
                     now = time.time()
                     dt = min(0.12, max(0.0, now - last_t))
@@ -1245,7 +1245,9 @@ async def ws_kitchen_endpoint(ws: WebSocket):
                 continue
 
             if action == "input":
-                room.handle_input(player_id, data)
+                if room.handle_input(player_id, data):
+                    await broadcast_kitchen(room)
+                    room.events.clear()
                 continue
 
     except WebSocketDisconnect:

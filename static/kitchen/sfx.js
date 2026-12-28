@@ -53,6 +53,7 @@ class KitchenSFX {
   fireStart() { this.tone(540, 0.14, 'sawtooth', 0.14, 240); this.tone(760, 0.16, 'sawtooth', 0.12, 300, 0.12); }
   fireOut()   { this.tone(420, 0.10, 'sine', 0.12, 680); }
   burnBeep()  { this.tone(980, 0.06, 'square', 0.07); }
+  hint()      { this.tone(280, 0.055, 'triangle', 0.09, 210); }
   tickWarn()  { this.tone(740, 0.05, 'triangle', 0.09); }
 
   serveOk(mult = 1) {
