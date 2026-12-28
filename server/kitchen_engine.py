@@ -997,14 +997,11 @@ class KitchenRoom:
         if item["kind"] == "pot":
             if item.get("cooked_soup"):
                 return True
-            # Safeguard if cook reached 1.0 with full contents
             if item.get("cook", 0.0) >= 1.0 and item.get("contents"):
                 first_ing = item["contents"][0]
                 is_solo = first_ing in BOIL_SOLO_INGREDIENTS
-                needed = 1 if is_solo else 3
-                if len(item["contents"]) == needed:
-                    item["cooked_soup"] = f"{first_ing}_cooked" if is_solo else f"{first_ing.replace('_chopped', '')}_soup_cooked"
-                    return True
+                item["cooked_soup"] = f"{first_ing}_cooked" if is_solo else f"{first_ing.replace('_chopped', '')}_soup_cooked"
+                return True
         if item["kind"] == "pan":
             if item.get("cooked_item"):
                 return True
@@ -1047,10 +1044,6 @@ class KitchenRoom:
         if cookware["kind"] == "pot":
             if not cookware["contents"]:
                 return "🍲 POT IS EMPTY!"
-            first_ing = cookware["contents"][0]
-            if first_ing not in BOIL_SOLO_INGREDIENTS and len(cookware["contents"]) < 3:
-                need = 3 - len(cookware["contents"])
-                return f"➕ ADD {need} MORE!"
             if not self._is_cookware_ready(cookware):
                 return "⏳ STILL COOKING!"
             if cookware.get("cooked_soup", "").endswith("_soup_cooked") and len(plate["items"]) > 0:
@@ -2061,16 +2054,13 @@ class KitchenRoom:
             if it["kind"] == "pot" and len(it["contents"]) > 0 and not it["burnt"]:
                 first_ing = it["contents"][0]
                 is_solo_boil = first_ing in BOIL_SOLO_INGREDIENTS
-                needed = 1 if is_solo_boil else 3
-                # Fractional cap: 1/3 veggies stops at 33%, 2/3 stops at 67%, ONLY 3/3 reaches 100% DONE!
-                max_cook = 1.0 if is_solo_boil else (len(it["contents"]) / 3.0)
-                if it["cook"] < max_cook:
+                if it["cook"] < 1.0:
                     dur = COOK_BOIL_SOLO_TIME if is_solo_boil else COOK_SOUP_TIME
-                    it["cook"] = min(max_cook, it["cook"] + dt / dur)
-                    if it["cook"] >= 1.0 and len(it["contents"]) == needed and not it.get("cooked_soup"):
+                    it["cook"] = min(1.0, it["cook"] + dt / dur)
+                    if it["cook"] >= 1.0 and not it.get("cooked_soup"):
                         it["cooked_soup"] = f"{first_ing}_cooked" if is_solo_boil else f"{first_ing.replace('_chopped', '')}_soup_cooked"
                         self._push_event("cook_done", x=t["c"] + 0.5, z=t["r"] + 0.5)
-                elif len(it["contents"]) == needed:
+                else:
                     if not it.get("cooked_soup"):
                         it["cooked_soup"] = f"{first_ing}_cooked" if is_solo_boil else f"{first_ing.replace('_chopped', '')}_soup_cooked"
                         self._push_event("cook_done", x=t["c"] + 0.5, z=t["r"] + 0.5)

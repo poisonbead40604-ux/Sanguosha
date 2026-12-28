@@ -789,16 +789,12 @@ function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = fals
   }
 
   const stateCls = isReady ? 'w-bubble ready' : (!onStove ? 'w-bubble no-heat' : 'w-bubble');
-  const full = it.contents.length >= maxSlots;
-  const needMore = Math.max(0, maxSlots - it.contents.length);
-  const bSig = `${stateCls}:${contentsKey}:${full ? 1 : 0}:${isReady ? 1 : 0}`;
+  const bSig = `${stateCls}:${contentsKey}:${isReady ? 1 : 0}`;
   upsertOverlayEl(seenKeys, `${baseKey}:b`, stateCls, pt.x, pt.y, bSig, () => {
     const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-    const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(needMore);
     if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">DONE · PLATE!</span>`;
-    if (!onStove) return `${icons}${empties} <span class="w-tag-mini cold">STOVE!</span>`;
-    if (full) return `${icons}<span class="w-tag-mini">COOKING</span>`;
-    return `${icons}${empties}<span class="w-tag-mini cold">+${needMore} MORE</span>`;
+    if (!onStove) return `${icons} <span class="w-tag-mini cold">STOVE!</span>`;
+    return `${icons} <span class="w-tag-mini">COOKING</span>`;
   });
 
   if (it.cook > 0 && !isReady) {
