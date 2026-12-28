@@ -564,7 +564,10 @@ function handleKitchenState(snap) {
       case 'sizzle':    sfx.sizzle(); break;
       case 'chop_done': sfx.chopDone(); break;
       case 'wash_done': sfx.washDone(); break;
-      case 'cook_done': sfx.cookDone(); break;
+      case 'cook_done':
+        sfx.cookDone();
+        spawnPopup(ev.x, ev.z, '✅ DONE!', false);
+        break;
       case 'trash':     sfx.trash(); break;
       case 'fire_start': sfx.fireStart(); break;
       case 'fire_out':  sfx.fireOut(); break;
@@ -772,12 +775,13 @@ function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = fals
   const isReady = Boolean(it.cooked_soup || it.cooked_item);
   const contentsKey = it.contents.join(',');
 
-  if (it.burn > 0.18) {
+  // Only show BURN warning after 50% of the generous 16s grace window (~8 full seconds of pure green DONE!)
+  if (it.burn > 0.50) {
     burningFlag = true;
     const bSig = `burn:${contentsKey}`;
     upsertOverlayEl(seenKeys, `${baseKey}:b`, 'w-bubble burn-warn', pt.x, pt.y, bSig, () => {
       const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-      return `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">BURN!</span>`;
+      return `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">DONE · PLATE!</span>`;
     });
     const pct = Math.round(it.burn * 100);
     upsertOverlayEl(seenKeys, `${baseKey}:p`, 'w-progress warn', pt.x, pt.y - 28, `bp:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%"></div>`);
@@ -786,18 +790,19 @@ function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = fals
 
   const stateCls = isReady ? 'w-bubble ready' : (!onStove ? 'w-bubble no-heat' : 'w-bubble');
   const full = it.contents.length >= maxSlots;
-  const bSig = `${stateCls}:${contentsKey}:${full ? 1 : 0}`;
+  const needMore = Math.max(0, maxSlots - it.contents.length);
+  const bSig = `${stateCls}:${contentsKey}:${full ? 1 : 0}:${isReady ? 1 : 0}`;
   upsertOverlayEl(seenKeys, `${baseKey}:b`, stateCls, pt.x, pt.y, bSig, () => {
     const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-    const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(Math.max(0, maxSlots - it.contents.length));
-    if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">PLATE!</span>`;
+    const empties = '<span style="opacity:0.45;font-size:13px;">○</span>'.repeat(needMore);
+    if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">DONE · PLATE!</span>`;
     if (!onStove) return `${icons}${empties} <span class="w-tag-mini cold">STOVE!</span>`;
     if (full) return `${icons}<span class="w-tag-mini">COOKING</span>`;
-    return `${icons}${empties}<span class="w-tag-mini cold">${it.contents.length}/${maxSlots}</span>`;
+    return `${icons}${empties}<span class="w-tag-mini cold">+${needMore} MORE</span>`;
   });
 
-  if (it.cook > 0 && it.cook < 1) {
-    const pct = Math.round(it.cook * 100);
+  if (it.cook > 0 && !isReady) {
+    const pct = Math.min(99, Math.round(it.cook * 100));
     upsertOverlayEl(seenKeys, `${baseKey}:p`, 'w-progress', pt.x, pt.y - 28, `cp:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%"></div>`);
   }
   return burningFlag;
