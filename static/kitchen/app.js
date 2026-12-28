@@ -771,17 +771,23 @@ function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = fals
   }
 
   const isSolo = it.contents[0] === 'rice' || it.contents[0] === 'pasta';
-  const maxSlots = (it.kind === 'pot' && !isSolo) ? 3 : 1;
   const isReady = Boolean(it.cooked_soup || it.cooked_item);
-  const contentsKey = it.contents.join(',');
+  const extras = it.extra_items || [];
+  const allDisplay = isReady
+    ? [it.cooked_soup || it.cooked_item, ...extras]
+    : it.contents;
+  const contentsKey = allDisplay.join(',');
+  const doneLabel = (it.cooked_soup && it.cooked_soup.endsWith('_soup_cooked')) || extras.length > 0
+    ? 'DONE · SERVE!'
+    : 'DONE!';
 
   // Only show BURN warning after 50% of the generous 16s grace window (~8 full seconds of pure green DONE!)
   if (it.burn > 0.50) {
     burningFlag = true;
     const bSig = `burn:${contentsKey}`;
     upsertOverlayEl(seenKeys, `${baseKey}:b`, 'w-bubble burn-warn', pt.x, pt.y, bSig, () => {
-      const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-      return `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">DONE · PLATE!</span>`;
+      const icons = allDisplay.map((x) => ingredientSVG(x, 18)).join('');
+      return `⚠️ ${icons} <span class="w-tag-mini" style="background:#dc2626;color:#fff;">${doneLabel}</span>`;
     });
     const pct = Math.round(it.burn * 100);
     upsertOverlayEl(seenKeys, `${baseKey}:p`, 'w-progress warn', pt.x, pt.y - 28, `bp:${pct}`, () => `<div class="w-progress-fill" style="width:${pct}%"></div>`);
@@ -791,8 +797,8 @@ function upsertCookwareOverlay(seenKeys, baseKey, it, pt, onStove, onFire = fals
   const stateCls = isReady ? 'w-bubble ready' : (!onStove ? 'w-bubble no-heat' : 'w-bubble');
   const bSig = `${stateCls}:${contentsKey}:${isReady ? 1 : 0}`;
   upsertOverlayEl(seenKeys, `${baseKey}:b`, stateCls, pt.x, pt.y, bSig, () => {
-    const icons = it.contents.map((x) => ingredientSVG(x, 18)).join('');
-    if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">DONE · PLATE!</span>`;
+    const icons = allDisplay.map((x) => ingredientSVG(x, 18)).join('');
+    if (isReady) return `✅ ${icons} <span class="w-tag-mini ok">${doneLabel}</span>`;
     if (!onStove) return `${icons} <span class="w-tag-mini cold">STOVE!</span>`;
     return `${icons} <span class="w-tag-mini">COOKING</span>`;
   });
@@ -981,8 +987,8 @@ function pollGamepads() {
   });
 }
 
-window.addEventListener('gamepadconnected', () => { refreshPadStatusPill(); refreshControlHints(); });
-window.addEventListener('gamepaddisconnected', () => { refreshPadStatusPill(); refreshControlHints(); });
+window.addEventListener('gamepadconnected', () => { pollGamepads(); refreshPadStatusPill(); refreshControlHints(); });
+window.addEventListener('gamepaddisconnected', () => { pollGamepads(); refreshPadStatusPill(); refreshControlHints(); });
 
 let lastInputSig = '';
 
@@ -1265,12 +1271,16 @@ document.getElementById('btn-mute').addEventListener('click', toggleMute);
 document.getElementById('btn-hud-mute').addEventListener('click', toggleMute);
 
 const refreshGfxButtons = () => {
-  const isUltra = scene3d.quality === 'ultra';
-  document.getElementById('btn-gfx-quality').textContent = isUltra ? '✨ Ultra GFX' : '⚡ Fast GFX';
-  document.getElementById('btn-hud-gfx').textContent = isUltra ? '✨ Ultra' : '⚡ Fast';
+  const q = scene3d.quality;
+  const lobbyLabel = q === 'ultra' ? '✨ Ultra GFX' : q === 'fast' ? '⚡ Fast GFX' : '⚖️ Balanced GFX';
+  const hudLabel = q === 'ultra' ? '✨ Ultra' : q === 'fast' ? '⚡ Fast' : '⚖️ Bal';
+  document.getElementById('btn-gfx-quality').textContent = lobbyLabel;
+  document.getElementById('btn-hud-gfx').textContent = hudLabel;
 };
 const toggleGfx = () => {
-  scene3d.setQuality(scene3d.quality === 'ultra' ? 'balanced' : 'ultra');
+  const order = ['fast', 'balanced', 'ultra'];
+  const next = order[(order.indexOf(scene3d.quality) + 1) % order.length];
+  scene3d.setQuality(next);
   refreshGfxButtons();
 };
 document.getElementById('btn-gfx-quality').addEventListener('click', toggleGfx);
@@ -1283,10 +1293,11 @@ renderKitchenGrid();
 refreshControlHints();
 
 // =========================================================================
-// 60 FPS Render & Input Stream Loop
+// 60 FPS Render & Input Stream Loop (Throttled 30Hz DOM World Overlays!)
 // =========================================================================
 let lastT = performance.now();
 let inputAccum = 0;
+let overlayAccum = 0;
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -1294,7 +1305,9 @@ function animate(now) {
   lastT = now;
   const nowSec = now * 0.001;
 
-  pollGamepads();
+  if (activePadCount > 0 || (listeningBind && listeningBind.group === 'pad')) {
+    pollGamepads();
+  }
 
   if (state.snap && state.snap.phase === 'playing') {
     updateClientPrediction();
@@ -1304,7 +1317,11 @@ function animate(now) {
       sendMovementTick();
     }
     scene3d.updateFromState(state.snap, dt, nowSec);
-    renderWorldOverlay(state.snap, nowSec);
+    overlayAccum += dt;
+    if (overlayAccum >= 0.033) {
+      overlayAccum = 0;
+      renderWorldOverlay(state.snap, nowSec);
+    }
     scene3d.render();
   }
 }

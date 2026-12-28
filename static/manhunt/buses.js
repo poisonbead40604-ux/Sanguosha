@@ -364,6 +364,13 @@ export class BusSystem {
     this._lastElapsed = 0;
 
     const M = createSharedTransitMats();
+    this._mats = M;
+    this._envOrig = new Map();
+    for (const m of Object.values(M)) {
+      if (m && m.isMeshStandardMaterial) {
+        this._envOrig.set(m, m.envMapIntensity !== undefined ? m.envMapIntensity : 1.0);
+      }
+    }
     const shelterBatch = new GeoBatcher();
 
     for (const route of BUS_ROUTES) {
@@ -415,6 +422,18 @@ export class BusSystem {
     shelterRoot.matrixAutoUpdate = false;
     shelterBatch.flushTo(shelterRoot, true);
     scene.add(shelterRoot);
+  }
+
+  setRealisticMode(enabled) {
+    const on = !!enabled;
+    if (this._envOrig) {
+      for (const [m, orig] of this._envOrig.entries()) {
+        m.envMapIntensity = on ? orig : 0.0;
+      }
+    }
+    if (this._mats?.beamMat) {
+      this._mats.beamMat.visible = on;
+    }
   }
 
   update(elapsedSec) {

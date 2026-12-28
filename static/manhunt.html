@@ -40,6 +40,7 @@
           <button id="btn-mh-login" type="button" class="pill-btn lang-btn">Sign In</button>
         </div>
         <button id="btn-topbar-leave" type="button" class="pill-btn leave-btn hidden">Leave Room</button>
+        <button id="btn-lobby-gfx-toggle" type="button" class="pill-btn" title="Toggle New Realistic PBR Graphics ON/OFF for Max FPS">✨ Realistic GFX: ON</button>
         <button id="btn-lobby-settings" type="button" class="pill-btn">⚙ Settings</button>
       </div>
     </header>
@@ -196,6 +197,7 @@
       </div>
       <div id="hud-street" class="hud-street">Jasper Ave &amp; 104 St · Downtown Core</div>
       <div class="hud-top-right" style="display:flex; gap:6px; align-items:center;">
+        <button id="btn-hud-gfx-toggle" type="button" class="pill-btn" title="Turn Realistic Graphics OFF if lagging">✨ Realistic</button>
         <button id="btn-open-settings" type="button" class="pill-btn">⚙ Esc</button>
         <button id="btn-hud-leave" type="button" class="pill-btn leave-btn">Leave</button>
       </div>
@@ -400,6 +402,7 @@
             <strong id="set-graphics-val">BALANCED</strong>
           </label>
           <div class="check-row">
+            <label><input id="set-realistic-gfx" type="checkbox" checked /> ✨ Realistic Graphics (HDR Reflections, Wet Roads &amp; Dusk Sky — uncheck for Max FPS)</label>
             <label><input id="set-aim-assist" type="checkbox" checked /> Aim Assist (Forgiving Catch)</label>
             <label><input id="set-invert-y" type="checkbox" /> Invert Y-Axis</label>
             <label><input id="set-muted" type="checkbox" /> Mute Audio</label>

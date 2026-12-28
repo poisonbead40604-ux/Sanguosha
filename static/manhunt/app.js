@@ -223,6 +223,7 @@ class ManhuntApp {
     }
     this.city = new CityWorld(this.scene, seed);
     this.buses = new BusSystem(this.scene, this.city);
+    this._applyGraphicsQuality();
     this.city.updateStreaming(0, -100);
   }
 
@@ -303,26 +304,70 @@ class ManhuntApp {
     }
   }
 
+  _refreshRealisticGfxButtons() {
+    const on = this.settings.data.realisticGraphics !== false;
+    const lobbyBtn = $("btn-lobby-gfx-toggle");
+    const hudBtn = $("btn-hud-gfx-toggle");
+    if (lobbyBtn) lobbyBtn.textContent = on ? "✨ Realistic GFX: ON" : "⚡ Classic GFX (Max FPS)";
+    if (hudBtn) hudBtn.textContent = on ? "✨ Realistic" : "⚡ Classic";
+    const chk = $("set-realistic-gfx");
+    if (chk) chk.checked = on;
+  }
+
+  _toggleRealisticGraphics() {
+    const next = !(this.settings.data.realisticGraphics !== false);
+    this.settings.data.realisticGraphics = next;
+    this.settings.save();
+    this._applyGraphicsQuality();
+    this._refreshRealisticGfxButtons();
+    this._showToast(
+      next ? "✨ Realistic PBR Graphics: ON (HDR Reflections & Wet Roads)" : "⚡ Classic Fast Graphics: ON (Max FPS Mode!)",
+      "info",
+      2.6
+    );
+  }
+
   _applyGraphicsQuality() {
+    const realistic = this.settings.data.realisticGraphics !== false;
     const q = this.settings.data.graphicsQuality || "high";
     const w = window.innerWidth;
     const h = window.innerHeight;
-    // Smart high-DPI pixel fill-rate cap (stays razor-sharp with MSAA while keeping laptops & 4K monitors locked 60+ FPS!)
-    const maxPixels = q === "fast" ? 760000 : q === "high" ? 1650000 : 1150000;
+    // When Realistic Graphics is toggled OFF -> Classic Max-FPS mode (no HDR env, no wet/bump maps, no shadows, tight far plane!)
+    const maxPixels = !realistic ? 800000 : (q === "fast" ? 760000 : q === "high" ? 1650000 : 1150000);
     const rawPixels = w * h;
-    const dprCap = q === "fast" ? 0.85 : q === "high" ? 1.2 : 1.0;
+    const dprCap = !realistic ? 0.9 : (q === "fast" ? 0.85 : q === "high" ? 1.2 : 1.0);
     const scaleForRes = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1.0;
     const pr = Math.max(0.65, Math.min(window.devicePixelRatio || 1, dprCap) * scaleForRes);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = q !== "fast";
+
+    const targetFar = realistic ? 255 : 195;
+    if (this.camera && this.camera.far !== targetFar) {
+      this.camera.far = targetFar;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const useShadows = realistic && q !== "fast";
+    this.renderer.shadowMap.enabled = useShadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.needsUpdate = true;
-    if (this.atmosphere?.sun) {
-      this.atmosphere.sun.castShadow = q !== "fast";
-      if (typeof this.atmosphere.setShadowResolution === "function") {
-        this.atmosphere.setShadowResolution(q === "high" ? 1024 : 768);
+
+    if (this.atmosphere) {
+      if (typeof this.atmosphere.setRealisticMode === "function") {
+        this.atmosphere.setRealisticMode(realistic);
       }
+      if (this.atmosphere.sun) {
+        this.atmosphere.sun.castShadow = useShadows;
+        if (useShadows && typeof this.atmosphere.setShadowResolution === "function") {
+          this.atmosphere.setShadowResolution(q === "high" ? 1024 : 768);
+        }
+      }
+    }
+    if (this.city && typeof this.city.setRealisticMode === "function") {
+      this.city.setRealisticMode(realistic);
+    }
+    if (this.buses && typeof this.buses.setRealisticMode === "function") {
+      this.buses.setRealisticMode(realistic);
     }
   }
 
@@ -924,15 +969,21 @@ class ManhuntApp {
     $("btn-hud-leave").addEventListener("click", () => this._leaveRoom());
     $("btn-settings-leave").addEventListener("click", () => this._leaveRoom());
 
-    // Settings Modal
+    // Settings Modal & 1-Click Realistic Graphics Toggle (Lobby + In-Game HUD + Settings!)
     $("btn-open-settings").addEventListener("click", () => this._openSettings(true));
     $("btn-lobby-settings").addEventListener("click", () => this._openSettings(true));
     $("btn-close-settings").addEventListener("click", () => this._openSettings(false));
+    $("btn-lobby-gfx-toggle").addEventListener("click", () => this._toggleRealisticGraphics());
+    $("btn-hud-gfx-toggle").addEventListener("click", (e) => {
+      e.stopPropagation();
+      this._toggleRealisticGraphics();
+    });
     $("btn-reset-settings").addEventListener("click", () => {
       this.settings.reset();
       sfx.muted = false;
       this.camera.fov = this.settings.data.fov;
       this.camera.updateProjectionMatrix();
+      this._applyGraphicsQuality();
       this._populateSettingsUI();
       this._refreshKeybindHints();
     });
@@ -970,6 +1021,12 @@ class ManhuntApp {
       this.settings.save();
       this._applyGraphicsQuality();
     });
+    $("set-realistic-gfx").addEventListener("change", (e) => {
+      this.settings.data.realisticGraphics = e.target.checked;
+      this.settings.save();
+      this._applyGraphicsQuality();
+      this._refreshRealisticGfxButtons();
+    });
     $("set-aim-assist").addEventListener("change", (e) => {
       this.settings.data.aimAssist = e.target.checked;
       this.settings.save();
@@ -1000,6 +1057,7 @@ class ManhuntApp {
     $("set-bob-val").textContent = `${Math.round(d.headBob * 100)}%`;
     $("set-graphics").value = d.graphicsQuality || "balanced";
     $("set-graphics-val").textContent = (d.graphicsQuality || "balanced").toUpperCase();
+    this._refreshRealisticGfxButtons();
     $("set-aim-assist").checked = this.settings.data.aimAssist !== false;
     $("set-invert-y").checked = !!d.invertY;
     $("set-muted").checked = !!d.muted;

@@ -508,6 +508,9 @@ export class CityWorld {
     this._unitBox = new THREE.BoxGeometry(1, 1, 1);
     this._unitCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 10);
 
+    this.realisticMode = true;
+    this._matOrigState = null;
+
     // 7 distinct district architectural PBR palettes (glass towers reflect the dusk sky!)
     const palettes = [
       ["#2d3f54", "#1b2838", 0.22, 0.62], // f0: Downtown Mirrored Blue-Silver Glass Tower
@@ -1253,14 +1256,41 @@ export class CityWorld {
     });
   }
 
-  // Only re-check streaming when player actually moves >10m (tight 72m radius cuts interior draw calls 70%!)
+  // Live Realistic PBR Graphics Toggle (turns OFF wet road roughness maps, bump maps, HDR reflections & tightens streaming for Max FPS!)
+  setRealisticMode(enabled) {
+    const on = !!enabled;
+    this.realisticMode = on;
+    const allMats = [...Object.values(this.mats || {}), ...(this.facadeMats || [])];
+    if (!this._matOrigState) {
+      this._matOrigState = new Map();
+      for (const m of allMats) {
+        if (!m || !m.isMeshStandardMaterial) continue;
+        this._matOrigState.set(m, {
+          bumpMap: m.bumpMap || null,
+          roughnessMap: m.roughnessMap || null,
+          envMapIntensity: m.envMapIntensity !== undefined ? m.envMapIntensity : 1.0,
+        });
+      }
+    }
+    for (const [m, orig] of this._matOrigState.entries()) {
+      m.bumpMap = on ? orig.bumpMap : null;
+      m.roughnessMap = on ? orig.roughnessMap : null;
+      m.envMapIntensity = on ? orig.envMapIntensity : 0.0;
+      m.needsUpdate = true;
+    }
+    // Force immediate streaming re-check with tighter Classic radius!
+    this._lastStreamX = 99999;
+    this._lastStreamZ = 99999;
+  }
+
+  // Only re-check streaming when player actually moves >10m (tight radius cuts interior draw calls 70%+!)
   updateStreaming(px, pz) {
     if (Math.hypot(px - this._lastStreamX, pz - this._lastStreamZ) < 10.0) return;
     this._lastStreamX = px;
     this._lastStreamZ = pz;
 
-    const STREAM_IN = 74.0;
-    const STREAM_OUT = 94.0;
+    const STREAM_IN = this.realisticMode ? 74.0 : 48.0;
+    const STREAM_OUT = this.realisticMode ? 94.0 : 64.0;
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
       const dist = Math.hypot(px - b.cx, pz - b.cz);

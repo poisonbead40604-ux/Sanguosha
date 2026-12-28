@@ -46,6 +46,7 @@ export const DEFAULT_SETTINGS = {
   fov: 76,             // 60 -> 100
   headBob: 1.0,        // 0.0 -> 1.5
   graphicsQuality: "high", // "fast" | "balanced" | "high"
+  realisticGraphics: true, // Toggle new HDR PBR Reflections, Wet Roads & Dusk Sky ON/OFF live!
   aimAssist: true,     // Forgiving magnetic aim-assist & instant catch!
   invertY: false,
   muted: false,

@@ -59,6 +59,7 @@ export class AtmosphereAndFlashlight {
     this.camera = camera;
     this.renderer = renderer;
 
+    this.realisticMode = true;
     if (renderer) {
       try {
         this.envTex = buildCityDuskEnvMap(renderer);
@@ -159,6 +160,17 @@ export class AtmosphereAndFlashlight {
     this._moonCol = new THREE.Color(0x6d89bd);
   }
 
+  setRealisticMode(enabled) {
+    this.realisticMode = !!enabled;
+    this.scene.environment = this.realisticMode ? (this.envTex || null) : null;
+    this.skyDome.visible = this.realisticMode;
+    this.stars.visible = this.realisticMode;
+    if (!this.realisticMode) {
+      this.sunOrb.visible = false;
+      this.sun.castShadow = false;
+    }
+  }
+
   setShadowResolution(sz) {
     if (this.sun.shadow.mapSize.width !== sz) {
       this.sun.shadow.mapSize.set(sz, sz);
@@ -180,16 +192,19 @@ export class AtmosphereAndFlashlight {
     this.scene.fog.color.copy(this.skyColor);
     this.scene.fog.density = 0.0028 + p * 0.0056;
 
-    this.skyDome.position.set(focusX, 0, focusZ);
-    this.skyDomeMat.opacity = Math.max(0.08, 0.92 * (1 - p * 0.92));
-    this.stars.position.set(focusX, 0, focusZ);
-    this.starMat.opacity = Math.max(0, (p - 0.25) * 1.15);
-
-    if (this.scene.environment) {
-      this.scene.environmentIntensity = 0.84 - p * 0.42;
+    if (this.realisticMode) {
+      this.skyDome.position.set(focusX, 0, focusZ);
+      this.skyDomeMat.opacity = Math.max(0.08, 0.92 * (1 - p * 0.92));
+      this.stars.position.set(focusX, 0, focusZ);
+      this.starMat.opacity = Math.max(0, (p - 0.25) * 1.15);
+      if (this.scene.environment) {
+        this.scene.environmentIntensity = 0.84 - p * 0.42;
+      }
+      this.hemi.intensity = 0.85 - p * 0.62;
+    } else {
+      // Classic Fast Mode: zero sky dome/star/HDR env overdraw + clear readable dusk-to-midnight ambient!
+      this.hemi.intensity = 1.05 - p * 0.66;
     }
-
-    this.hemi.intensity = 0.85 - p * 0.62;
     this.hemi.color.copy(this._duskSun).lerp(this._moonCol, p);
 
     this.sun.intensity = 1.62 - p * 1.24;
@@ -203,7 +218,7 @@ export class AtmosphereAndFlashlight {
       snapZ - 75 + p * 105
     );
     this.sunOrb.position.set(snapX - 150, 50 - p * 90, snapZ - 120);
-    this.sunOrb.visible = p < 0.62;
+    this.sunOrb.visible = this.realisticMode && p < 0.62;
 
     // Zero-allocation flashlight transform update!
     this._fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();

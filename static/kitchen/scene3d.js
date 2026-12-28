@@ -427,6 +427,8 @@ class StaticBatcher {
       const mesh = new THREE.Mesh(merged, bucket.mat);
       mesh.castShadow = bucket.castShadow;
       mesh.receiveShadow = bucket.receiveShadow;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       parentGroup.add(mesh);
     }
     this.buckets.clear();
@@ -436,15 +438,17 @@ class StaticBatcher {
 export class KitchenScene3D {
   constructor(canvas) {
     this.canvas = canvas;
-    this.quality = localStorage.getItem('oc_gfx_quality') || 'ultra';
+    const savedQ = localStorage.getItem('oc_gfx_quality_v2') || 'balanced';
+    this.quality = (savedQ === 'fast' || savedQ === 'ultra') ? savedQ : 'balanced';
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality === 'ultra' ? 1.5 : 1.0));
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = this.quality !== 'fast';
+    this.renderer.shadowMap.autoUpdate = false; // Smart 30Hz shadow updates = 50% less shadow GPU cost!
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.86; // Rich deep Pixar filmic exposure — ZERO whiteout!
@@ -455,18 +459,18 @@ export class KitchenScene3D {
 
     // High-Contrast Dark-Studio HDR Reflection Environment!
     this.envTex = buildHighContrastStudioEnv(this.renderer);
-    this.scene.environment = this.envTex;
+    this.scene.environment = this.quality === 'fast' ? null : this.envTex;
     this.scene.environmentIntensity = 0.68;
 
     this.camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.5, 85);
 
     // Sculpted Cinematic Lighting Rig (Deep Shadows + Warm Golden Key + Cool Rim!)
-    const hemi = new THREE.HemisphereLight(0xffe6c2, 0x26160c, 0.34);
+    const hemi = new THREE.HemisphereLight(0xffe6c2, 0x26160c, 0.38);
     this.scene.add(hemi);
 
     this.sun = new THREE.DirectionalLight(0xffdfb4, 1.38);
     this.sun.position.set(13, 18, 12);
-    this.sun.castShadow = true;
+    this.sun.castShadow = this.quality !== 'fast';
     this._applyShadowQuality();
     this.sun.shadow.camera.near = 2;
     this.sun.shadow.camera.far = 42;
@@ -480,14 +484,16 @@ export class KitchenScene3D {
     rimLight.position.set(-12, 10, -9);
     this.scene.add(rimLight);
 
-    // Dynamic Point Lights for active cooking stoves & roaring kitchen fires!
-    this.fireLight = new THREE.PointLight(0xff5e14, 0, 9.0, 1.7);
-    this.fireLight.position.set(6.5, 2.0, 4);
-    this.scene.add(this.fireLight);
+    // Single Smart Dynamic PointLight (focuses on roaring fires first, else active cooking stoves -> 1 fewer PBR light per pixel!)
+    this.actionLight = new THREE.PointLight(0xff8a2b, 0, 9.0, 1.7);
+    this.actionLight.position.set(5.5, 1.8, 2.0);
+    this.scene.add(this.actionLight);
 
-    this.stoveGlowLight = new THREE.PointLight(0xff8a2b, 0, 7.5, 1.8);
-    this.stoveGlowLight.position.set(4.5, 1.6, 0.8);
-    this.scene.add(this.stoveGlowLight);
+    // Reusable scratch vectors & shared particle material cache (ZERO per-frame GC or shader churn!)
+    this._projVec = new THREE.Vector3();
+    this._rollAxis = new THREE.Vector3();
+    this._particleMats = new Map();
+    this._frameCount = 0;
 
     // Shared High-End PBR Materials (Balanced Specular & Rich Contrast)
     const butcher = makeButcherBlockTextures();
@@ -696,7 +702,11 @@ export class KitchenScene3D {
   }
 
   _applyShadowQuality() {
-    const sz = this.quality === 'ultra' ? 2048 : 1024;
+    const useShadows = this.quality !== 'fast';
+    this.renderer.shadowMap.enabled = useShadows;
+    this.sun.castShadow = useShadows;
+    if (!useShadows) return;
+    const sz = this.quality === 'ultra' ? 1536 : 1024;
     if (this.sun.shadow.mapSize.width !== sz) {
       this.sun.shadow.mapSize.set(sz, sz);
       if (this.sun.shadow.map) {
@@ -704,10 +714,12 @@ export class KitchenScene3D {
         this.sun.shadow.map = null;
       }
     }
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   _applyReflectorQuality() {
     const ultra = this.quality === 'ultra';
+    this.scene.environment = this.quality === 'fast' ? null : this.envTex;
     if (this.reflector) this.reflector.visible = ultra;
     if (this.floorTileMesh && this.floorTileMesh.material) {
       this.floorTileMesh.material.transparent = ultra;
@@ -716,10 +728,19 @@ export class KitchenScene3D {
     }
   }
 
+  _applyPixelRatio(w, h) {
+    // Smart high-DPI pixel fill-rate cap so 1440p/4K/Retina laptops stay locked 60+ FPS!
+    const maxPixels = this.quality === 'fast' ? 780000 : this.quality === 'ultra' ? 1450000 : 1150000;
+    const dprCap = this.quality === 'fast' ? 0.9 : this.quality === 'ultra' ? 1.2 : 1.05;
+    const rawPixels = w * h;
+    const scaleForRes = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1.0;
+    const pr = Math.max(0.65, Math.min(window.devicePixelRatio || 1, dprCap) * scaleForRes);
+    this.renderer.setPixelRatio(pr);
+  }
+
   setQuality(q) {
-    this.quality = q === 'balanced' ? 'balanced' : 'ultra';
-    localStorage.setItem('oc_gfx_quality', this.quality);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality === 'ultra' ? 1.5 : 1.0));
+    this.quality = (q === 'fast' || q === 'ultra') ? q : 'balanced';
+    localStorage.setItem('oc_gfx_quality_v2', this.quality);
     this._applyShadowQuality();
     this._applyReflectorQuality();
     this.resize();
@@ -728,6 +749,7 @@ export class KitchenScene3D {
   resize() {
     const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    this._applyPixelRatio(w, h);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -803,16 +825,18 @@ export class KitchenScene3D {
     // =========================================================================
     const floorGeo = new THREE.PlaneGeometry(this.cols, this.rows);
 
-    // Live mirror plane underneath the floor tiles (512x512 = crisp reflections at <1ms!)
+    // Live mirror plane underneath the floor tiles (384x384 in Ultra = 1.8x faster through glazed ceramic, OFF in Balanced/Fast!)
     try {
       this.reflector = new Reflector(floorGeo, {
         clipBias: 0.004,
-        textureWidth: 512,
-        textureHeight: 512,
+        textureWidth: 384,
+        textureHeight: 384,
         color: 0x9b8c7c, // Warm ceramic mirror tint (never harsh white!)
       });
       this.reflector.rotation.x = -Math.PI / 2;
       this.reflector.position.set(cx, -0.003, cz);
+      this.reflector.matrixAutoUpdate = false;
+      this.reflector.updateMatrix();
       this.kitchenGroup.add(this.reflector);
     } catch (e) {
       this.reflector = null;
@@ -839,6 +863,8 @@ export class KitchenScene3D {
     this.floorTileMesh.position.set(cx, 0.002, cz);
     this.floorTileMesh.receiveShadow = true;
     this.floorTileMesh.renderOrder = 1;
+    this.floorTileMesh.matrixAutoUpdate = false;
+    this.floorTileMesh.updateMatrix();
     this.kitchenGroup.add(this.floorTileMesh);
     this._applyReflectorQuality();
 
@@ -1446,12 +1472,31 @@ export class KitchenScene3D {
     };
   }
 
+  // Lightweight visual-only signature (ZERO JSON.stringify + NEVER rebuilds 3D meshes when cook/burn/chop floats tick!)
+  _itemVisualKey(item, dirtyStack = 0, cleanStack = 0) {
+    if (!item) return `0|${dirtyStack}|${cleanStack}`;
+    const k = item.kind;
+    if (k === 'pot' || k === 'pan') {
+      const c0 = (item.contents && item.contents.length) ? `${item.contents.length}:${item.contents[0]}` : '';
+      const ex = (item.extra_items && item.extra_items.length) ? item.extra_items.join(',') : '';
+      const done = item.cooked_soup || item.cooked_item || '';
+      return `${k}|${item.burnt ? 1 : 0}|${c0}|${done}|${ex}|${dirtyStack}|${cleanStack}`;
+    }
+    if (k === 'plate') {
+      const its = (item.items && item.items.length) ? item.items.join(',') : '';
+      return `pl|${item.dirty ? 1 : 0}|${its}|${dirtyStack}|${cleanStack}`;
+    }
+    return `${k}|${dirtyStack}|${cleanStack}`;
+  }
+
   spawnParticle(x, y, z, color, vy = 1.2, size = 0.09, life = 0.55) {
-    if (this.particles.length > 75) return;
-    const m = new THREE.Mesh(
-      this.geo.particle,
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.78 })
-    );
+    if (this.quality === 'fast' || this.particles.length > 48) return;
+    let mat = this._particleMats.get(color);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72, depthWrite: false });
+      this._particleMats.set(color, mat);
+    }
+    const m = new THREE.Mesh(this.geo.particle, mat);
     m.position.set(x, y, z);
     m.scale.setScalar(size);
     this.particleGroup.add(m);
@@ -1539,7 +1584,7 @@ export class KitchenScene3D {
         }
       }
 
-      const itemSig = JSON.stringify([t.item, t.dirty_stack, t.clean_stack]);
+      const itemSig = this._itemVisualKey(t.item, t.dirty_stack, t.clean_stack);
       if (vis.itemKey !== itemSig) {
         vis.itemKey = itemSig;
         while (vis.itemSlot.children.length) vis.itemSlot.remove(vis.itemSlot.children[0]);
@@ -1557,18 +1602,17 @@ export class KitchenScene3D {
       }
     }
 
-    // Dynamic Flickering Point Lights (Fire & Stove Glow reflect in the floor too!)
+    // Single Smart Dynamic PointLight (Fire priority -> else Active Cooking Stoves; 50% less PBR fragment light cost!)
     if (fireCount > 0) {
-      this.fireLight.position.set(firePosSumX / fireCount, 1.85, firePosSumZ / fireCount);
-      this.fireLight.intensity = 6.2 + Math.sin(timeSec * 24) * 1.8;
+      this.actionLight.color.setHex(0xff5e14);
+      this.actionLight.position.set(firePosSumX / fireCount, 1.85, firePosSumZ / fireCount);
+      this.actionLight.intensity = 6.2 + Math.sin(timeSec * 24) * 1.8;
+    } else if (stoveCount > 0) {
+      this.actionLight.color.setHex(0xff8a2b);
+      this.actionLight.position.set(stoveSumX / stoveCount, 1.45, stoveSumZ / stoveCount);
+      this.actionLight.intensity = 2.6 + Math.sin(timeSec * 7) * 0.35;
     } else {
-      this.fireLight.intensity *= 0.85;
-    }
-    if (stoveCount > 0) {
-      this.stoveGlowLight.position.set(stoveSumX / stoveCount, 1.45, stoveSumZ / stoveCount);
-      this.stoveGlowLight.intensity = 2.6 + Math.sin(timeSec * 7) * 0.35;
-    } else {
-      this.stoveGlowLight.intensity *= 0.85;
+      this.actionLight.intensity = this.actionLight.intensity > 0.05 ? this.actionLight.intensity * 0.82 : 0;
     }
 
     // Update Chefs
@@ -1650,7 +1694,7 @@ export class KitchenScene3D {
         cm.body.rotation.x *= 0.85;
       }
 
-      const hKey = JSON.stringify(ch.holding);
+      const hKey = this._itemVisualKey(ch.holding);
       if (cm.holdKey !== hKey) {
         cm.holdKey = hKey;
         while (cm.holdSlot.children.length) cm.holdSlot.remove(cm.holdSlot.children[0]);
@@ -1666,7 +1710,7 @@ export class KitchenScene3D {
 
     // Live Physical Floor Items (60 FPS Smooth Rolling, Contact Shadow, Squash & Halo!)
     const seenFloor = new Set();
-    const rollAxis = new THREE.Vector3();
+    const rollAxis = this._rollAxis;
     for (const fi of snap.floor_items || []) {
       seenFloor.add(fi.id);
       let entry = this.floorMeshes.get(fi.id);
@@ -1819,37 +1863,41 @@ export class KitchenScene3D {
       }
     }
 
-    // Zero-Leak Particles
+    // Zero-Leak Shared-Material Particles (scale-fade -> ZERO material allocations/disposals!)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
       if (p.life <= 0) {
         this.particleGroup.remove(p.mesh);
-        p.mesh.material.dispose();
         this.particles.splice(i, 1);
       } else {
         p.mesh.position.x += p.vx * dt;
         p.mesh.position.y += p.vy * dt;
         p.mesh.position.z += p.vz * dt;
-        const sc = p.baseSize * (0.4 + 0.95 * (1 - p.life / p.maxLife));
+        const frac = p.life / p.maxLife;
+        const sc = p.baseSize * Math.max(0.05, Math.sin(frac * Math.PI) * 1.15);
         p.mesh.scale.setScalar(sc);
-        p.mesh.material.opacity = (p.life / p.maxLife) * 0.78;
       }
     }
   }
 
   projectToScreen(x, y, z) {
-    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    this._projVec.set(x, y, z).project(this.camera);
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
     return {
-      x: (v.x * 0.5 + 0.5) * w,
-      y: (-v.y * 0.5 + 0.5) * h,
-      visible: v.z < 1,
+      x: (this._projVec.x * 0.5 + 0.5) * w,
+      y: (-this._projVec.y * 0.5 + 0.5) * h,
+      visible: this._projVec.z < 1,
     };
   }
 
   render() {
+    this._frameCount++;
+    // Smart 30Hz shadow map updates -> cuts shadow GPU pass in HALF with zero stutter!
+    if (this.renderer.shadowMap.enabled && (this._frameCount & 1) === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.render(this.scene, this.camera);
   }
 }

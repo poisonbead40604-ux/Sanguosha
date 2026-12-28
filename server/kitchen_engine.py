@@ -533,6 +533,7 @@ def _make_pot() -> dict:
         "cook": 0.0,
         "burn": 0.0,
         "cooked_soup": None, # e.g. "onion_soup_cooked", "rice_cooked", "pasta_cooked"
+        "extra_items": [],   # Direct toppings/combos added without needing a plate!
         "burnt": False,
     }
 
@@ -544,6 +545,7 @@ def _make_pan() -> dict:
         "cook": 0.0,
         "burn": 0.0,
         "cooked_item": None, # "meat_cooked" or "mushroom_fried"
+        "extra_items": [],   # Direct toppings/combos (bun, lettuce, tomato, pasta) without needing a plate!
         "burnt": False,
     }
 
@@ -945,15 +947,22 @@ class KitchenRoom:
         ckind = container["kind"]
         ikind = item["kind"]
 
-        # 1. Pot: accepts 3 matching chopped soup veggies OR 1 raw rice OR 1 dry pasta!
+        # 1. Pot: accepts 3 matching chopped soup veggies OR 1 raw rice OR 1 dry pasta
+        #    AND when cooked, accepts direct plating toppings (no plate needed!)
         if ckind == "pot":
             if container["burnt"]:
                 return False
+            if self._is_cookware_ready(container) and self._can_add_extra_to_cookware(container, ikind):
+                container.setdefault("extra_items", []).append(ikind)
+                container["burn"] = 0.0
+                self._push_event("plate_add")
+                return True
             if ikind in BOIL_SOLO_INGREDIENTS and len(container["contents"]) == 0:
                 container["contents"].append(ikind)
                 container["cook"] = 0.0
                 container["burn"] = 0.0
                 container["cooked_soup"] = None
+                container["extra_items"] = []
                 self._push_event("plop", ingredient=ikind)
                 return True
             if ikind.endswith("_chopped"):
@@ -961,22 +970,30 @@ class KitchenRoom:
                 if base in SOUP_INGREDIENTS and len(container["contents"]) < 3:
                     if not container["contents"] or container["contents"][0] == ikind:
                         container["contents"].append(ikind)
-                        # Progress stays continuous (each veggie unlocks +1/3 of the bar; never resets!)
+                        # Progress stays continuous (never resets!)
                         container["burn"] = 0.0
                         container["cooked_soup"] = None
+                        container["extra_items"] = []
                         self._push_event("plop", ingredient=base)
                         return True
             return False
 
-        # 2. Frying Pan: accepts 1 chopped meat OR 1 chopped mushroom!
+        # 2. Frying Pan: accepts 1 chopped meat OR 1 chopped mushroom
+        #    AND when cooked, accepts bun/lettuce/tomato/pasta directly (no plate needed!)
         if ckind == "pan":
             if container["burnt"]:
                 return False
+            if self._is_cookware_ready(container) and self._can_add_extra_to_cookware(container, ikind):
+                container.setdefault("extra_items", []).append(ikind)
+                container["burn"] = 0.0
+                self._push_event("plate_add")
+                return True
             if ikind in FRY_INGREDIENTS and len(container["contents"]) == 0:
                 container["contents"].append(ikind)
                 container["cook"] = 0.0
                 container["burn"] = 0.0
                 container["cooked_item"] = None
+                container["extra_items"] = []
                 self._push_event("sizzle")
                 return True
             return False
@@ -1011,30 +1028,80 @@ class KitchenRoom:
                 return True
         return False
 
+    def _reset_cookware(self, cw: dict):
+        cw["contents"] = []
+        cw["cook"] = 0.0
+        cw["burn"] = 0.0
+        cw["burnt"] = False
+        cw["extra_items"] = []
+        if "cooked_soup" in cw:
+            cw["cooked_soup"] = None
+        if "cooked_item" in cw:
+            cw["cooked_item"] = None
+
+    def _cookware_dish_items(self, cw: dict | None) -> list[str]:
+        if not self._is_cookware_ready(cw):
+            return []
+        base = cw.get("cooked_soup") if cw["kind"] == "pot" else cw.get("cooked_item")
+        if not base:
+            return []
+        return [base] + list(cw.get("extra_items") or [])
+
+    def _can_add_extra_to_cookware(self, cw: dict, token: str) -> bool:
+        if not self._is_cookware_ready(cw):
+            return False
+        cur = self._cookware_dish_items(cw)
+        if not cur or token in cur or len(cur) >= 4:
+            return False
+        base = cur[0]
+        if base.endswith("_soup_cooked"):
+            return False
+        if base == "meat_cooked":
+            return token in ("bun", "lettuce_chopped", "tomato_chopped", "pasta_cooked")
+        if base == "mushroom_fried":
+            return token in ("pasta_cooked",)
+        if base == "pasta_cooked":
+            return token in ("meat_cooked", "mushroom_fried")
+        if base == "rice_cooked":
+            return token in ("nori", "fish_chopped", "cucumber_chopped")
+        return False
+
+    def _try_transfer_cookware_to_cookware(self, src: dict, dst: dict) -> bool:
+        """Allow pouring a ready Pan into a ready Pasta Pot (or vice versa) with ZERO plates!"""
+        if not src or not dst or src["kind"] not in ("pot", "pan") or dst["kind"] not in ("pot", "pan"):
+            return False
+        if not self._is_cookware_ready(src) or not self._is_cookware_ready(dst):
+            return False
+        src_items = self._cookware_dish_items(src)
+        if not src_items:
+            return False
+        for tok in src_items:
+            if not self._can_add_extra_to_cookware(dst, tok):
+                return False
+        dst.setdefault("extra_items", []).extend(src_items)
+        dst["burn"] = 0.0
+        self._reset_cookware(src)
+        self._push_event("pour")
+        return True
+
     def _try_transfer_cookware_to_plate(self, cookware: dict, plate: dict) -> bool:
         if not cookware or not plate or plate["kind"] != "plate" or plate.get("dirty"):
             return False
         if not self._is_cookware_ready(cookware):
             return False
-        if cookware["kind"] == "pot" and cookware.get("cooked_soup") and not cookware.get("burnt"):
-            if _can_add_to_plate(plate, cookware["cooked_soup"]):
-                plate["items"].append(cookware["cooked_soup"])
-                cookware["contents"] = []
-                cookware["cook"] = 0.0
-                cookware["burn"] = 0.0
-                cookware["cooked_soup"] = None
-                self._push_event("pour")
-                return True
-        if cookware["kind"] == "pan" and cookware.get("cooked_item") and not cookware.get("burnt"):
-            if _can_add_to_plate(plate, cookware["cooked_item"]):
-                plate["items"].append(cookware["cooked_item"])
-                cookware["contents"] = []
-                cookware["cook"] = 0.0
-                cookware["burn"] = 0.0
-                cookware["cooked_item"] = None
-                self._push_event("plate_add")
-                return True
-        return False
+        dish_items = self._cookware_dish_items(cookware)
+        if not dish_items:
+            return False
+        # Verify all items from cookware fit on this clean plate before mutating
+        sim_plate = {"dirty": False, "items": list(plate["items"])}
+        for tok in dish_items:
+            if not _can_add_to_plate(sim_plate, tok):
+                return False
+            sim_plate["items"].append(tok)
+        plate["items"].extend(dish_items)
+        self._reset_cookware(cookware)
+        self._push_event("pour" if cookware["kind"] == "pot" else "plate_add")
+        return True
 
     def _explain_plate_failure(self, cookware: dict, plate: dict) -> str:
         if cookware.get("burnt"):
@@ -1066,23 +1133,31 @@ class KitchenRoom:
         if not held:
             return False
 
-        # Case 1: Holding Pot or Pan -> pour onto compatible clean Plate (counter, crate, floor, or sink!)
+        # Case 1: Holding Pot or Pan -> serve directly at Serve Pass, combine cookware, or pour onto clean Plate!
         if held["kind"] in ("pot", "pan"):
             if self._is_cookware_ready(held):
-                # 1a. Primary faced tile first
+                # 1a. PRIORITY: Facing the Serving Pass -> serve DIRECTLY from Pot/Pan (NO PLATE NEEDED!)
+                if primary_tile and primary_tile["type"] == "serve":
+                    self._deliver_cookware(held, primary_tile)
+                    return True
+                # 1b. Primary faced tile is a Plate
                 if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] == "plate":
                     if self._try_transfer_cookware_to_plate(held, primary_tile["item"]):
                         return True
                     self._push_event("hint", x=primary_tile["c"] + 0.5, z=primary_tile["r"] + 0.5, text=self._explain_plate_failure(held, primary_tile["item"]))
                     return True
-                # 1b. Clean plate stack sitting on a Sink!
+                # 1c. Primary faced tile is another ready Pot/Pan (e.g. Pasta + Seared Meat/Mushroom -> Bolognese/Fungi!)
+                if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] in ("pot", "pan"):
+                    if self._try_transfer_cookware_to_cookware(primary_tile["item"], held) or self._try_transfer_cookware_to_cookware(held, primary_tile["item"]):
+                        return True
+                # 1d. Clean plate stack sitting on a Sink!
                 if primary_tile and primary_tile["type"] == "sink" and primary_tile["clean_stack"] > 0 and primary_tile["item"] is None:
                     fresh_plate = _make_plate(dirty=False)
                     if self._try_transfer_cookware_to_plate(held, fresh_plate):
                         primary_tile["clean_stack"] -= 1
                         primary_tile["item"] = fresh_plate
                         return True
-                # 1c. Nearby counter/crate/sink tile in front cone
+                # 1e. Nearby counter/crate/sink tile in front cone
                 best_t = None
                 best_sc = 999.0
                 for t in self.tiles.values():
@@ -1112,16 +1187,21 @@ class KitchenRoom:
                             best_t["clean_stack"] -= 1
                             best_t["item"] = fresh_plate
                             return True
-                # 1d. Clean Plate sitting on the FLOOR!
+                # 1f. Clean Plate sitting on the FLOOR!
                 for fi in self.floor_items:
                     if fi["item"]["kind"] == "plate" and not fi["item"].get("dirty"):
                         if math.hypot(fi["x"] - chef.x, fi["z"] - chef.z) <= 1.35:
                             if self._try_transfer_cookware_to_plate(held, fi["item"]):
                                 return True
-                # 1e. Tried to serve pot/pan directly at Serving Pass -> clear hint!
-                if primary_tile and primary_tile["type"] == "serve":
-                    self._push_event("hint", x=primary_tile["c"] + 0.5, z=primary_tile["r"] + 0.5, text="🍽️ PUT ON PLATE FIRST!")
-                    return True
+                # 1g. Nearby ready Pot <-> ready Pan in front cone
+                for t in self.tiles.values():
+                    if not t["item"] or t["item"]["kind"] not in ("pot", "pan") or not self._is_cookware_ready(t["item"]):
+                        continue
+                    dx, dz = (t["c"] + 0.5) - chef.x, (t["r"] + 0.5) - chef.z
+                    d = math.hypot(dx, dz)
+                    if d <= 1.32 and (dx * chef.facing_x + dz * chef.facing_z) / max(0.001, d) >= 0.22:
+                        if self._try_transfer_cookware_to_cookware(t["item"], held) or self._try_transfer_cookware_to_cookware(held, t["item"]):
+                            return True
             else:
                 # Holding UNREADY pot/pan directly facing a plate -> explain WHY it can't plate yet!
                 if primary_tile and primary_tile["item"] and primary_tile["item"]["kind"] == "plate" and held["contents"]:
@@ -1164,6 +1244,65 @@ class KitchenRoom:
             return False
 
         return False
+
+    def _deliver_cookware(self, cookware: dict, tile: dict):
+        """Serve a finished dish DIRECTLY from a Pot or Pan (no plate needed; cookware stays clean in hand!)."""
+        items = self._cookware_dish_items(cookware)
+        if not items:
+            self._push_event("hint", x=tile["c"] + 0.5, z=tile["r"] + 0.5, text="⏳ NOT COOKED YET!")
+            return
+        rid = _identify_plate_recipe(items)
+        if not rid:
+            base = items[0]
+            if base == "meat_cooked":
+                msg = "🍔 ADD BUN TO PAN!"
+            elif base == "pasta_cooked":
+                msg = "🍝 ADD COOKED MEAT / MUSHROOM!"
+            elif base == "mushroom_fried":
+                msg = "🍝 ADD COOKED PASTA!"
+            elif base == "rice_cooked":
+                msg = "🍣 ADD NORI + FISH/CUCUMBER!"
+            else:
+                msg = "🍳 FINISH RECIPE FIRST!"
+            self._push_event("hint", x=tile["c"] + 0.5, z=tile["r"] + 0.5, text=msg)
+            return
+
+        match_idx = -1
+        for idx, o in enumerate(self.orders):
+            if o["recipe_id"] == rid:
+                match_idx = idx
+                break
+
+        if match_idx >= 0:
+            order = self.orders.pop(match_idx)
+            if match_idx == 0:
+                self.streak += 1
+                self.tip_multiplier = min(4, 1 + self.streak)
+            else:
+                self.streak = 0
+                self.tip_multiplier = 1
+
+            patience = order["time_left"] / max(1.0, order["duration"])
+            raw_tip = 16 if patience > 0.55 else (10 if patience > 0.25 else 4)
+            tip_bonus = raw_tip * self.tip_multiplier
+            gained = order["base_points"] + tip_bonus
+            self.score += gained
+            self.tips_earned += tip_bonus
+            self.delivered_count += 1
+            self._push_event(
+                "serve_ok",
+                x=tile["c"] + 0.5, z=tile["r"] + 0.5,
+                points=gained, tip=tip_bonus, mult=self.tip_multiplier, name=order["name"],
+            )
+            if len(self.orders) < 2:
+                self._spawn_order()
+        else:
+            self.streak = 0
+            self.tip_multiplier = 1
+            self._push_event("serve_bad", x=tile["c"] + 0.5, z=tile["r"] + 0.5)
+
+        # Clean empty pot/pan stays in chef's hands (no dirty plate!)
+        self._reset_cookware(cookware)
 
     def _deliver_plate(self, plate: dict, tile: dict):
         rid = _identify_plate_recipe(plate["items"])
@@ -1270,6 +1409,8 @@ class KitchenRoom:
         if ckind == "pot":
             if container.get("burnt"):
                 return False
+            if self._is_cookware_ready(container) and self._can_add_extra_to_cookware(container, ikind):
+                return True
             if ikind in BOIL_SOLO_INGREDIENTS and len(container["contents"]) == 0:
                 return True
             if ikind.endswith("_chopped"):
@@ -1281,6 +1422,8 @@ class KitchenRoom:
         if ckind == "pan":
             if container.get("burnt"):
                 return False
+            if self._is_cookware_ready(container) and self._can_add_extra_to_cookware(container, ikind):
+                return True
             return ikind in FRY_INGREDIENTS and len(container["contents"]) == 0
         if ckind == "plate" and not container.get("dirty"):
             return _can_add_to_plate(container, ikind)
@@ -1379,6 +1522,8 @@ class KitchenRoom:
         if held:
             # Mirror exact priority of _try_auto_plate & _try_smart_combine
             if held["kind"] in ("pot", "pan") and self._is_cookware_ready(held):
+                if primary and primary["type"] == "serve":
+                    return [primary["c"], primary["r"]]
                 if primary and ((primary["item"] and primary["item"]["kind"] == "plate" and not primary["item"].get("dirty")) or (primary["type"] == "sink" and primary["clean_stack"] > 0 and primary["item"] is None)):
                     return [primary["c"], primary["r"]]
                 best_t, best_sc = None, 999.0
@@ -1494,12 +1639,7 @@ class KitchenRoom:
 
         if ttype == "trash" and held is not None:
             if held["kind"] in ("pot", "pan"):
-                held["contents"] = []
-                held["cook"] = 0.0
-                held["burn"] = 0.0
-                held["burnt"] = False
-                if "cooked_soup" in held: held["cooked_soup"] = None
-                if "cooked_item" in held: held["cooked_item"] = None
+                self._reset_cookware(held)
                 self._push_event("trash")
             elif held["kind"] == "plate":
                 held["items"] = []
@@ -1513,6 +1653,8 @@ class KitchenRoom:
             if held and held["kind"] == "plate" and not held["dirty"] and held["items"]:
                 self._deliver_plate(held, tile)
                 chef.holding = None
+            elif held and held["kind"] in ("pot", "pan") and self._is_cookware_ready(held):
+                self._deliver_cookware(held, tile)
             return
 
         if ttype == "plate_return":
