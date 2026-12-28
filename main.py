@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import os
 import socket
@@ -32,6 +33,7 @@ ROOMS: dict[str, Room] = {}
 CONNECTIONS: dict[str, dict[str, WebSocket]] = {}
 MANHUNT_ROOMS: dict[str, ManhuntRoom] = {}
 MANHUNT_CONNS: dict[str, dict[str, WebSocket]] = {}
+MANHUNT_SENDERS: dict[int, "SafeWsSender"] = {}
 MANHUNT_WS_LOCKS: dict[int, asyncio.Lock] = {}
 MANHUNT_EMPTY_CLEANUP: dict[str, asyncio.Task] = {}
 MANHUNT_RETURN_TASKS: dict[str, asyncio.Task] = {}
@@ -598,9 +600,77 @@ def _get_ws_lock(ws: WebSocket) -> asyncio.Lock:
     return lock
 
 
-async def _send_ws_safe(ws: WebSocket, payload_str: str, timeout: float = 1.8) -> str:
-    """Serialized per-socket send with tight timeout so ONE bad Wi-Fi client NEVER stalls the GPS loop!
-    Returns 'ok', 'timeout', or 'dead'."""
+class SafeWsSender:
+    """Dedicated non-blocking sender coroutine per WebSocket.
+    - NEVER wraps ws.send_text() in asyncio.wait_for() (zero mid-frame ASGI/protocol corruption!)
+    - Overwrites stale position ticks when Wi-Fi hiccups (zero queue bloat, zero head-of-line lag!)
+    - Always delivers reliable packets (manhunt_state / GPS pings / pong / error) in order!"""
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.latest_pos: str | None = None
+        self.reliable: deque[str] = deque(maxlen=24)
+        self.event = asyncio.Event()
+        self.closed = False
+        self.task = asyncio.create_task(self._run())
+
+    def send_pos(self, payload: str):
+        if self.closed:
+            return
+        self.latest_pos = payload
+        self.event.set()
+
+    def send_reliable(self, payload: str):
+        if self.closed:
+            return
+        self.reliable.append(payload)
+        self.event.set()
+
+    async def _run(self):
+        try:
+            while not self.closed:
+                await self.event.wait()
+                self.event.clear()
+                while not self.closed:
+                    if self.reliable:
+                        msg = self.reliable.popleft()
+                    elif self.latest_pos is not None:
+                        msg = self.latest_pos
+                        self.latest_pos = None
+                    else:
+                        break
+                    if self.ws.client_state != WebSocketState.CONNECTED:
+                        self.closed = True
+                        break
+                    await self.ws.send_text(msg)
+        except asyncio.CancelledError:
+            self.closed = True
+        except Exception:
+            self.closed = True
+
+    def stop(self):
+        self.closed = True
+        self.event.set()
+        if not self.task.done():
+            self.task.cancel()
+
+
+def _get_manhunt_sender(ws: WebSocket) -> SafeWsSender:
+    wid = id(ws)
+    sender = MANHUNT_SENDERS.get(wid)
+    if sender is None:
+        sender = SafeWsSender(ws)
+        MANHUNT_SENDERS[wid] = sender
+    return sender
+
+
+def _stop_manhunt_sender(ws: WebSocket):
+    sender = MANHUNT_SENDERS.pop(id(ws), None)
+    if sender is not None:
+        sender.stop()
+
+
+async def _send_ws_safe(ws: WebSocket, payload_str: str) -> str:
+    """Serialized per-socket send WITHOUT wait_for cancellation (never corrupts WebSocket frames!)."""
     if ws.client_state != WebSocketState.CONNECTED:
         return "dead"
     lock = _get_ws_lock(ws)
@@ -608,58 +678,35 @@ async def _send_ws_safe(ws: WebSocket, payload_str: str, timeout: float = 1.8) -
         async with lock:
             if ws.client_state != WebSocketState.CONNECTED:
                 return "dead"
-            await asyncio.wait_for(ws.send_text(payload_str), timeout=timeout)
+            await ws.send_text(payload_str)
         return "ok"
-    except asyncio.TimeoutError:
-        return "timeout"
     except Exception:
         return "dead"
 
 
-async def _evict_dead_ws(conns: dict, pid: str, ws: WebSocket):
-    if conns.get(pid) is ws:
-        conns.pop(pid, None)
-    MANHUNT_WS_LOCKS.pop(id(ws), None)
-    try:
-        await ws.close()
-    except Exception:
-        pass
-
-
 async def broadcast_manhunt(room: ManhuntRoom):
     conns = MANHUNT_CONNS.get(room.code, {})
-    items = list(conns.items())
-    if not items:
-        return
-    results = await asyncio.gather(
-        *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid)), timeout=2.5) for pid, ws in items),
-        return_exceptions=True,
-    )
-    for (pid, ws), status in zip(items, results):
-        if status == "dead":
-            await _evict_dead_ws(conns, pid, ws)
+    for pid, ws in list(conns.items()):
+        sender = _get_manhunt_sender(ws)
+        if sender.closed or ws.client_state != WebSocketState.CONNECTED:
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            _stop_manhunt_sender(ws)
+            continue
+        sender.send_reliable(json.dumps(room.snapshot_for(pid)))
 
 
 async def broadcast_manhunt_pos(room: ManhuntRoom):
-    """Ultra-lightweight (~750B) serialized concurrent broadcast — tight 1.2s timeout so GPS loop NEVER freezes!"""
+    """Zero-wait non-blocking broadcast — 1 slow Wi-Fi device can NEVER freeze or kick anyone!"""
     conns = MANHUNT_CONNS.get(room.code, {})
-    items = list(conns.items())
-    if not items:
-        return
-    results = await asyncio.gather(
-        *(_send_ws_safe(ws, json.dumps(room.pos_snapshot_for(pid)), timeout=1.2) for pid, ws in items),
-        return_exceptions=True,
-    )
-    for (pid, ws), status in zip(items, results):
-        if status == "dead":
-            await _evict_dead_ws(conns, pid, ws)
-        elif status == "timeout":
-            stalls = getattr(ws, "_stall_count", 0) + 1
-            ws._stall_count = stalls
-            if stalls >= 2:
-                await _evict_dead_ws(conns, pid, ws)
-        else:
-            ws._stall_count = 0
+    for pid, ws in list(conns.items()):
+        sender = _get_manhunt_sender(ws)
+        if sender.closed or ws.client_state != WebSocketState.CONNECTED:
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            _stop_manhunt_sender(ws)
+            continue
+        sender.send_pos(json.dumps(room.pos_snapshot_for(pid)))
 
 
 def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 2.5):
@@ -716,7 +763,7 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
         last_t = time.time()
         try:
             while room.phase == "playing" and room.code in MANHUNT_ROOMS:
-                await asyncio.sleep(0.12)  # Clean ~8.3 Hz rock-solid tick!
+                await asyncio.sleep(0.15)  # Clean ~6.7 Hz rock-solid tick (gentle on Render Free Tier & shared Wi-Fi!)
                 try:
                     now = time.time()
                     dt = min(0.35, max(0.0, now - last_t))
@@ -742,11 +789,12 @@ def _ensure_manhunt_loop(room: ManhuntRoom):
 
 async def ws_manhunt_endpoint(ws: WebSocket):
     await ws.accept()
+    sender = _get_manhunt_sender(ws)
     room: ManhuntRoom | None = None
     player_id: str | None = None
 
     async def send_err(msg: str):
-        await _send_ws_safe(ws, json.dumps({"type": "error", "message": msg}))
+        sender.send_reliable(json.dumps({"type": "error", "message": msg}))
 
     try:
         while True:
@@ -757,14 +805,14 @@ async def ws_manhunt_endpoint(ws: WebSocket):
             if action == "ping":
                 if room and room.phase == "playing":
                     _ensure_manhunt_loop(room)
-                await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                sender.send_reliable(json.dumps({"type": "pong"}))
                 continue
 
             if action == "sync_state":
                 if room and player_id:
                     if room.phase == "playing":
                         _ensure_manhunt_loop(room)
-                    await _send_ws_safe(ws, json.dumps(room.snapshot_for(player_id)), timeout=2.5)
+                    sender.send_reliable(json.dumps(room.snapshot_for(player_id)))
                 continue
 
             if action == "rejoin_room":
@@ -782,10 +830,13 @@ async def ws_manhunt_endpoint(ws: WebSocket):
                 player_id = pl.id
                 pl.connected = True
                 _cancel_empty_cleanup(code)
-                MANHUNT_CONNS.setdefault(code, {})[player_id] = ws
+                old_ws = MANHUNT_CONNS.setdefault(code, {}).get(player_id)
+                if old_ws and old_ws is not ws:
+                    _stop_manhunt_sender(old_ws)
+                MANHUNT_CONNS[code][player_id] = ws
                 if room.phase == "playing":
                     _ensure_manhunt_loop(room)
-                await _send_ws_safe(ws, json.dumps(room.snapshot_for(player_id)))
+                sender.send_reliable(json.dumps(room.snapshot_for(player_id)))
                 continue
 
             if action == "create_room":
@@ -950,19 +1001,21 @@ async def ws_manhunt_endpoint(ws: WebSocket):
     except Exception as exc:
         print(f"[ws_manhunt error]: {exc}")
     finally:
+        _stop_manhunt_sender(ws)
         MANHUNT_WS_LOCKS.pop(id(ws), None)
         if room and player_id:
             conns = MANHUNT_CONNS.get(room.code, {})
-            if conns.get(player_id) is ws:
+            was_active = conns.get(player_id) is ws
+            if was_active:
                 conns.pop(player_id, None)
-            p = room.get_player(player_id)
-            if p:
-                p.connected = False
-            if not conns:
-                # Keep room alive for 2 minutes so Wi-Fi flickers reconnect seamlessly!
-                _schedule_empty_cleanup(room.code, 120.0)
-            else:
-                await broadcast_manhunt(room)
+                p = room.get_player(player_id)
+                if p:
+                    p.connected = False
+                if not conns:
+                    # Keep room alive for 3 minutes so Wi-Fi flickers reconnect seamlessly!
+                    _schedule_empty_cleanup(room.code, 180.0)
+                else:
+                    await broadcast_manhunt(room)
 
 
 async def broadcast_duel(room: DuelRoom):

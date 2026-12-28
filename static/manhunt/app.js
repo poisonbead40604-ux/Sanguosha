@@ -168,6 +168,8 @@ class ManhuntApp {
     this._lastServerRxTs = performance.now();
     this._lastSyncReqTs = 0;
     this._zeroPingSinceTs = 0;
+    this._reconnectAttempt = 0;
+    this._lastProbePingTs = 0;
     this._pickupCooldowns = new Map();
     this.lastAlertId = "";
     this.toastTimer = 0;
@@ -244,10 +246,15 @@ class ManhuntApp {
     if (code) $("input-room-code").value = code;
   }
 
-  // ==================== NETWORKING (WITH KEEPALIVE & SILENT AUTO-RECONNECT!) ====================
+  // ==================== NETWORKING (BULLETPROOF KEEPALIVE & SILENT AUTO-RECONNECT!) ====================
   _connect(onOpen) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       onOpen();
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      // Wait for in-flight handshake instead of spawning competing duplicate sockets!
+      this.ws.addEventListener("open", () => onOpen(), { once: true });
       return;
     }
     if (this._reconnectTimer) {
@@ -258,14 +265,19 @@ class ManhuntApp {
     const ws = new WebSocket(`${proto}//${location.host}/ws/manhunt`);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) {
+        try { ws.close(); } catch (_) {}
+        return;
+      }
       this._lastServerRxTs = performance.now();
+      this._reconnectAttempt = 0;
       if (this._keepaliveTimer) clearInterval(this._keepaliveTimer);
-      // 6-second heartbeat keeps Render/Wi-Fi proxy connections rock-solid!
+      // 10-second gentle heartbeat keeps Render/Cloudflare proxy alive without Wi-Fi spam!
       this._keepaliveTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(JSON.stringify({ action: "ping" }));
         }
-      }, 6000);
+      }, 10000);
       onOpen();
     };
     ws.onmessage = (ev) => {
@@ -278,12 +290,23 @@ class ManhuntApp {
         } else if (msg.type === "manhunt_state") {
           this._onState(msg);
         } else if (msg.type === "error") {
-          this._showToast(msg.message || "Error", "warn");
+          const em = msg.message || "Error";
+          this._showToast(em, "warn", 3.5);
+          if (em === "Room expired." || em.startsWith("Session expired")) {
+            // Server restarted (e.g. Render deploy) -> stop infinite rejoin loop cleanly!
+            this._manualLeave = true;
+            this.state = null;
+            this._leaveRoom();
+          }
         }
       } catch (_) {}
     };
+    ws.onerror = () => {
+      // Handled cleanly by onclose retry loop
+    };
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      this.ws = null;
       if (this._keepaliveTimer) {
         clearInterval(this._keepaliveTimer);
         this._keepaliveTimer = null;
@@ -292,21 +315,23 @@ class ManhuntApp {
         this._manualLeave = false;
         return;
       }
-      // Seamless auto-reconnect if we are in a room (lobby OR mid-match)!
+      // Seamless auto-reconnect with gentle backoff if we are in a room (lobby OR mid-match)!
       if (this.state && this.state.code && this.state.you_id) {
         const savedCode = this.state.code;
         const savedPid = this.state.you_id;
+        this._reconnectAttempt = Math.min(6, (this._reconnectAttempt || 0) + 1);
+        const delayMs = [450, 800, 1200, 1800, 2500, 3000][this._reconnectAttempt - 1] || 2500;
         if (!this._reconnecting) {
           this._reconnecting = true;
-          this._showToast("Connection hiccup — reconnecting...", "warn", 2.5);
+          this._showToast("Reconnecting seamlessly...", "info", 2.2);
         }
         this._reconnectTimer = setTimeout(() => {
           this._connect(() => {
             this._reconnecting = false;
             this._send({ action: "rejoin_room", code: savedCode, player_id: savedPid });
-            this._showToast("Reconnected!", "info", 1.8);
+            this._showToast("Reconnected!", "info", 1.6);
           });
-        }, 700);
+        }, delayMs);
       }
     };
   }
@@ -2090,10 +2115,17 @@ class ManhuntApp {
           this._requestStateSync();
         }
       }
-      // Half-open zombie WebSocket detector: if server stops sending 8.3Hz packets for >5.5s, force clean auto-reconnect!
-      if (this.ws && this.ws.readyState === WebSocket.OPEN && (now - this._lastServerRxTs) > 5500) {
-        this._lastServerRxTs = now;
-        try { this.ws.close(); } catch (_) {}
+      // Gentle Dead-Socket Watchdog: NEVER self-disconnect on short lag/Render blips!
+      // Probe with a lightweight ping at 6s silence; ONLY force-reconnect after 18 full seconds of total silence!
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        const silentMs = now - this._lastServerRxTs;
+        if (silentMs > 18000) {
+          this._lastServerRxTs = now;
+          try { this.ws.close(); } catch (_) {}
+        } else if (silentMs > 6000 && (now - this._lastProbePingTs) > 3500) {
+          this._lastProbePingTs = now;
+          this._send({ action: "ping" });
+        }
       }
       if (this.state.time_left_sec > 0) {
         this.state.time_left_sec = Math.max(0, this.state.time_left_sec - dt);
@@ -2102,9 +2134,9 @@ class ManhuntApp {
         this.state.headstart_left_sec = Math.max(0, this.state.headstart_left_sec - dt);
       }
 
-      // Send local transform cleanly at ~8 Hz when moving, or 2.5 Hz when idle (zero Render Wi-Fi congestion!)
+      // Send local transform cleanly at ~6 Hz when moving, or 2 Hz when idle (zero Render/home-Wi-Fi congestion!)
       const curSig = `${this.physics.x.toFixed(1)},${this.physics.y.toFixed(1)},${this.physics.z.toFixed(1)},${this.physics.yaw.toFixed(2)},${this.flashlightOn?1:0},${this.physics.inBusId||""}`;
-      const minInterval = curSig !== this._lastSentSig ? 120 : 400;
+      const minInterval = curSig !== this._lastSentSig ? 160 : 500;
       if (now - this.lastSendTs > minInterval) {
         this.lastSendTs = now;
         this._lastSentSig = curSig;
