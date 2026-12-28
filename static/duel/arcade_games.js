@@ -159,28 +159,28 @@ export class AirHockeyGame {
       const diff = this.ctx.botDifficulty || 'medium';
       const m = this.mallets[1];
       const p = this.puck;
-      const predT = diff === 'hard' ? 0.14 : diff === 'medium' ? 0.06 : 0.0;
+      const predT = diff === 'extreme' ? 0.19 : diff === 'hard' ? 0.14 : diff === 'medium' ? 0.06 : 0.0;
       const px = p.x + p.vx * predT;
       const py = p.y + p.vy * predT;
       let aimX = W - 135;
       let aimY = H / 2;
-      const attackLine = diff === 'hard' ? W / 2 - 75 : diff === 'easy' ? W / 2 + 45 : W / 2 - 40;
+      const attackLine = diff === 'extreme' ? W / 2 - 90 : diff === 'hard' ? W / 2 - 75 : diff === 'easy' ? W / 2 + 45 : W / 2 - 40;
       if (px > attackLine) {
         if (px < m.x + 14) {
-          aimX = px + (diff === 'hard' ? 4 : 10);
+          aimX = px + (diff === 'hard' || diff === 'extreme' ? 4 : 10);
           aimY = py;
         } else {
           aimX = Math.min(this.R - this.malletR, px + 44);
           aimY = py < H / 2 ? py + 54 : py - 54;
         }
       } else {
-        aimX = W - (diff === 'hard' ? 125 : 148);
+        aimX = W - (diff === 'hard' || diff === 'extreme' ? 125 : 148);
         aimY = H / 2 + (py - H / 2) * (diff === 'easy' ? 0.42 : 0.62);
       }
       const dx = aimX - m.tx;
       const dy = aimY - m.ty;
       const d = Math.hypot(dx, dy);
-      const aiMaxSpd = (diff === 'hard' ? 760 : diff === 'easy' ? 330 : 520) * dt;
+      const aiMaxSpd = (diff === 'extreme' ? 960 : diff === 'hard' ? 760 : diff === 'easy' ? 330 : 520) * dt;
       if (d > 1) {
         this._clampMalletTarget(1, m.tx + (dx / d) * Math.min(d, aiMaxSpd), m.ty + (dy / d) * Math.min(d, aiMaxSpd));
       }
@@ -514,12 +514,12 @@ export class PingPongGame {
     // Easy / Medium / Hard AI paddle tracking
     if (this.ctx.playMode === 'ai') {
       const diff = this.ctx.botDifficulty || 'medium';
-      const pred = diff === 'hard' ? 0.14 : diff === 'medium' ? 0.08 : 0.0;
+      const pred = diff === 'extreme' ? 0.18 : diff === 'hard' ? 0.14 : diff === 'medium' ? 0.08 : 0.0;
       const target = this.ball.vx > 0
         ? this.ball.y + this.ball.vy * pred + this.ball.spin * (pred * 0.7)
         : H / 2;
       const diffY = target - this.paddles[1].ty;
-      const aiSpd = diff === 'hard' ? 670 : diff === 'easy' ? 275 : 440;
+      const aiSpd = diff === 'extreme' ? 860 : diff === 'hard' ? 670 : diff === 'easy' ? 275 : 440;
       const step = Math.sign(diffY) * Math.min(Math.abs(diffY), aiSpd * dt);
       this.paddles[1].ty = Math.max(this.T, Math.min(this.B, this.paddles[1].ty + step));
     }
@@ -841,16 +841,16 @@ export class TennisGame {
       let gx = W - 165;
       let gy = H / 2;
       if (b.vx > 0) {
-        const lead = diff === 'hard' ? 0.28 : diff === 'easy' ? 0.05 : 0.18;
-        gx = Math.max(W / 2 + 70, Math.min(W - 65, b.x + (diff === 'hard' ? 20 : 30)));
+        const lead = diff === 'extreme' ? 0.34 : diff === 'hard' ? 0.28 : diff === 'easy' ? 0.05 : 0.18;
+        gx = Math.max(W / 2 + 70, Math.min(W - 65, b.x + (diff === 'hard' || diff === 'extreme' ? 20 : 30)));
         gy = Math.max(this.T, Math.min(this.B, b.y + b.vy * lead));
       }
       const dx = gx - p.tx;
       const dy = gy - p.ty;
       const d = Math.hypot(dx, dy);
-      const aiMove = diff === 'hard' ? 475 : diff === 'easy' ? 245 : 355;
+      const aiMove = diff === 'extreme' ? 580 : diff === 'hard' ? 475 : diff === 'easy' ? 245 : 355;
       if (d > 2) this._clampPlayer(1, p.tx + (dx / d) * Math.min(d, aiMove * dt), p.ty + (dy / d) * Math.min(d, aiMove * dt));
-      const lobChance = diff === 'hard' ? 0.07 : diff === 'easy' ? 0.005 : 0.03;
+      const lobChance = diff === 'extreme' ? 0.11 : diff === 'hard' ? 0.07 : diff === 'easy' ? 0.005 : 0.03;
       p.lob = this.players[0].x > W / 2 - 145 && Math.random() < lobChance;
     }
 
@@ -1243,8 +1243,8 @@ export class Connect4Game {
     };
 
     const diff = this.ctx.botDifficulty || 'medium';
-    const searchDepth = diff === 'hard' ? 5 : diff === 'easy' ? 1 : 3;
-    const blunderNoise = diff === 'hard' ? 0.4 : diff === 'easy' ? 32 : 2.5;
+    const searchDepth = diff === 'extreme' ? 6 : diff === 'hard' ? 5 : diff === 'easy' ? 1 : 3;
+    const blunderNoise = diff === 'extreme' ? 0.0 : diff === 'hard' ? 0.4 : diff === 'easy' ? 32 : 2.5;
 
     const copy = this.grid.map((row) => row.slice());
     // Easy bot occasionally picks a random valid column if no immediate win

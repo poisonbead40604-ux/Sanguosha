@@ -214,6 +214,7 @@ html, body {
 .diff-btn.active[data-diff="easy"] { background: rgba(34, 197, 94, 0.2); border-color: rgba(74, 222, 128, 0.55); color: #bbf7d0; }
 .diff-btn.active[data-diff="medium"] { background: rgba(234, 179, 8, 0.2); border-color: rgba(250, 204, 21, 0.55); color: #fef08a; }
 .diff-btn.active[data-diff="hard"] { background: rgba(239, 68, 68, 0.22); border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+.diff-btn.active[data-diff="extreme"] { background: rgba(168, 85, 247, 0.26); border-color: rgba(216, 180, 254, 0.72); color: #f3e8ff; box-shadow: 0 0 12px rgba(168, 85, 247, 0.35); }
 
 .arena-diff-pills {
   display: inline-flex;
@@ -240,6 +241,55 @@ html, body {
 .diff-pill.active[data-diff="easy"] { background: rgba(34, 197, 94, 0.25); border-color: rgba(74, 222, 128, 0.55); color: #bbf7d0; }
 .diff-pill.active[data-diff="medium"] { background: rgba(234, 179, 8, 0.25); border-color: rgba(250, 204, 21, 0.55); color: #fef08a; }
 .diff-pill.active[data-diff="hard"] { background: rgba(239, 68, 68, 0.26); border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+.diff-pill.active[data-diff="extreme"] { background: rgba(168, 85, 247, 0.30); border-color: rgba(216, 180, 254, 0.75); color: #f3e8ff; }
+
+.cps-slider-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 5px;
+  background: rgba(88, 28, 135, 0.28);
+  border: 1px solid rgba(192, 132, 252, 0.55);
+}
+
+.cps-slider-box.compact {
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 4px;
+}
+
+.cps-lbl {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  color: #e9d5ff;
+  white-space: nowrap;
+}
+
+.cps-slider {
+  width: 148px;
+  accent-color: #c084fc;
+  cursor: pointer;
+}
+
+.cps-slider-box.compact .cps-slider {
+  width: 96px;
+}
+
+.cps-val {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  font-weight: 800;
+  color: #f5d0fe;
+  min-width: 52px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cps-slider-box.compact .cps-val {
+  min-width: 24px;
+}
 
 .mode-tabs {
   display: flex;

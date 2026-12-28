@@ -16,7 +16,16 @@ const DIFF_LABELS = {
   easy: { name: 'Easy Bot', bladeName: 'Easy Bot (4 CPS)' },
   medium: { name: 'Medium Bot', bladeName: 'Med Bot (7 CPS)' },
   hard: { name: 'Hard Bot', bladeName: 'Hard Bot (13 CPS)' },
+  extreme: { name: 'Extreme Bot', bladeName: 'Extreme Bot' },
 };
+
+function getBotDisplayName(diff, gameId, extremeCps) {
+  if (diff === 'extreme') {
+    return gameId === 'blade_ball' ? `Extreme Bot (${extremeCps} CPS)` : 'Extreme Bot';
+  }
+  const dMeta = DIFF_LABELS[diff] || DIFF_LABELS.medium;
+  return gameId === 'blade_ball' ? dMeta.bladeName : dMeta.name;
+}
 
 // DOM References
 const lobbyView = document.getElementById('lobby-view');
@@ -37,6 +46,13 @@ const btnBackLobby = document.getElementById('btn-back-lobby');
 const btnLeaveRoom = document.getElementById('btn-leave-room');
 const lobbyDiffBar = document.getElementById('lobby-diff-bar');
 const arenaDiffPills = document.getElementById('arena-diff-pills');
+const lobbyCpsBox = document.getElementById('lobby-cps-box');
+const lobbyCpsSlider = document.getElementById('lobby-cps-slider');
+const lobbyCpsVal = document.getElementById('lobby-cps-val');
+const lobbyExtTag = document.getElementById('lobby-ext-tag');
+const arenaCpsBox = document.getElementById('arena-cps-box');
+const arenaCpsSlider = document.getElementById('arena-cps-slider');
+const arenaCpsVal = document.getElementById('arena-cps-val');
 const btnCreateRoom = document.getElementById('btn-create-room');
 const btnJoinRoom = document.getElementById('btn-join-room');
 const btnCopyCode = document.getElementById('btn-copy-code');
@@ -72,7 +88,8 @@ const g = canvas.getContext('2d');
 // App State
 const state = {
   playMode: 'ai', // 'ai' | 'local' | 'online'
-  botDifficulty: 'medium', // 'easy' | 'medium' | 'hard'
+  botDifficulty: 'medium', // 'easy' | 'medium' | 'hard' | 'extreme'
+  extremeCps: Math.max(1, Math.min(100, Number(localStorage.getItem('duel_extreme_cps')) || 25)),
   selectedGame: 'soccer_pool',
   activeGame: null,
   series: [0, 0],
@@ -141,13 +158,13 @@ function setPlayMode(mode) {
   });
   onlinePanel.classList.toggle('hidden', mode !== 'online');
   lobbyDiffBar.classList.toggle('hidden', mode !== 'ai');
+  lobbyCpsBox.classList.toggle('hidden', mode !== 'ai' || state.botDifficulty !== 'extreme');
   showOnlineError('');
 
   if (mode === 'ai') {
     state.p1Name = inpPlayerName.value.trim() || savedName || 'You';
-    const dMeta = DIFF_LABELS[state.botDifficulty] || DIFF_LABELS.medium;
-    state.p2Name = dMeta.name;
-    modeHintText.textContent = `Pick any game to play immediately against ${dMeta.name}`;
+    state.p2Name = getBotDisplayName(state.botDifficulty, state.selectedGame, state.extremeCps);
+    modeHintText.textContent = `Pick any game to play immediately against ${state.p2Name}`;
   } else if (mode === 'local') {
     state.p1Name = 'Player 1 (Blue)';
     state.p2Name = 'Player 2 (Red)';
@@ -160,16 +177,46 @@ function setPlayMode(mode) {
   updateSeriesHUD();
 }
 
+function syncCpsUI() {
+  const v = state.extremeCps;
+  if (lobbyCpsSlider) lobbyCpsSlider.value = String(v);
+  if (arenaCpsSlider) arenaCpsSlider.value = String(v);
+  if (lobbyCpsVal) lobbyCpsVal.textContent = `${v} CPS`;
+  if (arenaCpsVal) arenaCpsVal.textContent = String(v);
+  if (lobbyExtTag) lobbyExtTag.textContent = `(${v} CPS)`;
+  const showLobby = state.playMode === 'ai' && state.botDifficulty === 'extreme';
+  const showArena = Boolean(state.activeGame) && state.playMode === 'ai' && state.botDifficulty === 'extreme' && state.selectedGame === 'blade_ball';
+  if (lobbyCpsBox) lobbyCpsBox.classList.toggle('hidden', !showLobby);
+  if (arenaCpsBox) arenaCpsBox.classList.toggle('hidden', !showArena);
+}
+
+function setExtremeCps(cps) {
+  const clamped = Math.max(1, Math.min(100, Math.round(Number(cps) || 25)));
+  state.extremeCps = clamped;
+  try { localStorage.setItem('duel_extreme_cps', String(clamped)); } catch {}
+  syncCpsUI();
+  if (state.playMode === 'ai' && state.botDifficulty === 'extreme') {
+    state.p2Name = getBotDisplayName('extreme', state.selectedGame, clamped);
+    hudP2Name.textContent = state.p2Name;
+    modeHintText.textContent = `Pick any game to play immediately against Extreme Bot (${clamped} CPS)`;
+    updateSeriesHUD();
+    if (state.activeGame && typeof state.activeGame.setExtremeCps === 'function') {
+      state.activeGame.setExtremeCps(clamped);
+      arenaControlsBar.textContent = state.activeGame.getControlsHint();
+    }
+  }
+}
+
 function setBotDifficulty(diff, restartIfActive = false) {
   if (!DIFF_LABELS[diff]) return;
   state.botDifficulty = diff;
   document.querySelectorAll('.diff-btn, .diff-pill').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.diff === diff);
   });
+  syncCpsUI();
   if (state.playMode === 'ai') {
-    const dMeta = DIFF_LABELS[diff];
-    state.p2Name = state.selectedGame === 'blade_ball' ? dMeta.bladeName : dMeta.name;
-    modeHintText.textContent = `Pick any game to play immediately against ${dMeta.name}`;
+    state.p2Name = getBotDisplayName(diff, state.selectedGame, state.extremeCps);
+    modeHintText.textContent = `Pick any game to play immediately against ${state.p2Name}`;
     updateSeriesHUD();
     if (restartIfActive && state.activeGame) {
       startGameInstance(state.selectedGame);
@@ -190,9 +237,8 @@ function startGameInstance(gameId) {
     state.p1Name = p1 ? p1.name : 'Blue';
     state.p2Name = p2 ? p2.name : 'Red';
   } else if (state.playMode === 'ai') {
-    const dMeta = DIFF_LABELS[state.botDifficulty] || DIFF_LABELS.medium;
     state.p1Name = inpPlayerName.value.trim() || savedName || 'You';
-    state.p2Name = gameId === 'blade_ball' ? dMeta.bladeName : dMeta.name;
+    state.p2Name = getBotDisplayName(state.botDifficulty, gameId, state.extremeCps);
   }
 
   hudP1Name.textContent = state.p1Name;
@@ -204,6 +250,7 @@ function startGameInstance(gameId) {
   const ctx = {
     playMode: state.playMode,
     botDifficulty: state.botDifficulty,
+    extremeCps: state.extremeCps,
     mySeat: state.mySeat,
     p1Name: state.p1Name,
     p2Name: state.p2Name,
@@ -245,6 +292,7 @@ function startGameInstance(gameId) {
   btnBackLobby.classList.remove('hidden');
   btnLeaveRoom.classList.toggle('hidden', state.playMode !== 'online');
   arenaDiffPills.classList.toggle('hidden', state.playMode !== 'ai');
+  syncCpsUI();
   updateSeriesHUD();
 }
 
@@ -271,6 +319,8 @@ function returnToLobbyUI() {
   lobbyView.classList.remove('hidden');
   btnBackLobby.classList.add('hidden');
   arenaDiffPills.classList.add('hidden');
+  if (arenaCpsBox) arenaCpsBox.classList.add('hidden');
+  syncCpsUI();
   btnLeaveRoom.classList.toggle('hidden', !(state.playMode === 'online' && state.roomState));
   updateSeriesHUD();
 }
@@ -542,6 +592,9 @@ window.addEventListener('keyup', (e) => {
 
 // Auto-launch Blade Ball immediately if opened via /bladeball or ?game=<id>!
 (() => {
+  if (lobbyCpsSlider) lobbyCpsSlider.addEventListener('input', (e) => setExtremeCps(e.target.value));
+  if (arenaCpsSlider) arenaCpsSlider.addEventListener('input', (e) => setExtremeCps(e.target.value));
+  syncCpsUI();
   const params = new URLSearchParams(window.location.search);
   const qDiff = params.get('diff');
   if (qDiff && DIFF_LABELS[qDiff]) setBotDifficulty(qDiff, false);

@@ -29,6 +29,12 @@
           <button type="button" class="diff-pill" data-diff="easy">Easy</button>
           <button type="button" class="diff-pill active" data-diff="medium">Med</button>
           <button type="button" class="diff-pill" data-diff="hard">Hard</button>
+          <button type="button" class="diff-pill" data-diff="extreme">Extreme</button>
+        </div>
+        <div class="cps-slider-box compact hidden" id="arena-cps-box" title="Extreme Bot Clicks Per Second">
+          <span class="cps-lbl">CPS</span>
+          <input type="range" id="arena-cps-slider" class="cps-slider" min="1" max="100" value="25" />
+          <span class="cps-val" id="arena-cps-val">25</span>
         </div>
         <button type="button" class="pill-btn" id="btn-mute" title="Toggle Sound">🔊 Sound</button>
         <button type="button" class="pill-btn hidden" id="btn-back-lobby">Games</button>
@@ -55,6 +61,12 @@
               <button type="button" class="diff-btn" data-diff="easy">🟢 Easy <small>(4 CPS)</small></button>
               <button type="button" class="diff-btn active" data-diff="medium">🟡 Medium <small>(7 CPS)</small></button>
               <button type="button" class="diff-btn" data-diff="hard">🔴 Hard <small>(13 CPS)</small></button>
+              <button type="button" class="diff-btn" data-diff="extreme">🟣 Extreme <small id="lobby-ext-tag">(25 CPS)</small></button>
+            </div>
+            <div class="cps-slider-box hidden" id="lobby-cps-box">
+              <span class="cps-lbl">🔥 EXTREME BOT CPS</span>
+              <input type="range" id="lobby-cps-slider" class="cps-slider" min="1" max="100" value="25" />
+              <span class="cps-val" id="lobby-cps-val">25 CPS</span>
             </div>
           </div>
         </div>
@@ -107,12 +119,12 @@
             </button>
 
             <button type="button" class="game-card blade-featured" data-game="blade_ball">
-              <div class="game-badge blade-badge">⚡ NEW · 4/7/13 CPS</div>
+              <div class="game-badge blade-badge">⚡ 4/7/13 + CUSTOM CPS</div>
               <div class="game-icon blade-bg">🗡️</div>
               <div class="game-info">
                 <div class="game-name">Blade Ball</div>
                 <div class="game-desc">Top-down Roblox Blade Ball arena! Parry the homing energy ball as it speeds up, trigger high-CPS clashes, Dash, and fire Curve Slashes. First to 5!</div>
-                <div class="game-meta">Click/F Parry • Q Dash • E Curve • Easy 4 / Med 7 / Hard 13 CPS</div>
+                <div class="game-meta">Click/F Parry • Q Dash • E Curve • Easy 4 / Med 7 / Hard 13 / Extreme 1–100 CPS</div>
               </div>
               <span class="card-play-pill">Play →</span>
             </button>

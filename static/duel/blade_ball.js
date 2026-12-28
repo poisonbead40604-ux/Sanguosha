@@ -50,6 +50,16 @@ const BOT_PROFILES = {
     useAbilityChance: 0.24,
     useDashChance: 0.045,
   },
+  extreme: {
+    label: 'Extreme · 25 CPS',
+    cps: 25,
+    moveSpeed: 445,
+    missChanceBase: 0.0,
+    highSpeedPenalty: 0.0,
+    rushClash: true,
+    useAbilityChance: 0.36,
+    useDashChance: 0.08,
+  },
 };
 
 export class BladeBallGame {
@@ -60,7 +70,13 @@ export class BladeBallGame {
     this.scores = [0, 0];
     this.state = 'round_intro'; // 'round_intro' | 'play' | 'elim_pause' | 'over'
     this.stateTimer = 0.85;
-    this.botDiff = BOT_PROFILES[ctx.botDifficulty] || BOT_PROFILES.medium;
+    const baseDiff = BOT_PROFILES[ctx.botDifficulty] || BOT_PROFILES.medium;
+    this.botDiff = { ...baseDiff };
+    if (ctx.botDifficulty === 'extreme') {
+      const customCps = Math.max(1, Math.min(100, Number(ctx.extremeCps) || 25));
+      this.botDiff.cps = customCps;
+      this.botDiff.label = `Extreme · ${customCps} CPS`;
+    }
 
     this.players = [this._makeFighter(0), this._makeFighter(1)];
     this.ball = this._makeBall();
@@ -127,6 +143,15 @@ export class BladeBallGame {
       curveTimer: 0,
       glowColor: '#ef4444',
     };
+  }
+
+  setExtremeCps(cps) {
+    if (this.ctx.botDifficulty !== 'extreme') return;
+    const clamped = Math.max(1, Math.min(100, Number(cps) || 25));
+    this.botDiff.cps = clamped;
+    this.botDiff.label = `Extreme · ${clamped} CPS`;
+    const bot = this.players[1];
+    if (bot) bot.botClickLock = Math.min(bot.botClickLock, 1 / clamped);
   }
 
   getControlsHint() {
@@ -459,8 +484,8 @@ export class BladeBallGame {
     const dyHu = hu.y - bot.y;
     const distHu = Math.hypot(dxHu, dyHu) || 1;
 
-    // Easy keeps wide open spacing; Medium/Hard actively close in to pressure & force CPS clashes!
-    let desiredDist = cfg.rushClash ? (cfg.cps >= 13 ? 130 : 210) : 340;
+    // Easy keeps wide open spacing; Medium/Hard/Extreme actively close in to pressure & force CPS clashes!
+    let desiredDist = cfg.rushClash ? (cfg.cps >= 18 ? 92 : (cfg.cps >= 13 ? 130 : 210)) : 340;
     if (b.target === 1 && b.speed > 860 && cfg.cps < 10) desiredDist += 65;
 
     let moveX = 0;
@@ -495,35 +520,33 @@ export class BladeBallGame {
       this._triggerDash(1);
     }
 
-    // 2. Exact CPS-limited Parry & Clash Clicking!!
-    // Easy = 4 CPS (0.25s between clicks), Medium = 7 CPS (0.143s), Hard = 13 CPS (0.077s)!
+    // 2. Exact CPS-limited Parry & Clash Clicking (supports custom 1–100 CPS Extreme Bot!)
     const distBall = Math.hypot(b.x - bot.x, b.y - bot.y);
     const parryR = this._getParryRadius();
+    const isExtreme = this.ctx.botDifficulty === 'extreme';
+    const interval = 1 / Math.max(1, cfg.cps);
 
-    if (b.target === 1 && bot.botClickLock <= 0) {
-      // Predict whether the ball is inside (or about to enter) parry range
-      const timeToHit = Math.max(0, (distBall - PLAYER_R - BALL_R) / Math.max(120, b.speed));
-      const inWindow = distBall <= parryR * 0.96 || timeToHit < 0.085;
+    // Allow multiple clicks per 60Hz frame when custom CPS > 60 so 80-100 CPS feels genuinely real!
+    let clickBudget = isExtreme ? Math.min(4, Math.ceil(cfg.cps * dt) + 1) : 1;
+    while (b.target === 1 && bot.botClickLock <= 0 && clickBudget-- > 0) {
+      const curDist = Math.hypot(b.x - bot.x, b.y - bot.y);
+      const timeToHit = Math.max(0, (curDist - PLAYER_R - BALL_R) / Math.max(120, b.speed));
+      const inWindow = curDist <= parryR * (isExtreme ? 0.99 : 0.96) || timeToHit < (isExtreme ? 0.095 : 0.085);
+      if (!inWindow) break;
 
-      if (inWindow) {
-        // Lock bot's next click strictly to its exact CPS tier (4 / 7 / 13 CPS)!
-        const jitter = 0.94 + Math.random() * 0.12;
-        bot.botClickLock = (1 / cfg.cps) * jitter;
+      const jitter = isExtreme ? 1.0 : (0.94 + Math.random() * 0.12);
+      bot.botClickLock += interval * jitter;
 
-        // Arm Curve Slash occasionally before deflecting!
-        if (bot.abilityCooldown <= 0 && !this.inClash && Math.random() < cfg.useAbilityChance) {
-          this._triggerCurveAbility(1);
-        }
+      if (bot.abilityCooldown <= 0 && !this.inClash && Math.random() < cfg.useAbilityChance) {
+        this._triggerCurveAbility(1);
+      }
 
-        // At extreme speeds, lower tiers have a small chance of mistiming/whiffing slightly late
-        const speedFactor = Math.max(0, (b.speed - 520) / 700);
-        const failProb = cfg.missChanceBase + speedFactor * cfg.highSpeedPenalty;
-        if (Math.random() < failProb && distBall > PLAYER_R + BALL_R + 18) {
-          // Slight hesitation (waits half a click interval — may still catch or get eliminated!)
-          bot.botClickLock = (1 / cfg.cps) * 0.72;
-        } else {
-          this._attemptParry(1, true);
-        }
+      const speedFactor = Math.max(0, (b.speed - 520) / 700);
+      const failProb = cfg.missChanceBase + speedFactor * cfg.highSpeedPenalty;
+      if (failProb > 0 && Math.random() < failProb && curDist > PLAYER_R + BALL_R + 18) {
+        bot.botClickLock = interval * 0.72;
+      } else {
+        this._attemptParry(1, true);
       }
     }
   }
