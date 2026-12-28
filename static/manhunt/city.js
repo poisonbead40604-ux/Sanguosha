@@ -131,31 +131,61 @@ class StaticBoxMerger {
 function makeAsphaltTextures() {
   const colC = document.createElement("canvas");
   const bmpC = document.createElement("canvas");
-  colC.width = bmpC.width = 256;
-  colC.height = bmpC.height = 256;
+  const rghC = document.createElement("canvas");
+  colC.width = bmpC.width = rghC.width = 256;
+  colC.height = bmpC.height = rghC.height = 256;
   const g = colC.getContext("2d");
   const b = bmpC.getContext("2d");
-  g.fillStyle = "#22262e";
+  const r = rghC.getContext("2d");
+  g.fillStyle = "#1f232b";
   g.fillRect(0, 0, 256, 256);
   b.fillStyle = "#808080";
   b.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 5200; i++) {
+  r.fillStyle = "#dfdfdf"; // Matte gritty dry asphalt (~0.88 roughness)
+  r.fillRect(0, 0, 256, 256);
+
+  // Gritty aggregate speckles
+  for (let i = 0; i < 4600; i++) {
     const x = (Math.random() * 256) | 0;
     const y = (Math.random() * 256) | 0;
-    const v = 24 + ((Math.random() * 32) | 0);
+    const v = 22 + ((Math.random() * 28) | 0);
     g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
     g.fillRect(x, y, 2, 2);
     const bv = 85 + ((Math.random() * 90) | 0);
     b.fillStyle = `rgb(${bv},${bv},${bv})`;
     b.fillRect(x, y, 2, 2);
   }
+
+  // Glossy rain-slicked dusk puddles in roughnessMap (dark = mirror-like wet sheen!)
+  const puddles = [
+    [62, 74, 42, 26], [186, 56, 36, 24], [142, 184, 52, 30], [44, 206, 32, 20],
+  ];
+  for (const [px, py, rx, ry] of puddles) {
+    const gr = r.createRadialGradient(px, py, 4, px, py, Math.max(rx, ry));
+    gr.addColorStop(0, "#1c1c1c");   // Glossy wet puddle (~0.11 roughness!)
+    gr.addColorStop(0.65, "#484848");
+    gr.addColorStop(1, "rgba(223,223,223,0)");
+    r.fillStyle = gr;
+    r.beginPath();
+    r.ellipse(px, py, rx, ry, 0.3, 0, Math.PI * 2);
+    r.fill();
+
+    // Slightly darker wet asphalt tint under puddles
+    g.fillStyle = "rgba(8, 12, 18, 0.32)";
+    g.beginPath();
+    g.ellipse(px, py, rx * 0.9, ry * 0.9, 0.3, 0, Math.PI * 2);
+    g.fill();
+  }
+
   const map = new THREE.CanvasTexture(colC);
   const bump = new THREE.CanvasTexture(bmpC);
-  map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(110, 110);
-  bump.repeat.set(110, 110);
+  const rough = new THREE.CanvasTexture(rghC);
+  map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = rough.wrapS = rough.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(96, 96);
+  bump.repeat.set(96, 96);
+  rough.repeat.set(42, 42); // Larger natural rain puddles across lanes!
   map.colorSpace = THREE.SRGBColorSpace;
-  return { map, bump };
+  return { map, bump, rough };
 }
 
 function makeSidewalkTextures() {
@@ -297,18 +327,57 @@ function makeFacadeTextures(baseHex, accentHex, litSeed) {
   return { map, bump };
 }
 
-function makeInteriorFloorTexture() {
+function makeInteriorFloorTexture(style = "bistro") {
   const c = document.createElement("canvas");
-  c.width = 128; c.height = 128;
+  c.width = 256; c.height = 256;
   const g = c.getContext("2d");
-  g.fillStyle = "#3c414b"; g.fillRect(0, 0, 128, 128);
-  g.fillStyle = "#30353e"; g.fillRect(0, 0, 64, 64); g.fillRect(64, 64, 64, 64);
-  g.strokeStyle = "rgba(0,0,0,0.4)"; g.lineWidth = 2; g.strokeRect(0, 0, 128, 128);
+  if (style === "loft") {
+    // Warm oiled oak hardwood planks
+    const tones = ["#7a5030", "#6e4628", "#875a37", "#664023"];
+    for (let r = 0; r < 8; r++) {
+      g.fillStyle = tones[r % tones.length];
+      g.fillRect(0, r * 32, 256, 32);
+      g.fillStyle = "rgba(20,10,4,0.28)";
+      g.fillRect(0, r * 32, 256, 2);
+      g.fillRect(((r * 97) % 200) + 20, r * 32, 2, 32);
+    }
+  } else if (style === "office") {
+    // Sleek dark slate corporate marble tiles
+    g.fillStyle = "#262c36"; g.fillRect(0, 0, 256, 256);
+    g.fillStyle = "#2e3642";
+    g.fillRect(4, 4, 120, 120); g.fillRect(132, 132, 120, 120);
+    g.fillStyle = "#232a34";
+    g.fillRect(132, 4, 120, 120); g.fillRect(4, 132, 120, 120);
+  } else if (style === "market") {
+    // Clean terrazzo convenience store linoleum
+    g.fillStyle = "#9aa3b0"; g.fillRect(0, 0, 256, 256);
+    g.fillStyle = "#87909e";
+    g.fillRect(0, 0, 128, 128); g.fillRect(128, 128, 128, 128);
+    g.strokeStyle = "rgba(25,30,40,0.35)"; g.lineWidth = 3;
+    g.strokeRect(1, 1, 254, 254);
+  } else {
+    // Overcooked-style warm glazed ceramic checkered bistro floor!
+    g.fillStyle = "#4d3320"; g.fillRect(0, 0, 256, 256);
+    g.fillStyle = "#c9ae88"; g.fillRect(4, 4, 120, 120); g.fillRect(132, 132, 120, 120);
+    g.fillStyle = "#7d5638"; g.fillRect(132, 4, 120, 120); g.fillRect(4, 132, 120, 120);
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(8, 8);
+  tex.repeat.set(6, 6);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function makeLampHaloTex() {
+  const c = document.createElement("canvas");
+  c.width = 64; c.height = 64;
+  const g = c.getContext("2d");
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 31);
+  gr.addColorStop(0, "rgba(255,244,200,0.95)");
+  gr.addColorStop(0.35, "rgba(255,195,100,0.38)");
+  gr.addColorStop(1, "rgba(255,150,40,0)");
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
 }
 
 export class CityWorld {
@@ -370,67 +439,94 @@ export class CityWorld {
     const asp = makeAsphaltTextures();
     const sw = makeSidewalkTextures();
     const crb = makeCurbTextures();
+    this._lampHaloTex = makeLampHaloTex();
 
+    // Full Overcooked-Grade Reflective PBR Materials (HDR Reflections + Wet Puddles!)
     this.mats = {
-      asphalt: new THREE.MeshLambertMaterial({ map: asp.map, bumpMap: asp.bump, bumpScale: 0.08 }),
-      sidewalk: new THREE.MeshLambertMaterial({ map: sw.map, bumpMap: sw.bump, bumpScale: 0.13 }),
-      curb: new THREE.MeshLambertMaterial({ map: crb.map, bumpMap: crb.bump, bumpScale: 0.15 }),
-      plinth: new THREE.MeshLambertMaterial({ color: 0x262a33 }),
-      pilaster: new THREE.MeshLambertMaterial({ color: 0x3b414d }),
-      ledge: new THREE.MeshLambertMaterial({ color: 0x565e6d }),
-      grass: new THREE.MeshLambertMaterial({ color: 0x273b2b }),
-      water: new THREE.MeshLambertMaterial({ color: 0x11314c }),
-      roadYellow: new THREE.MeshLambertMaterial({ color: 0xd9a832 }),
-      roadWhite: new THREE.MeshLambertMaterial({ color: 0xd0d7e2 }),
-      roof: new THREE.MeshLambertMaterial({ color: 0x2b3038 }),
-      parapet: new THREE.MeshLambertMaterial({ color: 0x4b5260 }),
-      interiorWall: new THREE.MeshLambertMaterial({ color: 0x525866 }),
-      interiorFloor: new THREE.MeshLambertMaterial({ map: makeInteriorFloorTexture() }),
-      wood: new THREE.MeshLambertMaterial({ color: 0x634836 }),
-      metalDark: new THREE.MeshLambertMaterial({ color: 0x222833 }),
-      metalLight: new THREE.MeshLambertMaterial({ color: 0x818c9e }),
-      hydrant: new THREE.MeshLambertMaterial({ color: 0x992626 }),
-      dumpster: new THREE.MeshLambertMaterial({ color: 0x1e4c3b }),
-      awning: new THREE.MeshLambertMaterial({ color: 0x7f1d1d }),
-      awningGreen: new THREE.MeshLambertMaterial({ color: 0x166534 }),
-      awningBlue: new THREE.MeshLambertMaterial({ color: 0x1e3a8a }),
-      awningGold: new THREE.MeshLambertMaterial({ color: 0x92400e }),
-      contOrange: new THREE.MeshLambertMaterial({ color: 0xc2410c }),
-      contBlue: new THREE.MeshLambertMaterial({ color: 0x1d4ed8 }),
-      contYellow: new THREE.MeshLambertMaterial({ color: 0xca8a04 }),
-      contGreen: new THREE.MeshLambertMaterial({ color: 0x15803d }),
-      bridgeSteel: new THREE.MeshLambertMaterial({ color: 0x7c2d12 }),
-      limestone: new THREE.MeshLambertMaterial({ color: 0x9c9484 }),
-      hedge: new THREE.MeshLambertMaterial({ color: 0x1e4629 }),
-      fountainWater: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+      asphalt: new THREE.MeshStandardMaterial({
+        map: asp.map, bumpMap: asp.bump, bumpScale: 0.08,
+        roughnessMap: asp.rough, roughness: 0.92, metalness: 0.14, envMapIntensity: 1.45,
+      }),
+      sidewalk: new THREE.MeshStandardMaterial({ map: sw.map, bumpMap: sw.bump, bumpScale: 0.14, roughness: 0.78, metalness: 0.04 }),
+      curb: new THREE.MeshStandardMaterial({ map: crb.map, bumpMap: crb.bump, bumpScale: 0.16, roughness: 0.72, metalness: 0.05 }),
+      plinth: new THREE.MeshStandardMaterial({ color: 0x262a33, roughness: 0.75, metalness: 0.08 }),
+      pilaster: new THREE.MeshStandardMaterial({ color: 0x3b414d, roughness: 0.62, metalness: 0.12 }),
+      ledge: new THREE.MeshStandardMaterial({ color: 0x565e6d, roughness: 0.58, metalness: 0.10 }),
+      grass: new THREE.MeshStandardMaterial({ color: 0x243828, roughness: 0.92 }),
+      water: new THREE.MeshStandardMaterial({ color: 0x0e2c46, roughness: 0.08, metalness: 0.45, envMapIntensity: 1.65 }),
+      roadYellow: new THREE.MeshStandardMaterial({ color: 0xd9a832, roughness: 0.52 }),
+      roadWhite: new THREE.MeshStandardMaterial({ color: 0xd0d7e2, roughness: 0.55 }),
+      roof: new THREE.MeshStandardMaterial({ color: 0x292e36, roughness: 0.85 }),
+      parapet: new THREE.MeshStandardMaterial({ color: 0x4b5260, roughness: 0.68 }),
+      // Rich Multi-Room Interior PBR Suite!
+      interiorWall: new THREE.MeshStandardMaterial({ color: 0xbcb3a4, roughness: 0.72 }),
+      interiorWallDark: new THREE.MeshStandardMaterial({ color: 0x48505e, roughness: 0.66 }),
+      interiorWallWarm: new THREE.MeshStandardMaterial({ color: 0x8f745c, roughness: 0.68 }),
+      interiorCeiling: new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.82 }),
+      floorBistro: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("bistro"), roughness: 0.24, metalness: 0.06, envMapIntensity: 1.25 }),
+      floorOffice: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("office"), roughness: 0.18, metalness: 0.14, envMapIntensity: 1.4 }),
+      floorMarket: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("market"), roughness: 0.28, metalness: 0.05, envMapIntensity: 1.15 }),
+      floorLoft: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("loft"), roughness: 0.34, metalness: 0.04, envMapIntensity: 1.1 }),
+      wood: new THREE.MeshStandardMaterial({ color: 0x7c502e, roughness: 0.42, metalness: 0.04, envMapIntensity: 1.1 }),
+      woodDark: new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.48 }),
+      fabricRed: new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.82 }),
+      fabricBlue: new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.82 }),
+      fabricCream: new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.86 }),
+      rugMat: new THREE.MeshStandardMaterial({ color: 0x6b2737, roughness: 0.92 }),
+      screenBlue: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+      coolerGlow: new THREE.MeshBasicMaterial({ color: 0xbae6fd }),
+      menuGlow: new THREE.MeshBasicMaterial({ color: 0xfde68a }),
+      crateBox: new THREE.MeshStandardMaterial({ color: 0xa47449, roughness: 0.75 }),
+      metalDark: new THREE.MeshStandardMaterial({ color: 0x1f2530, roughness: 0.34, metalness: 0.72, envMapIntensity: 1.3 }),
+      metalLight: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.18, metalness: 0.88, envMapIntensity: 1.5 }),
+      hydrant: new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.32, metalness: 0.35 }),
+      dumpster: new THREE.MeshStandardMaterial({ color: 0x1e4c3b, roughness: 0.55, metalness: 0.25 }),
+      awning: new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.65 }),
+      awningGreen: new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.65 }),
+      awningBlue: new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.65 }),
+      awningGold: new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.65 }),
+      contOrange: new THREE.MeshStandardMaterial({ color: 0xc2410c, roughness: 0.52, metalness: 0.35 }),
+      contBlue: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.52, metalness: 0.35 }),
+      contYellow: new THREE.MeshStandardMaterial({ color: 0xca8a04, roughness: 0.52, metalness: 0.35 }),
+      contGreen: new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.52, metalness: 0.35 }),
+      bridgeSteel: new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.42, metalness: 0.58 }),
+      limestone: new THREE.MeshStandardMaterial({ color: 0x9c9484, roughness: 0.74 }),
+      hedge: new THREE.MeshStandardMaterial({ color: 0x1e4629, roughness: 0.88 }),
+      fountainWater: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.6, roughness: 0.08, metalness: 0.3 }),
       beaconCyan: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
       clockFace: new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
-      doorFrame: new THREE.MeshLambertMaterial({ color: 0x191d25 }),
-      doorGlass: new THREE.MeshLambertMaterial({ color: 0x73a6bf, transparent: true, opacity: 0.56 }),
-      lampPole: new THREE.MeshLambertMaterial({ color: 0x1e242e }),
-      lampBulb: new THREE.MeshLambertMaterial({ color: 0xffe4a8, emissive: 0xffb84d, emissiveIntensity: 0.95 }),
-      interiorLightMat: new THREE.MeshBasicMaterial({ color: 0xffefc9 }),
-      foliage: new THREE.MeshLambertMaterial({ color: 0x203a28 }),
-      trunk: new THREE.MeshLambertMaterial({ color: 0x3f2f24 }),
+      doorFrame: new THREE.MeshStandardMaterial({ color: 0x191d25, roughness: 0.38, metalness: 0.65 }),
+      doorGlass: new THREE.MeshStandardMaterial({ color: 0x73a6bf, roughness: 0.08, metalness: 0.45, transparent: true, opacity: 0.48, envMapIntensity: 1.6 }),
+      lampPole: new THREE.MeshStandardMaterial({ color: 0x1e242e, roughness: 0.36, metalness: 0.72 }),
+      lampBulb: new THREE.MeshStandardMaterial({ color: 0xffe4a8, emissive: 0xffb84d, emissiveIntensity: 1.15 }),
+      interiorLightMat: new THREE.MeshBasicMaterial({ color: 0xfff3d4 }),
+      foliage: new THREE.MeshStandardMaterial({ color: 0x1f3d28, roughness: 0.86 }),
+      trunk: new THREE.MeshStandardMaterial({ color: 0x4a3322, roughness: 0.88 }),
     };
 
-    // 7 distinct district architectural palettes (Downtown glass, Old Whyte red brick, Industrial steel,
-    // Campus sandstone, Modern teal-glass, Westmount sage stucco, Heritage ochre brick!)
+    // Cached unit geometry for zero-allocation streamed building interiors!
+    this._unitBox = new THREE.BoxGeometry(1, 1, 1);
+    this._unitCyl = new THREE.CylinderGeometry(0.5, 0.5, 1, 10);
+
+    // 7 distinct district architectural PBR palettes (glass towers reflect the dusk sky!)
     const palettes = [
-      ["#2d3f54", "#1b2838"], // f0: Downtown Blue-Silver Glass Curtain Wall
-      ["#7a3a2e", "#52251d"], // f1: Old Whyte Warm Heritage Red Brick
-      ["#4a5058", "#2f343b"], // f2: Industrial Corrugated Steel & Concrete
-      ["#847763", "#5e5344"], // f3: Garneau Campus Warm Sandstone
-      ["#254852", "#173139"], // f4: Downtown Modern Teal-Glass Tower
-      ["#4f6354", "#36453a"], // f5: Westmount Sage Residential Stucco
-      ["#8c6239", "#634324"], // f6: Old Whyte Ochre / Terracotta Brick
+      ["#2d3f54", "#1b2838", 0.22, 0.62], // f0: Downtown Mirrored Blue-Silver Glass Tower
+      ["#7a3a2e", "#52251d", 0.76, 0.06], // f1: Old Whyte Warm Heritage Red Brick
+      ["#4a5058", "#2f343b", 0.48, 0.42], // f2: Industrial Corrugated Steel & Concrete
+      ["#847763", "#5e5344", 0.78, 0.05], // f3: Garneau Campus Warm Sandstone
+      ["#254852", "#173139", 0.20, 0.65], // f4: Downtown Modern Reflective Teal-Glass Tower
+      ["#4f6354", "#36453a", 0.74, 0.04], // f5: Westmount Sage Residential Stucco
+      ["#8c6239", "#634324", 0.72, 0.06], // f6: Old Whyte Ochre / Terracotta Brick
     ];
-    this.facadeMats = palettes.map(([b, a], i) => {
+    this.facadeMats = palettes.map(([b, a, rough, metal], i) => {
       const f = makeFacadeTextures(b, a, this.seed + i * 97);
-      return new THREE.MeshLambertMaterial({
+      return new THREE.MeshStandardMaterial({
         map: f.map,
         bumpMap: f.bump,
-        bumpScale: 0.26,
+        bumpScale: 0.28,
+        roughness: rough,
+        metalness: metal,
+        envMapIntensity: metal > 0.3 ? 1.55 : 0.75,
       });
     });
   }
@@ -1102,12 +1198,10 @@ export class CityWorld {
       });
     }
 
-    // 5. Solid Colliders for ALL Interior Furniture & Cover Pillars (zero noclipping indoors!)
-    addSolidBox(cx - hw + 4.4, baseY + 0.56, cz - 3.0, 4.4, 1.0, 1.35, "prop");
-    addSolidBox(cx + hw - 2.4, baseY + 1.16, cz + 4.0, 1.1, 2.2, 5.4, "wall");
-    for (const ox of [-3.6, 3.6]) {
-      for (const oz of [-6.5, 6.5]) {
-        addSolidBox(cx + ox, baseY + 2.08, cz + oz, 0.72, 4.05, 0.72, "wall");
+    // 5. REAL MULTI-ROOM INTERIOR LAYOUT COLLIDERS (100% Matched to Streamed Rooms & Furniture!)
+    for (const part of this._getBuildingInteriorSpec(b)) {
+      if (part.solid) {
+        addSolidBox(part.x, part.y, part.z, part.sx, part.sy, part.sz, part.kind || "prop");
       }
     }
     // Rooftop HVAC collider
@@ -1168,17 +1262,127 @@ export class CityWorld {
     }
   }
 
-  _createBuildingInteriorGroup(b) {
-    const grp = new THREE.Group();
-    const { cx, cz, w, d, h, side } = b;
+  // Shared deterministic Multi-Room Interior Blueprint (used for BOTH Physics Colliders & 3D Meshes!)
+  _getBuildingInteriorSpec(b) {
+    const { cx, cz, w, d, styleIdx } = b;
     const baseY = SIDEWALK_H;
     const hw = w / 2;
     const hd = d / 2;
     const wallT = 0.85;
+    const innerW = w - wallT * 2;
+    const innerD = d - wallT * 2;
+    const roomH = 4.10;
+    const arch = (b.id + styleIdx) % 4; // 0: Bistro Café, 1: Office, 2: Corner Market, 3: Loft Apt
+    const parts = [];
+    const add = (matKey, x, y, z, sx, sy, sz, solid = true, kind = "prop") => {
+      parts.push({ matKey, x, y, z, sx, sy, sz, solid, kind });
+    };
+
+    const wallMat = arch === 0 ? "interiorWallWarm" : arch === 1 ? "interiorWallDark" : "interiorWall";
+
+    // ==================== MULTI-ROOM PARTITION WALLS (3 Rooms per Building!) ====================
+    // Guaranteed wide 6.0m central lobby corridor connecting Front Door <-> Back Door,
+    // flanked by a Left Room & Right Room each with wide 3.0m open doorways!
+    if (innerW >= 13.5 && innerD >= 12.0) {
+      const partOffX = Math.min(hw - 4.2, 3.4);
+      const doorHalf = 1.55; // Wide 3.1m open doorway into each side room!
+      const segLen = Math.max(1.2, (innerD / 2) - doorHalf);
+
+      for (const sxSign of [-1, 1]) {
+        const wx = cx + sxSign * partOffX;
+        // Front & back partition wall segments + doorway lintel header
+        add(wallMat, wx, baseY + roomH / 2, cz - doorHalf - segLen / 2, 0.34, roomH, segLen, true, "wall");
+        add(wallMat, wx, baseY + roomH / 2, cz + doorHalf + segLen / 2, 0.34, roomH, segLen, true, "wall");
+        add("woodDark", wx, baseY + 3.48, cz, 0.38, 1.24, doorHalf * 2 + 0.1, false);
+        // Doorway side trim jambs
+        add("woodDark", wx, baseY + 1.45, cz - doorHalf, 0.40, 2.9, 0.14, false);
+        add("woodDark", wx, baseY + 1.45, cz + doorHalf, 0.40, 2.9, 0.14, false);
+      }
+
+      // ==================== FURNISH ALL 3 ROOMS BY BUILDING ARCHETYPE ====================
+      const leftRoomX = cx - (partOffX + hw - wallT) * 0.5;
+      const rightRoomX = cx + (partOffX + hw - wallT) * 0.5;
+      const roomSpanW = Math.max(2.6, (hw - wallT) - partOffX);
+
+      if (arch === 0) {
+        // ☕ BISTRO CAFÉ / DINER
+        // Left Room: Dining booths & oak café tables
+        for (const tz of [-3.2, 3.2]) {
+          add("wood", leftRoomX, baseY + 0.78, cz + tz, Math.min(2.2, roomSpanW * 0.45), 0.10, 1.25, true);
+          add("metalDark", leftRoomX, baseY + 0.38, cz + tz, 0.22, 0.74, 0.22, false);
+          add("fabricRed", leftRoomX, baseY + 0.55, cz + tz - 1.05, Math.min(2.2, roomSpanW * 0.45), 0.95, 0.62, true);
+          add("fabricRed", leftRoomX, baseY + 0.55, cz + tz + 1.05, Math.min(2.2, roomSpanW * 0.45), 0.95, 0.62, true);
+        }
+        // Right Room: Espresso bar counter + gleaming steel machine + glowing menu board!
+        const barX = cx + hw - wallT - 1.3;
+        add("woodDark", barX, baseY + 0.55, cz, 1.25, 1.08, Math.min(7.5, innerD * 0.52), true);
+        add("wood", barX, baseY + 1.12, cz, 1.40, 0.10, Math.min(7.7, innerD * 0.54), false);
+        add("metalLight", barX, baseY + 1.52, cz - 1.2, 0.72, 0.72, 1.15, false); // Espresso machine
+        add("menuGlow", cx + hw - wallT - 0.12, baseY + 2.55, cz, 0.08, 1.15, 3.4, false);
+      } else if (arch === 1) {
+        // 🏢 DOWNTOWN CORPORATE OFFICE
+        // Left Room: Executive desk + glowing monitor + chair + tall bookshelf
+        add("woodDark", leftRoomX, baseY + 0.76, cz - 2.4, Math.min(2.6, roomSpanW * 0.55), 0.10, 1.25, true);
+        add("metalDark", leftRoomX - 0.9, baseY + 0.38, cz - 2.4, 0.12, 0.74, 1.15, false);
+        add("metalDark", leftRoomX + 0.9, baseY + 0.38, cz - 2.4, 0.12, 0.74, 1.15, false);
+        add("screenBlue", leftRoomX, baseY + 1.12, cz - 2.6, 0.88, 0.52, 0.08, false);
+        add("fabricBlue", leftRoomX, baseY + 0.58, cz - 1.4, 0.75, 0.95, 0.75, false);
+        add("wood", cx - hw + wallT + 0.55, baseY + 1.25, cz + 3.2, 0.75, 2.4, 3.2, true); // Bookshelf
+        // Right Room: Conference table + chairs + filing cabinets
+        add("wood", rightRoomX, baseY + 0.78, cz, Math.min(2.2, roomSpanW * 0.48), 0.10, Math.min(5.2, innerD * 0.4), true);
+        add("metalDark", rightRoomX, baseY + 0.38, cz - 1.4, 0.35, 0.74, 0.35, false);
+        add("metalDark", rightRoomX, baseY + 0.38, cz + 1.4, 0.35, 0.74, 0.35, false);
+        add("metalLight", cx + hw - wallT - 0.45, baseY + 0.85, cz - 3.6, 0.72, 1.65, 2.4, true); // Filing cabinets
+      } else if (arch === 2) {
+        // 🏪 CORNER MARKET / MINI-MART
+        // Left Room: Stocked grocery shelving racks + colorful boxes
+        add("metalDark", leftRoomX, baseY + 1.12, cz - 2.6, Math.min(1.1, roomSpanW * 0.34), 2.15, 3.8, true);
+        add("contOrange", leftRoomX, baseY + 1.55, cz - 3.2, 0.85, 0.45, 0.95, false);
+        add("contBlue", leftRoomX, baseY + 1.55, cz - 2.0, 0.85, 0.45, 0.95, false);
+        add("metalDark", leftRoomX, baseY + 1.12, cz + 3.0, Math.min(1.1, roomSpanW * 0.34), 2.15, 3.6, true);
+        add("contGreen", leftRoomX, baseY + 1.55, cz + 2.6, 0.85, 0.45, 0.95, false);
+        // Right Room: Glowing Refrigerated Drink Coolers + Checkout Counter + Back Crates
+        add("metalDark", cx + hw - wallT - 0.55, baseY + 1.28, cz - 1.8, 0.95, 2.5, 4.4, true);
+        add("coolerGlow", cx + hw - wallT - 1.04, baseY + 1.38, cz - 1.8, 0.06, 1.75, 3.9, false);
+        add("crateBox", rightRoomX, baseY + 0.52, cz + 3.6, 1.4, 1.02, 1.4, true);
+        add("crateBox", rightRoomX - 0.3, baseY + 1.42, cz + 3.6, 0.95, 0.78, 0.95, false);
+      } else {
+        // 🏠 URBAN LOFT / APARTMENT
+        // Left Room: Living room sofa + woven rug + coffee table + TV console
+        add("rugMat", leftRoomX, baseY + 0.07, cz, Math.min(3.4, roomSpanW * 0.72), 0.04, 4.4, false);
+        add("fabricBlue", cx - hw + wallT + 0.95, baseY + 0.52, cz, 1.25, 0.92, 3.6, true); // Sofa
+        add("wood", leftRoomX + 0.35, baseY + 0.34, cz, 0.95, 0.42, 1.85, true); // Coffee table
+        add("woodDark", cx - partOffX - 0.55, baseY + 0.44, cz - 3.6, 0.65, 0.72, 2.2, true); // TV stand
+        add("screenBlue", cx - partOffX - 0.55, baseY + 1.28, cz - 3.6, 0.12, 0.95, 1.65, false); // Flatscreen TV
+        // Right Room: Cozy bedroom with bed + pillows + dresser + fridge
+        add("woodDark", cx + hw - wallT - 1.45, baseY + 0.34, cz - 2.6, 2.4, 0.48, 2.0, true); // Bed frame
+        add("fabricCream", cx + hw - wallT - 1.45, baseY + 0.66, cz - 2.6, 2.28, 0.24, 1.88, false); // Mattress/duvet
+        add("fabricRed", cx + hw - wallT - 0.65, baseY + 0.84, cz - 2.6, 0.52, 0.16, 1.55, false); // Pillows
+        add("wood", cx + hw - wallT - 0.65, baseY + 0.68, cz + 2.8, 0.95, 1.32, 2.4, true); // Dresser
+        add("metalLight", cx + hw - wallT - 0.65, baseY + 1.08, cz + 4.9, 1.05, 2.1, 1.05, true); // Stainless fridge
+      }
+    } else {
+      // Compact building fallback (still furnished & navigable!)
+      add("wood", cx - hw + 3.6, baseY + 0.56, cz - 2.6, 3.2, 1.0, 1.25, true);
+      add("woodDark", cx + hw - 2.2, baseY + 1.12, cz + 3.0, 1.0, 2.1, 4.2, true);
+    }
+
+    return parts;
+  }
+
+  _createBuildingInteriorGroup(b) {
+    const grp = new THREE.Group();
+    const { cx, cz, w, d, h, side, styleIdx } = b;
+    const baseY = SIDEWALK_H;
+    const hw = w / 2;
+    const hd = d / 2;
+    const wallT = 0.85;
+    const arch = (b.id + styleIdx) % 4;
+    const floorMat = [this.mats.floorBistro, this.mats.floorOffice, this.mats.floorMarket, this.mats.floorLoft][arch];
 
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(w - wallT * 2, 0.06, d - wallT * 2),
-      this.mats.interiorFloor
+      floorMat
     );
     floor.position.set(cx, baseY + 0.035, cz);
     floor.receiveShadow = true;
@@ -1186,31 +1390,38 @@ export class CityWorld {
 
     const ceiling = new THREE.Mesh(
       new THREE.PlaneGeometry(w - wallT * 2, d - wallT * 2),
-      this.mats.interiorWall
+      this.mats.interiorCeiling
     );
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(cx, baseY + 4.12, cz);
     grp.add(ceiling);
 
-    const lightStrip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 4.5), this.mats.interiorLightMat);
-    lightStrip.position.set(cx, baseY + 4.06, cz);
-    grp.add(lightStrip);
-
-    const counter = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.0, 1.35), this.mats.wood);
-    counter.position.set(cx - hw + 4.4, baseY + 0.56, cz - 3.0);
-    grp.add(counter);
-
-    const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.2, 5.4), this.mats.wood);
-    shelf.position.set(cx + hw - 2.4, baseY + 1.16, cz + 4.0);
-    grp.add(shelf);
-
-    for (const ox of [-3.6, 3.6]) {
-      for (const oz of [-6.5, 6.5]) {
-        const col = new THREE.Mesh(new THREE.BoxGeometry(0.72, 4.05, 0.72), this.mats.interiorWall);
-        col.position.set(cx + ox, baseY + 2.08, cz + oz);
-        grp.add(col);
-      }
+    // Multi-Room Ceiling Light Strips (Main Hall + Left Room + Right Room!)
+    for (const lx of [cx - w * 0.28, cx, cx + w * 0.28]) {
+      const strip = new THREE.Mesh(this._unitBox, this.mats.interiorLightMat);
+      strip.position.set(lx, baseY + 4.06, cz);
+      strip.scale.set(0.38, 0.07, Math.min(5.2, d * 0.32));
+      grp.add(strip);
     }
+
+    // Build all Multi-Room Partition Walls & Archetype Furniture from shared blueprint!
+    for (const part of this._getBuildingInteriorSpec(b)) {
+      const mat = this.mats[part.matKey] || this.mats.wood;
+      const m = new THREE.Mesh(this._unitBox, mat);
+      m.position.set(part.x, part.y, part.z);
+      m.scale.set(part.sx, part.sy, part.sz);
+      m.receiveShadow = true;
+      grp.add(m);
+    }
+
+    // Subtle indoor potted plant in main lobby corner (non-blocking)
+    const pot = new THREE.Mesh(this._unitCyl, this.mats.woodDark);
+    pot.position.set(cx - 2.1, baseY + 0.35, cz - hd + wallT + 1.1);
+    pot.scale.set(0.55, 0.62, 0.55);
+    const bush = new THREE.Mesh(this._unitCyl, this.mats.foliage);
+    bush.position.set(cx - 2.1, baseY + 1.05, cz - hd + wallT + 1.1);
+    bush.scale.set(0.75, 0.95, 0.75);
+    grp.add(pot, bush);
 
     for (const did of [b.frontDoorId, b.backDoorId]) {
       const dObj = this.doors.get(did);
@@ -1316,23 +1527,42 @@ export class CityWorld {
   }
 
   _buildLampLightPool() {
-    // 2 pooled closest streetlamp PointLights (massive high-DPI fill-rate speedup!)
+    // 2 pooled closest streetlamp PointLights + 1 pooled warm Interior Room Ceiling Light + 8 zero-cost Lamp Glow Halos!
     for (let i = 0; i < 2; i++) {
-      const pt = new THREE.PointLight(0xffbd66, 0.0, 28, 1.5);
+      const pt = new THREE.PointLight(0xffbd66, 0.0, 30, 1.45);
       pt.position.set(0, -100, 0);
       this.scene.add(pt);
       this.lampLights.push(pt);
     }
+    this.interiorLight = new THREE.PointLight(0xffe6ba, 0.0, 22, 1.4);
+    this.interiorLight.position.set(0, -100, 0);
+    this.scene.add(this.interiorLight);
+
+    this.lampHalos = [];
+    for (let i = 0; i < 8; i++) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this._lampHaloTex,
+        color: 0xffc870,
+        transparent: true,
+        opacity: 0.65,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }));
+      sp.scale.set(4.2, 4.2, 1);
+      sp.position.set(0, -100, 0);
+      this.scene.add(sp);
+      this.lampHalos.push(sp);
+    }
   }
 
   updateStreetLampLights(px, pz, nightProgress) {
-    const intensity = Math.max(0.35, nightProgress * 1.55) * 20.0;
-    this.mats.lampBulb.emissiveIntensity = 0.55 + nightProgress * 2.2;
+    const intensity = Math.max(0.45, nightProgress * 1.65) * 24.0;
+    this.mats.lampBulb.emissiveIntensity = 0.75 + nightProgress * 2.4;
     const nearest = [];
     for (let i = 0; i < this.lampPositions.length; i++) {
       const lp = this.lampPositions[i];
       const d2 = (lp.x - px) * (lp.x - px) + (lp.z - pz) * (lp.z - pz);
-      if (d2 < 85 * 85) nearest.push({ lp, d2 });
+      if (d2 < 95 * 95) nearest.push({ lp, d2 });
     }
     nearest.sort((a, b) => a.d2 - b.d2);
     for (let i = 0; i < this.lampLights.length; i++) {
@@ -1343,6 +1573,31 @@ export class CityWorld {
       } else {
         pt.intensity = 0;
       }
+    }
+    for (let i = 0; i < this.lampHalos.length; i++) {
+      const sp = this.lampHalos[i];
+      if (i < nearest.length) {
+        sp.position.set(nearest[i].lp.x, nearest[i].lp.y - 0.1, nearest[i].lp.z);
+        sp.material.opacity = 0.35 + nightProgress * 0.45;
+      } else {
+        sp.position.set(0, -100, 0);
+      }
+    }
+
+    // Automatically illuminate whichever furnished building interior the player is inside!
+    let insideB = null;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i];
+      if (Math.abs(px - b.cx) < b.w * 0.5 && Math.abs(pz - b.cz) < b.d * 0.5) {
+        insideB = b;
+        break;
+      }
+    }
+    if (insideB) {
+      this.interiorLight.position.set(px, SIDEWALK_H + 3.6, pz);
+      this.interiorLight.intensity = 14.0 + nightProgress * 8.0;
+    } else {
+      this.interiorLight.intensity = 0;
     }
   }
 }

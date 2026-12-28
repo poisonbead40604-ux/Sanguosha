@@ -95,17 +95,18 @@ class ManhuntApp {
     this.phone = null;
     this.atmosphere = null;
 
-    // Ultra-fast Three.js core (dynamic fill-rate cap for high-res PCs + fast shadow updates!)
+    // Next-Gen Realistic Three.js PBR Renderer (HDR GI Reflections + Crisp Soft Shadows!)
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(this.settings.data.fov, window.innerWidth / window.innerHeight, 0.35, 380);
+    this.camera = new THREE.PerspectiveCamera(this.settings.data.fov, window.innerWidth / window.innerHeight, 0.30, 390);
     this.renderer = new THREE.WebGLRenderer({
       canvas: $("game-canvas"),
-      antialias: false, // Huge fill-rate speedup on 1440p/4K laptops & monitors!
+      antialias: true,
       powerPreference: "high-performance",
     });
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.94;
+    this.atmosphere = new AtmosphereAndFlashlight(this.scene, this.camera, this.renderer);
     this._applyGraphicsQuality();
 
     this._lastPhoneRenderTs = 0;
@@ -119,8 +120,6 @@ class ManhuntApp {
     // Smoothed camera look targets (eliminates trackpad jitter & spikes!)
     this.targetYaw = 0;
     this.targetPitch = 0;
-
-    this.atmosphere = new AtmosphereAndFlashlight(this.scene, this.camera);
 
     // Dynamic world actors
     this.remoteAvatars = new Map(); // pid -> { group, legs, flashLight, targetPos, curPos, yaw }
@@ -300,22 +299,25 @@ class ManhuntApp {
   }
 
   _applyGraphicsQuality() {
-    const q = this.settings.data.graphicsQuality || "balanced";
+    const q = this.settings.data.graphicsQuality || "high";
     const w = window.innerWidth;
     const h = window.innerHeight;
-    // Cap pixel fill-rate on 1440p/4K displays so good high-DPI PCs NEVER lag!
-    const maxPixels = q === "fast" ? 900000 : q === "high" ? 2100000 : 1280000; // ~1280x1000 balanced cap
+    // Smart fill-rate cap on 1440p/4K displays so HDR PBR stays silky-smooth!
+    const maxPixels = q === "fast" ? 950000 : q === "high" ? 2300000 : 1450000;
     const rawPixels = w * h;
-    const dprCap = q === "fast" ? 0.85 : q === "high" ? 1.25 : 1.0;
+    const dprCap = q === "fast" ? 0.85 : q === "high" ? 1.35 : 1.05;
     const scaleForRes = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1.0;
     const pr = Math.max(0.65, Math.min(window.devicePixelRatio || 1, dprCap) * scaleForRes);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = q !== "fast";
-    this.renderer.shadowMap.type = q === "high" ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.needsUpdate = true;
     if (this.atmosphere?.sun) {
       this.atmosphere.sun.castShadow = q !== "fast";
+      if (typeof this.atmosphere.setShadowResolution === "function") {
+        this.atmosphere.setShadowResolution(q === "high" ? 1536 : 1024);
+      }
     }
   }
 
