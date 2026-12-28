@@ -515,6 +515,7 @@ class ManhuntRoom:
                 "street": get_nearest_intersection(r.x, r.z),
             }]
         self.runner_pings = []
+        self._ping_seq = 0
         # Fire FIRST GPS ping shortly after headstart ends so Hunters immediately have a real trail!
         self.next_ping_at = now + self.headstart_sec + min(12, self.ping_interval_sec)
         self.last_history_ts = now
@@ -912,16 +913,24 @@ class ManhuntRoom:
                     )
                     continue
                 hist = self.runner_history.get(r.id) or []
-                if not hist:
-                    continue
-                chosen = hist[0]
-                for entry in hist:
-                    if entry["ts"] <= target_ts:
-                        chosen = entry
-                    else:
-                        break
+                if hist:
+                    chosen = hist[0]
+                    for entry in hist:
+                        if entry["ts"] <= target_ts:
+                            chosen = entry
+                        else:
+                            break
+                else:
+                    # Fallback safety: NEVER silently skip a ping if history is empty!
+                    chosen = {
+                        "x": r.x,
+                        "z": r.z,
+                        "district": get_district_name(r.x, r.z),
+                        "street": get_nearest_intersection(r.x, r.z),
+                    }
+                self._ping_seq = getattr(self, "_ping_seq", len(self.runner_pings)) + 1
                 ping = {
-                    "id": len(self.runner_pings) + 1,
+                    "id": self._ping_seq,
                     "runner_id": r.id,
                     "runner_name": r.name,
                     "coat_color": r.coat_color,
@@ -1054,6 +1063,8 @@ class ManhuntRoom:
         elapsed = (now - self.started_at) if self.phase == "playing" else 0.0
         time_left = max(0.0, self.match_duration_sec - elapsed) if self.phase == "playing" else 0.0
         night_progress = min(1.0, elapsed / max(1.0, self.match_duration_sec * 0.85)) if self.phase == "playing" else 0.2
+        latest_ping_id = self.runner_pings[-1]["id"] if self.runner_pings else 0
+        latest_alert_id = self.alerts[-1]["id"] if self.alerts else ""
         return {
             "type": "manhunt_pos",
             "elapsed_sec": round(elapsed, 2),
@@ -1061,6 +1072,8 @@ class ManhuntRoom:
             "headstart_left_sec": round(max(0.0, self.headstart_sec - elapsed), 1),
             "night_progress": round(night_progress, 4),
             "next_ping_in_sec": round(max(0.0, self.next_ping_at - now), 1),
+            "latest_ping_id": latest_ping_id if (v_role == "hunter" or (viewer and viewer.caught)) else 0,
+            "latest_alert_id": latest_alert_id,
             "bot_spot_warning": self.bot_spot_warning if v_role == "runner" else 0.0,
             "my_battery_pct": round(viewer.battery_pct, 1) if viewer else 100.0,
             "my_bus_left_sec": round(max(0.0, BUS_PASS_MAX_SEC - viewer.bus_time_used_sec), 1) if viewer else BUS_PASS_MAX_SEC,

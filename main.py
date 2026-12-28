@@ -598,9 +598,9 @@ def _get_ws_lock(ws: WebSocket) -> asyncio.Lock:
     return lock
 
 
-async def _send_ws_safe(ws: WebSocket, payload_str: str) -> str:
-    """Serialized per-socket send so concurrent broadcasts NEVER crash ASGI/Uvicorn!
-    Returns 'ok', 'timeout' (keep socket!), or 'dead' (remove closed socket)."""
+async def _send_ws_safe(ws: WebSocket, payload_str: str, timeout: float = 1.8) -> str:
+    """Serialized per-socket send with tight timeout so ONE bad Wi-Fi client NEVER stalls the GPS loop!
+    Returns 'ok', 'timeout', or 'dead'."""
     if ws.client_state != WebSocketState.CONNECTED:
         return "dead"
     lock = _get_ws_lock(ws)
@@ -608,12 +608,22 @@ async def _send_ws_safe(ws: WebSocket, payload_str: str) -> str:
         async with lock:
             if ws.client_state != WebSocketState.CONNECTED:
                 return "dead"
-            await asyncio.wait_for(ws.send_text(payload_str), timeout=4.0)
+            await asyncio.wait_for(ws.send_text(payload_str), timeout=timeout)
         return "ok"
     except asyncio.TimeoutError:
         return "timeout"
     except Exception:
         return "dead"
+
+
+async def _evict_dead_ws(conns: dict, pid: str, ws: WebSocket):
+    if conns.get(pid) is ws:
+        conns.pop(pid, None)
+    MANHUNT_WS_LOCKS.pop(id(ws), None)
+    try:
+        await ws.close()
+    except Exception:
+        pass
 
 
 async def broadcast_manhunt(room: ManhuntRoom):
@@ -622,31 +632,34 @@ async def broadcast_manhunt(room: ManhuntRoom):
     if not items:
         return
     results = await asyncio.gather(
-        *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid))) for pid, ws in items),
+        *(_send_ws_safe(ws, json.dumps(room.snapshot_for(pid)), timeout=2.5) for pid, ws in items),
         return_exceptions=True,
     )
     for (pid, ws), status in zip(items, results):
         if status == "dead":
-            if conns.get(pid) is ws:
-                conns.pop(pid, None)
-            MANHUNT_WS_LOCKS.pop(id(ws), None)
+            await _evict_dead_ws(conns, pid, ws)
 
 
 async def broadcast_manhunt_pos(room: ManhuntRoom):
-    """Ultra-lightweight (~750B) serialized concurrent broadcast — zero ASGI races or drops!"""
+    """Ultra-lightweight (~750B) serialized concurrent broadcast — tight 1.2s timeout so GPS loop NEVER freezes!"""
     conns = MANHUNT_CONNS.get(room.code, {})
     items = list(conns.items())
     if not items:
         return
     results = await asyncio.gather(
-        *(_send_ws_safe(ws, json.dumps(room.pos_snapshot_for(pid))) for pid, ws in items),
+        *(_send_ws_safe(ws, json.dumps(room.pos_snapshot_for(pid)), timeout=1.2) for pid, ws in items),
         return_exceptions=True,
     )
     for (pid, ws), status in zip(items, results):
         if status == "dead":
-            if conns.get(pid) is ws:
-                conns.pop(pid, None)
-            MANHUNT_WS_LOCKS.pop(id(ws), None)
+            await _evict_dead_ws(conns, pid, ws)
+        elif status == "timeout":
+            stalls = getattr(ws, "_stall_count", 0) + 1
+            ws._stall_count = stalls
+            if stalls >= 2:
+                await _evict_dead_ws(conns, pid, ws)
+        else:
+            ws._stall_count = 0
 
 
 def _schedule_return_to_lobby(room: ManhuntRoom, delay_sec: float = 2.5):
@@ -738,7 +751,16 @@ async def ws_manhunt_endpoint(ws: WebSocket):
             action = data.get("action")
 
             if action == "ping":
+                if room and room.phase == "playing":
+                    _ensure_manhunt_loop(room)
                 await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                continue
+
+            if action == "sync_state":
+                if room and player_id:
+                    if room.phase == "playing":
+                        _ensure_manhunt_loop(room)
+                    await _send_ws_safe(ws, json.dumps(room.snapshot_for(player_id)), timeout=2.5)
                 continue
 
             if action == "rejoin_room":
@@ -979,7 +1001,16 @@ async def ws_duel_endpoint(ws: WebSocket):
             action = data.get("action")
 
             if action == "ping":
+                if room and room.phase == "playing":
+                    _ensure_manhunt_loop(room)
                 await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                continue
+
+            if action == "sync_state":
+                if room and player_id:
+                    if room.phase == "playing":
+                        _ensure_manhunt_loop(room)
+                    await _send_ws_safe(ws, json.dumps(room.snapshot_for(player_id)), timeout=2.5)
                 continue
 
             if action == "create_room":
@@ -1154,7 +1185,16 @@ async def ws_kitchen_endpoint(ws: WebSocket):
             action = data.get("action")
 
             if action == "ping":
+                if room and room.phase == "playing":
+                    _ensure_manhunt_loop(room)
                 await _send_ws_safe(ws, json.dumps({"type": "pong"}))
+                continue
+
+            if action == "sync_state":
+                if room and player_id:
+                    if room.phase == "playing":
+                        _ensure_manhunt_loop(room)
+                    await _send_ws_safe(ws, json.dumps(room.snapshot_for(player_id)), timeout=2.5)
                 continue
 
             if action == "create_room":

@@ -164,7 +164,10 @@ class ManhuntApp {
 
     this.lastSendTs = 0;
     this._lastSentSig = "";
-    this.lastPingCount = 0;
+    this.lastPingId = 0;
+    this._lastServerRxTs = performance.now();
+    this._lastSyncReqTs = 0;
+    this._zeroPingSinceTs = 0;
     this.lastAlertId = "";
     this.toastTimer = 0;
     this.currentPrompt = null; // { kind, id, text, dist }
@@ -247,16 +250,18 @@ class ManhuntApp {
     const ws = new WebSocket(`${proto}//${location.host}/ws/manhunt`);
     this.ws = ws;
     ws.onopen = () => {
+      this._lastServerRxTs = performance.now();
       if (this._keepaliveTimer) clearInterval(this._keepaliveTimer);
-      // 8-second heartbeat keeps Render/Wi-Fi proxy connections rock-solid!
+      // 6-second heartbeat keeps Render/Wi-Fi proxy connections rock-solid!
       this._keepaliveTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(JSON.stringify({ action: "ping" }));
         }
-      }, 8000);
+      }, 6000);
       onOpen();
     };
     ws.onmessage = (ev) => {
+      this._lastServerRxTs = performance.now();
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "pong") return;
@@ -302,6 +307,13 @@ class ManhuntApp {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(obj));
     }
+  }
+
+  _requestStateSync() {
+    const now = performance.now();
+    if (now - this._lastSyncReqTs < 1200) return;
+    this._lastSyncReqTs = now;
+    this._send({ action: "sync_state" });
   }
 
   _refreshRealisticGfxButtons() {
@@ -381,6 +393,13 @@ class ManhuntApp {
     this.state.headstart_left_sec = msg.headstart_left_sec;
     this.state.night_progress = msg.night_progress;
     this.state.next_ping_in_sec = msg.next_ping_in_sec;
+    if (msg.next_ping_in_sec > 0.5) {
+      this._zeroPingSinceTs = 0;
+    }
+    // Self-healing GPS check: if server fired a new ping that we missed, pull full state immediately!
+    if ((msg.latest_ping_id || 0) > this.lastPingId) {
+      this._requestStateSync();
+    }
     this.state.bot_spot_warning = msg.bot_spot_warning;
     if (msg.my_battery_pct !== undefined) {
       this.batteryPct = msg.my_battery_pct;
@@ -468,7 +487,9 @@ class ManhuntApp {
       this.flashlightOn = false;
       this.reloadingTimer = 0;
       this.spotSent = false;
-      this.lastPingCount = (st.runner_pings || []).length;
+      const initPings = st.runner_pings || [];
+      this.lastPingId = initPings.length ? (initPings[initPings.length - 1].id || 0) : 0;
+      this._zeroPingSinceTs = 0;
       $("lobby-overlay").classList.add("hidden");
       $("gameover-overlay").classList.add("hidden");
       $("hud-root").classList.remove("hidden");
@@ -517,13 +538,17 @@ class ManhuntApp {
       $("go-wait-host").classList.add("hidden");
     }
 
-    // Detect brand-new GPS pings or Alerts -> Smartphone chime!
+    // Detect brand-new GPS pings (monotonic ID — never breaks after 36 pings!) -> Smartphone chime & instant redraw!
     const pings = st.runner_pings || [];
-    if (pings.length > this.lastPingCount) {
-      this.lastPingCount = pings.length;
+    const latestPing = pings.length ? pings[pings.length - 1] : null;
+    if (latestPing && (latestPing.id || 0) > this.lastPingId) {
+      this.lastPingId = latestPing.id;
+      this._zeroPingSinceTs = 0;
       sfx.phonePing();
-      const lp = pings[pings.length - 1];
-      this._showToast(`🔔 GPS PING #${lp.id}: ${lp.street} (${lp.district})`, "gps", 5.0);
+      this._showToast(`🔔 GPS PING #${latestPing.id}: ${latestPing.street} (${latestPing.district})`, "gps", 5.0);
+      if (this.phone && (this.phone.raised || this.phone.focused) && this.city && this.buses) {
+        this.phone.renderMap(this.state, this.physics, this.city, this.buses);
+      }
     }
     const alerts = st.alerts || [];
     const alertSig = `${alerts.length}:${alerts[alerts.length - 1]?.id || ""}`;
@@ -1960,9 +1985,22 @@ class ManhuntApp {
         this._updateHUD(0.1);
       }
 
-      // Smoothly tick local timers between server syncs so GPS countdown NEVER looks stuck!
+      // Smoothly tick local timers between server syncs + Self-Healing Watchdog (NEVER stuck at 0:00!)
       if (this.state.next_ping_in_sec > 0) {
         this.state.next_ping_in_sec = Math.max(0, this.state.next_ping_in_sec - dt);
+        this._zeroPingSinceTs = 0;
+      } else {
+        if (!this._zeroPingSinceTs) {
+          this._zeroPingSinceTs = now;
+        } else if (now - this._zeroPingSinceTs > 1800) {
+          // Stuck at 0:00 for >1.8s -> immediately pull authoritative state & revive server loop!
+          this._requestStateSync();
+        }
+      }
+      // Half-open zombie WebSocket detector: if server stops sending 8.3Hz packets for >5.5s, force clean auto-reconnect!
+      if (this.ws && this.ws.readyState === WebSocket.OPEN && (now - this._lastServerRxTs) > 5500) {
+        this._lastServerRxTs = now;
+        try { this.ws.close(); } catch (_) {}
       }
       if (this.state.time_left_sec > 0) {
         this.state.time_left_sec = Math.max(0, this.state.time_left_sec - dt);
