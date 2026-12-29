@@ -1,8 +1,9 @@
 // =========================================================================
-// 1:1 SKELD INTERACTIVE TASK MINI-GAMES & SABOTAGE FIX PANELS
+// 1:1 SKELD INTERACTIVE TASK MINI-GAMES & SABOTAGE FIX PANELS (EN / 中文!)
 // Supports ALL 15 Canonical Skeld Tasks + Fix Lights + O2 Keypad + Reactor!
 // =========================================================================
 import { sfx } from "./sfx.js";
+import { tMg, tRoom } from "./i18n.js";
 
 export function mountTaskMiniGame(container, step, onComplete, onVisualState = null) {
   container.innerHTML = "";
@@ -39,12 +40,12 @@ export function mountTaskMiniGame(container, step, onComplete, onVisualState = n
 function _cardSwipe(root, finish) {
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="cs-msg">SLIDE ID CARD ACROSS READER →</div>
+      <div class="mg-screen" id="cs-msg">${tMg("csPrompt")}</div>
       <div class="cs-track" id="cs-track">
         <div class="cs-slot"></div>
-        <div class="cs-card" id="cs-card">🪪 CREW ID</div>
+        <div class="cs-card" id="cs-card">${tMg("csCard")}</div>
       </div>
-      <div class="mg-tip">Drag smoothly from left to right (not too fast, not too slow!)</div>
+      <div class="mg-tip">${tMg("csTip")}</div>
     </div>`;
   const track = root.querySelector("#cs-track");
   const card = root.querySelector("#cs-card");
@@ -55,7 +56,7 @@ function _cardSwipe(root, finish) {
     dragging = true;
     startX = (e.touches ? e.touches[0].clientX : e.clientX) - curX;
     startT = performance.now();
-    msg.textContent = "READING MAGNETIC STRIPE...";
+    msg.textContent = tMg("csReading");
   };
   const onMove = (e) => {
     if (!dragging) return;
@@ -67,13 +68,13 @@ function _cardSwipe(root, finish) {
       dragging = false;
       const dur = performance.now() - startT;
       if (dur < 220) {
-        msg.textContent = "❌ TOO FAST! TRY AGAIN";
+        msg.textContent = tMg("csFast");
         curX = 0; card.style.transform = "translateX(0px)";
       } else if (dur > 1650) {
-        msg.textContent = "❌ TOO SLOW! TRY AGAIN";
+        msg.textContent = tMg("csSlow");
         curX = 0; card.style.transform = "translateX(0px)";
       } else {
-        msg.textContent = "✅ ACCEPTED. THANK YOU!";
+        msg.textContent = tMg("csOk");
         msg.style.color = "#4ade80";
         finish();
       }
@@ -82,7 +83,7 @@ function _cardSwipe(root, finish) {
   const onUp = () => {
     if (!dragging) return;
     dragging = false;
-    msg.textContent = "❌ BAD READ — SWIPE ALL THE WAY";
+    msg.textContent = tMg("csBad");
     curX = 0; card.style.transform = "translateX(0px)";
   };
   card.addEventListener("mousedown", onDown);
@@ -99,13 +100,13 @@ function _cardSwipe(root, finish) {
   };
 }
 
-// 2. FIX WIRING (Click Left -> Matching Right Color!)
+// 2. FIX WIRING
 function _fixWiring(root, finish) {
   const cols = [
-    { id: "red", hex: "#ef4444", lbl: "RED" },
-    { id: "blue", hex: "#3b82f6", lbl: "BLUE" },
-    { id: "yellow", hex: "#facc15", lbl: "YEL" },
-    { id: "pink", hex: "#ec4899", lbl: "PNK" },
+    { id: "red", hex: "#ef4444", lbl: tMg("wireRed") },
+    { id: "blue", hex: "#3b82f6", lbl: tMg("wireBlue") },
+    { id: "yellow", hex: "#facc15", lbl: tMg("wireYel") },
+    { id: "pink", hex: "#ec4899", lbl: tMg("wirePnk") },
   ];
   const left = [...cols].sort(() => Math.random() - 0.5);
   const right = [...cols].sort(() => Math.random() - 0.5);
@@ -114,7 +115,7 @@ function _fixWiring(root, finish) {
 
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="w-msg">CLICK A LEFT WIRE, THEN ITS MATCHING COLOR ON THE RIGHT</div>
+      <div class="mg-screen" id="w-msg">${tMg("wirePrompt")}</div>
       <div class="wire-board">
         <svg class="wire-svg" id="w-svg" viewBox="0 0 360 220"></svg>
         <div class="wire-col" id="w-left"></div>
@@ -162,12 +163,12 @@ function _fixWiring(root, finish) {
         b.classList.add("done");
         redraw();
         if (matched.size === 4) {
-          msg.textContent = "✅ WIRING RESTORED!";
+          msg.textContent = tMg("wireOk");
           msg.style.color = "#4ade80";
           finish();
         }
       } else {
-        msg.textContent = "❌ WRONG TERMINAL — MATCH THE COLOR!";
+        msg.textContent = tMg("wireWrong");
       }
     });
     rEl.appendChild(b);
@@ -180,21 +181,21 @@ function _downloadUpload(root, mode, finish) {
   const isUp = mode === "upload";
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">${isUp ? "📡 UPLOADING DATA TO HQ..." : "💾 DOWNLOADING SHIP FILES..."}</div>
+      <div class="mg-screen">${isUp ? tMg("dlUp") : tMg("dlDown")}</div>
       <div class="dl-vis">
         <span>${isUp ? "📱" : "🖥️"}</span>
         <span class="dl-arrow">📄 ➔ ➔ ➔</span>
         <span>${isUp ? "🛰️" : "📱"}</span>
       </div>
       <div class="mg-bar-track"><div class="mg-bar-fill" id="dl-fill"></div></div>
-      <button type="button" class="au-btn primary" id="dl-btn">${isUp ? "UPLOAD" : "DOWNLOAD"}</button>
+      <button type="button" class="au-btn primary" id="dl-btn">${isUp ? tMg("btnUp") : tMg("btnDown")}</button>
     </div>`;
   const btn = root.querySelector("#dl-btn");
   const fill = root.querySelector("#dl-fill");
   let timer = null;
   btn.addEventListener("click", () => {
     btn.disabled = true;
-    btn.textContent = "TRANSFERRING...";
+    btn.textContent = tMg("btnTransfer");
     let pct = 0;
     timer = setInterval(() => {
       pct = Math.min(100, pct + 4.5);
@@ -205,14 +206,14 @@ function _downloadUpload(root, mode, finish) {
   return () => { if (timer) clearInterval(timer); };
 }
 
-// 4. FUEL ENGINES (Hold to fill!)
+// 4. FUEL ENGINES
 function _fuelTask(root, mode, finish) {
   const isCan = mode === "fuel_can";
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">${isCan ? "⛽ HOLD BUTTON TO FILL GAS CAN" : "🚀 HOLD BUTTON TO REFUEL ENGINE"}</div>
+      <div class="mg-screen">${isCan ? tMg("fuelCan") : tMg("fuelEng")}</div>
       <div class="fuel-tank"><div class="fuel-liq" id="fl-liq"></div></div>
-      <button type="button" class="au-btn amber" id="fl-btn">HOLD TO FILL</button>
+      <button type="button" class="au-btn amber" id="fl-btn">${tMg("fuelHold")}</button>
     </div>`;
   const btn = root.querySelector("#fl-btn");
   const liq = root.querySelector("#fl-liq");
@@ -230,20 +231,20 @@ function _fuelTask(root, mode, finish) {
   return () => clearInterval(iv);
 }
 
-// 5. DIVERT POWER (Step 1 Slider & Step 2 Fuse)
+// 5. DIVERT POWER
 function _divertStart(root, targetRoom, finish) {
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">⚡ RAISE THE ${targetRoom.toUpperCase()} POWER SLIDER TO 100%</div>
+      <div class="mg-screen">${tMg("divertRaise", tRoom(targetRoom).toUpperCase())}</div>
       <div style="margin:18px 0;">
         <input type="range" id="dp-rng" min="0" max="100" value="15" style="width:100%; accent-color:#facc15;" />
       </div>
-      <div class="mg-tip" id="dp-val">Power Output: 15%</div>
+      <div class="mg-tip" id="dp-val">${tMg("divertOut", 15)}</div>
     </div>`;
   const rng = root.querySelector("#dp-rng");
   const val = root.querySelector("#dp-val");
   rng.addEventListener("input", () => {
-    val.textContent = `Power Output: ${rng.value}%`;
+    val.textContent = tMg("divertOut", rng.value);
     if (Number(rng.value) >= 98) finish();
   });
   return () => {};
@@ -251,20 +252,20 @@ function _divertStart(root, targetRoom, finish) {
 function _divertEnd(root, finish) {
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">⚡ CLICK THE FUSE TO ACCEPT DIVERTED POWER</div>
-      <button type="button" class="au-btn primary" id="de-btn" style="padding:18px 34px; font-size:18px; margin:16px 0;">🔌 FLIP FUSE</button>
+      <div class="mg-screen">${tMg("divertAccept")}</div>
+      <button type="button" class="au-btn primary" id="de-btn" style="padding:18px 34px; font-size:18px; margin:16px 0;">${tMg("divertFlip")}</button>
     </div>`;
   root.querySelector("#de-btn").addEventListener("click", finish);
   return () => {};
 }
 
-// 6. START REACTOR (Simon Says 3x3!)
+// 6. START REACTOR
 function _startReactor(root, finish) {
   const seq = Array.from({ length: 4 }, () => Math.floor(Math.random() * 9));
   let round = 1, inputIdx = 0, locked = true;
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="sr-msg">WATCH SEQUENCE (1/4)</div>
+      <div class="mg-screen" id="sr-msg">${tMg("srWatch", 1, seq.length)}</div>
       <div class="simon-grid" id="sr-grid"></div>
     </div>`;
   const msg = root.querySelector("#sr-msg");
@@ -275,7 +276,7 @@ function _startReactor(root, finish) {
   const playRound = () => {
     locked = true;
     inputIdx = 0;
-    msg.textContent = `WATCH SEQUENCE (${round}/${seq.length})`;
+    msg.textContent = tMg("srWatch", round, seq.length);
     for (let i = 0; i < round; i++) {
       timers.push(setTimeout(() => {
         cells[seq[i]].classList.add("lit");
@@ -285,7 +286,7 @@ function _startReactor(root, finish) {
     }
     timers.push(setTimeout(() => {
       locked = false;
-      msg.textContent = `REPEAT SEQUENCE (${round}/${seq.length})`;
+      msg.textContent = tMg("srRepeat", round, seq.length);
     }, 520 + round * 520));
   };
 
@@ -301,7 +302,7 @@ function _startReactor(root, finish) {
         inputIdx++;
         if (inputIdx >= round) {
           if (round >= seq.length) {
-            msg.textContent = "✅ REACTOR ONLINE!";
+            msg.textContent = tMg("srOk");
             msg.style.color = "#4ade80";
             finish();
           } else {
@@ -310,7 +311,7 @@ function _startReactor(root, finish) {
           }
         }
       } else {
-        msg.textContent = "❌ WRONG KEY — REPLAYING...";
+        msg.textContent = tMg("srWrong");
         playRound();
       }
     });
@@ -321,13 +322,13 @@ function _startReactor(root, finish) {
   return () => timers.forEach(clearTimeout);
 }
 
-// 7. UNLOCK MANIFOLDS (1 to 10 in order!)
+// 7. UNLOCK MANIFOLDS
 function _unlockManifolds(root, finish) {
   const nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].sort(() => Math.random() - 0.5);
   let next = 1;
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="um-msg">CLICK NUMBERS 1 → 10 IN ORDER</div>
+      <div class="mg-screen" id="um-msg">${tMg("umPrompt")}</div>
       <div class="manifold-grid" id="um-grid"></div>
     </div>`;
   const grid = root.querySelector("#um-grid");
@@ -340,11 +341,11 @@ function _unlockManifolds(root, finish) {
         b.classList.add("ok");
         sfx.click();
         next++;
-        if (next > 10) { msg.textContent = "✅ MANIFOLDS UNLOCKED!"; finish(); }
+        if (next > 10) { msg.textContent = tMg("umOk"); finish(); }
       } else {
         next = 1;
         grid.querySelectorAll(".mani-btn").forEach((x) => x.classList.remove("ok"));
-        msg.textContent = "❌ WRONG ORDER — START AT 1!";
+        msg.textContent = tMg("umWrong");
       }
     });
     grid.appendChild(b);
@@ -352,14 +353,14 @@ function _unlockManifolds(root, finish) {
   return () => {};
 }
 
-// 8. CLEAR ASTEROIDS (Visual Task!)
+// 8. CLEAR ASTEROIDS
 function _clearAsteroids(root, finish, onVisual) {
   if (onVisual) onVisual("asteroids");
   let hits = 0;
   const need = 8;
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="ast-msg">DESTROY ASTEROIDS: 0 / ${need}</div>
+      <div class="mg-screen" id="ast-msg">${tMg("astPrompt", 0, need)}</div>
       <div class="ast-radar" id="ast-radar"></div>
     </div>`;
   const radar = root.querySelector("#ast-radar");
@@ -373,7 +374,7 @@ function _clearAsteroids(root, finish, onVisual) {
       a.remove();
       hits++;
       sfx.click();
-      msg.textContent = `DESTROY ASTEROIDS: ${hits} / ${need}`;
+      msg.textContent = tMg("astPrompt", hits, need);
       if (hits >= need) finish();
       else spawn();
     });
@@ -383,15 +384,15 @@ function _clearAsteroids(root, finish, onVisual) {
   return () => { if (onVisual) onVisual(null); };
 }
 
-// 9. MEDBAY SUBMIT SCAN (Visual Task — Bots watching HARD-CLEAR you!)
+// 9. MEDBAY SUBMIT SCAN
 function _medbayScan(root, finish, onVisual) {
   if (onVisual) onVisual("medscan");
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" style="color:#2dd4bf;">🩺 MEDBAY BIOMETRIC SCAN IN PROGRESS...</div>
-      <div class="mg-tip">Visible to nearby Crewmates &amp; Bots (Hard-Clears you!)</div>
+      <div class="mg-screen" style="color:#2dd4bf;">${tMg("scanPrompt")}</div>
+      <div class="mg-tip">${tMg("scanTip")}</div>
       <div class="mg-bar-track"><div class="mg-bar-fill teal" id="ms-fill"></div></div>
-      <div class="mg-tip" id="ms-stat">Height: 3'6" · Weight: 92 lb · Blood: O-</div>
+      <div class="mg-tip" id="ms-stat">${tMg("scanStat")}</div>
     </div>`;
   const fill = root.querySelector("#ms-fill");
   let pct = 0;
@@ -408,18 +409,18 @@ function _primeShields(root, finish) {
   const redIdx = new Set([0, 2, 4, 5]);
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">🛡️ CLICK ALL RED SHIELD PANELS TO ACTIVATE</div>
+      <div class="mg-screen">${tMg("shPrompt")}</div>
       <div class="shield-grid" id="sh-grid"></div>
     </div>`;
   const grid = root.querySelector("#sh-grid");
   for (let i = 0; i < 7; i++) {
     const b = document.createElement("button");
     b.type = "button"; b.className = `shield-hex${redIdx.has(i) ? " red" : ""}`;
-    b.textContent = redIdx.has(i) ? "OFF" : "ON";
+    b.textContent = redIdx.has(i) ? tMg("off") : tMg("on");
     b.addEventListener("click", () => {
       if (!redIdx.has(i)) return;
       redIdx.delete(i);
-      b.classList.remove("red"); b.textContent = "ON";
+      b.classList.remove("red"); b.textContent = tMg("on");
       sfx.click();
       if (redIdx.size === 0) finish();
     });
@@ -433,7 +434,7 @@ function _cleanO2(root, finish) {
   let left = 6;
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="o2-msg">🍃 CLICK ALL ${left} LEAVES TO VACUUM THEM OUT</div>
+      <div class="mg-screen" id="o2-msg">${tMg("o2Prompt", left)}</div>
       <div class="o2-box" id="o2-box"></div>
     </div>`;
   const box = root.querySelector("#o2-box");
@@ -445,7 +446,7 @@ function _cleanO2(root, finish) {
     lf.style.top = `${12 + Math.random() * 70}%`;
     lf.addEventListener("click", () => {
       lf.remove(); left--; sfx.click();
-      msg.textContent = left > 0 ? `🍃 ${left} LEAVES REMAINING` : "✅ O2 FILTER CLEAN!";
+      msg.textContent = left > 0 ? tMg("o2Left", left) : tMg("o2Ok");
       if (left <= 0) finish();
     });
     box.appendChild(lf);
@@ -459,7 +460,7 @@ function _steeringOrChart(root, mode, finish) {
   const need = mode === "chart_course" ? 4 : 1;
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="st-msg">${mode === "chart_course" ? "🧭 CLICK EACH NAV WAYPOINT (1/4)" : "🎯 CLICK THE CENTER CROSSHAIR TO LOCK STEERING"}</div>
+      <div class="mg-screen" id="st-msg">${mode === "chart_course" ? tMg("chartPrompt", 1, need) : tMg("steerPrompt")}</div>
       <div class="ast-radar" id="st-box"></div>
     </div>`;
   const box = root.querySelector("#st-box");
@@ -474,7 +475,7 @@ function _steeringOrChart(root, mode, finish) {
     b.addEventListener("click", () => {
       sfx.click(); step++;
       if (step >= need) finish();
-      else { msg.textContent = `🧭 CLICK NEXT WAYPOINT (${step + 1}/${need})`; place(); }
+      else { msg.textContent = tMg("chartPrompt", step + 1, need); place(); }
     });
     box.appendChild(b);
   };
@@ -486,9 +487,9 @@ function _steeringOrChart(root, mode, finish) {
 function _emptyGarbage(root, finish) {
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">🗑️ HOLD LEVER DOWN TO EJECT TRASH INTO SPACE</div>
+      <div class="mg-screen">${tMg("garbPrompt")}</div>
       <div class="mg-bar-track"><div class="mg-bar-fill amber" id="gb-fill"></div></div>
-      <button type="button" class="au-btn amber" id="gb-btn">HOLD LEVER DOWN</button>
+      <button type="button" class="au-btn amber" id="gb-btn">${tMg("garbHold")}</button>
     </div>`;
   const btn = root.querySelector("#gb-btn");
   const fill = root.querySelector("#gb-fill");
@@ -511,7 +512,7 @@ function _calibrateDistributor(root, finish) {
   let idx = 0;
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen" id="cd-msg">⚡ LOCK ALL 3 POWER CALIBRATORS (0/3)</div>
+      <div class="mg-screen" id="cd-msg">${tMg("distPrompt", 0)}</div>
       <div class="dist-row" id="cd-row"></div>
     </div>`;
   const row = root.querySelector("#cd-row");
@@ -519,12 +520,12 @@ function _calibrateDistributor(root, finish) {
   const cols = ["#facc15", "#38bdf8", "#4ade80"];
   cols.forEach((hex, i) => {
     const b = document.createElement("button");
-    b.type = "button"; b.className = "au-btn"; b.style.borderColor = hex; b.textContent = `LOCK #${i + 1}`;
+    b.type = "button"; b.className = "au-btn"; b.style.borderColor = hex; b.textContent = tMg("distLock", i + 1);
     b.addEventListener("click", () => {
       if (i !== idx) return;
       b.style.background = hex; b.style.color = "#090d16"; b.disabled = true;
       sfx.click(); idx++;
-      msg.textContent = `⚡ LOCK ALL 3 POWER CALIBRATORS (${idx}/3)`;
+      msg.textContent = tMg("distPrompt", idx);
       if (idx >= 3) finish();
     });
     row.appendChild(b);
@@ -537,7 +538,7 @@ function _inspectSample(root, finish) {
   const anomaly = Math.floor(Math.random() * 5);
   root.innerHTML = `
     <div class="mg-box">
-      <div class="mg-screen">🧪 CLICK THE ANOMALOUS RED SAMPLE TUBE</div>
+      <div class="mg-screen">${tMg("sampPrompt")}</div>
       <div class="sample-row" id="sm-row"></div>
     </div>`;
   const row = root.querySelector("#sm-row");
@@ -563,14 +564,14 @@ export function mountSabotageFixPanel(container, sab, station, onAction, onClose
     const renderSwitches = (switches) => {
       container.innerHTML = `
         <div class="mg-box">
-          <div class="mg-screen" style="color:#facc15;">💡 FLIP ALL 5 BREAKERS GREEN TO RESTORE LIGHTS</div>
+          <div class="mg-screen" style="color:#facc15;">${tMg("lightsPrompt")}</div>
           <div class="lights-row" id="lg-row"></div>
         </div>`;
       const row = container.querySelector("#lg-row");
       (switches || [0, 0, 1, 0, 1]).forEach((on, idx) => {
         const b = document.createElement("button");
         b.type = "button"; b.className = `light-sw${on ? " on" : ""}`;
-        b.innerHTML = `<span>${on ? "ON" : "OFF"}</span><i></i>`;
+        b.innerHTML = `<span>${on ? tMg("on") : tMg("off")}</span><i></i>`;
         b.addEventListener("click", () => {
           sfx.click();
           onAction({ action: "fix_sabotage", station_id: "sab_lights", switch_idx: idx });
@@ -587,8 +588,8 @@ export function mountSabotageFixPanel(container, sab, station, onAction, onClose
     let typed = "";
     container.innerHTML = `
       <div class="mg-box">
-        <div class="o2-note">TODAY'S CODE:<br/><strong>${code}</strong></div>
-        <div class="mg-screen" id="o2k-disp">ENTER CODE: _____</div>
+        <div class="o2-note">${tMg("o2CodeNote")}<br/><strong>${code}</strong></div>
+        <div class="mg-screen" id="o2k-disp">${tMg("o2Enter", "_____")}</div>
         <div class="keypad-grid" id="o2k-grid"></div>
       </div>`;
     const disp = container.querySelector("#o2k-disp");
@@ -605,7 +606,7 @@ export function mountSabotageFixPanel(container, sab, station, onAction, onClose
             onAction({ action: "fix_sabotage", station_id: station.id });
             onClose();
             return;
-          } else { typed = ""; disp.textContent = "❌ WRONG CODE!"; return; }
+          } else { typed = ""; disp.textContent = tMg("o2Wrong"); return; }
         } else if (typed.length < 5) {
           typed += k;
           if (typed === code) {
@@ -615,7 +616,7 @@ export function mountSabotageFixPanel(container, sab, station, onAction, onClose
             return;
           }
         }
-        disp.textContent = `ENTER CODE: ${typed.padEnd(5, "_")}`;
+        disp.textContent = tMg("o2Enter", typed.padEnd(5, "_"));
       });
       grid.appendChild(b);
     }
@@ -625,16 +626,16 @@ export function mountSabotageFixPanel(container, sab, station, onAction, onClose
   if (sab.kind === "reactor") {
     container.innerHTML = `
       <div class="mg-box">
-        <div class="mg-screen" style="color:#f87171;" id="rc-msg">☢️ HOLD HAND SCANNER — WAITING FOR 2ND CREWMATE (${sab.held_count || 1}/2)</div>
+        <div class="mg-screen" style="color:#f87171;" id="rc-msg">${tMg("reacHold", sab.held_count || 1)}</div>
         <div class="reactor-palm">🖐️</div>
-        <div class="mg-tip">Stay right here! Smart Bots or teammates will rush to hold the other Reactor scanner!</div>
+        <div class="mg-tip">${tMg("reacTip")}</div>
       </div>`;
     onAction({ action: "fix_sabotage", station_id: station.id });
     return {
       update: (newSab) => {
         if (!newSab) { sfx.taskDone(); onClose(); return; }
         const el = container.querySelector("#rc-msg");
-        if (el) el.textContent = `☢️ HOLD HAND SCANNER — WAITING FOR 2ND CREWMATE (${newSab.held_count || 1}/2)`;
+        if (el) el.textContent = tMg("reacHold", newSab.held_count || 1);
       },
     };
   }

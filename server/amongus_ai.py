@@ -164,13 +164,13 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
     if b.sightings and (now - b.sightings[0].ts) > horizon:
         b.sightings = [s for s in b.sightings if (now - s.ts) <= horizon or s.kind in ("kill", "vent", "shift", "visual_clear")]
 
-    # Determine real vision radius (matches way tighter Grand Skeld FOV!)
+    # Determine real vision radius (matches +10% less fog Grand Skeld FOV & adjustable lobby slider!)
     lights_out = room_obj.sabotage and room_obj.sabotage["kind"] == "lights"
     if bot.role == "impostor":
-        vis_r = 275.0 * room_obj.config.get("impostor_vision", 1.25)
+        vis_r = 305.0 * room_obj.config.get("impostor_vision", 1.35)
     else:
-        base_v = 88.0 if lights_out else 205.0
-        vis_r = base_v * room_obj.config.get("crew_vision", 1.0)
+        base_v = 98.0 if lights_out else 228.0
+        vis_r = base_v * room_obj.config.get("crew_vision", 1.10)
 
     closed = room_obj.closed_door_rooms(now)
     my_room = get_room_at(bot.x, bot.y)
@@ -721,6 +721,8 @@ def tick_bots_in_meeting(room_obj: Any, now: float):
 
 
 def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
+    if room_obj.config.get("lang") == "zh":
+        return _build_zh_remark(room_obj, bot, now)
     b: BotBrain = bot.brain
     m = room_obj.meeting
     body_room = m.get("body_room")
@@ -853,6 +855,122 @@ def _top_suspect(b: BotBrain) -> tuple[str | None, float]:
     return best_id, best_sc
 
 
+ROOM_ZH_AI: dict[str, str] = {
+    "Cafeteria": "餐厅", "Weapons": "武器室", "O2": "氧气室", "Navigation": "导航室",
+    "Shields": "护盾室", "Communications": "通讯室", "Storage": "储藏室", "Admin": "管理室",
+    "Electrical": "电力室", "Lower Engine": "下引擎室", "Reactor": "反应堆", "Security": "监控室",
+    "Upper Engine": "上引擎室", "MedBay": "医疗室",
+    "Upper Hall": "北走廊", "West Hall": "西走廊", "Lower Hall": "南走廊",
+    "Central Hall": "中央走廊", "Weapons Hall": "武器走廊", "East Hall": "东走廊", "Shields Hall": "护盾走廊",
+}
+COLOR_ZH_AI: dict[str, str] = {
+    "red": "红", "blue": "蓝", "green": "绿", "pink": "粉", "orange": "橙", "yellow": "黄",
+    "black": "黑", "white": "白", "purple": "紫", "brown": "棕", "cyan": "青", "lime": "浅绿",
+}
+TASK_ZH_AI: dict[str, str] = {
+    "Cafeteria": "下载数据", "Weapons": "打陨石", "O2": "清理氧气滤网", "Navigation": "规划航线",
+    "Shields": "开护盾", "Communications": "下载数据", "Storage": "加油", "Admin": "刷卡",
+    "Electrical": "接电线", "Lower Engine": "给引擎加油", "Reactor": "解锁面板",
+    "Security": "看监控", "Upper Engine": "给引擎加油", "MedBay": "检测样本",
+}
+
+
+def _zh_room(room: str | None) -> str:
+    if not room:
+        return "走廊"
+    return ROOM_ZH_AI.get(room, room)
+
+
+def _zh_task(room: str | None) -> str:
+    if not room:
+        return "做任务"
+    return TASK_ZH_AI.get(room, "做任务")
+
+
+def _build_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
+    b: BotBrain = bot.brain
+    m = room_obj.meeting
+    if not m:
+        return None
+    body_room = m.get("body_room")
+    br = _zh_room(body_room)
+    victim_name = m.get("victim_name") or "有人"
+    is_reporter = m.get("reporter_id") == bot.id
+
+    if is_reporter and b.spoke_count == 0:
+        if bot.role == "impostor":
+            if random.random() < 0.35:
+                sc = _pick_plausible_scapegoat(room_obj, bot, body_room)
+                if sc:
+                    return f"尸体在{br}，刚刚好像看到{sc.name}从那边跑过去"
+            return random.choice([f"尸体在{br}，附近有人吗", f"在{br}发现{victim_name}的尸体"])
+        crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
+        if crime:
+            cn, cr = crime.perceived_name, _zh_room(crime.room)
+            via = "监控看到" if "cams" in crime.extra else "亲眼看到"
+            if crime.kind == "kill":
+                return f"就是{cn}！！我{via}他在{cr}刀人，直接投{cn}"
+            if crime.kind == "vent":
+                return f"{cn}刚才在{cr}钻管道了，直接投他"
+            if crime.kind == "shift":
+                return f"我看到{cn}在{cr}变形了，投{cn}"
+        if body_room:
+            near_s = next((s for s in reversed(b.sightings) if s.kind == "seen" and (now - s.ts) < 25.0 and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), None)
+            if near_s:
+                return f"尸体在{br}，刚才看到{near_s.perceived_name}在{_zh_room(near_s.room)}附近"
+            return random.choice([f"尸体在{br}，没看到人", f"在{br}找到{victim_name}，大家都在哪"])
+        return "开会了，大家有什么信息吗"
+
+    if bot.role == "crewmate" and b.spoke_count == 0:
+        crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
+        if crime:
+            cn, cr = crime.perceived_name, _zh_room(crime.room)
+            if crime.kind == "kill":
+                return f"实锤{cn}，我刚看到他在{cr}刀人"
+            if crime.kind == "vent":
+                return f"{cn}在{cr}钻管道了！"
+            if crime.kind == "shift":
+                return f"看到{cn}在{cr}变形了"
+        for pid, (sec_tog, broom, bts) in b.buddy_time.items():
+            if sec_tog >= 4.0 and (now - bts) < 20.0 and pid in m.get("accused_ids", set()):
+                p_obj = room_obj.get_player(pid)
+                if p_obj and p_obj.alive and body_room and broom != body_room:
+                    b.ss_suspected = True
+                    return f"等等，{p_obj.name}一直和我待在{_zh_room(broom)}，可能是变形者"
+        for pid in b.hard_cleared:
+            p_obj = room_obj.get_player(pid)
+            if p_obj and p_obj.alive and random.random() < 0.45:
+                return f"{p_obj.name}刚才做过可视化任务，他是好人"
+        recent_seen = [s for s in reversed(b.sightings) if s.kind in ("seen", "cams_seen") and (now - s.ts) < 35.0]
+        my_r = _zh_room(b.claimed_alibi_room)
+        if recent_seen:
+            pick = next((s for s in recent_seen if body_room and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), recent_seen[0])
+            pn, pr = pick.perceived_name, _zh_room(pick.room)
+            if body_room and (pick.room == body_room or pick.room in ROOM_NEIGHBORS.get(body_room, set())):
+                return f"我在{my_r}，刚才看到{pn}在{pr}附近"
+            return random.choice([f"我在{my_r}做任务，路过{pr}看到{pn}", f"在{pr}见过{pn}，我一直在{my_r}"])
+        return random.choice([f"我在{my_r}{_zh_task(b.claimed_alibi_room)}", f"我一直在{my_r}，没去过{br}"])
+
+    if bot.role == "impostor" and b.spoke_count == 0:
+        fr, ft = _zh_room(b.fake_alibi_room), _zh_task(b.fake_alibi_room)
+        accused = list(m.get("accused_ids", set()))
+        if accused and random.random() < 0.45:
+            t_obj = room_obj.get_player(accused[0])
+            if t_obj and t_obj.alive and t_obj.role == "crewmate":
+                return f"我刚才在{fr}{ft}，感觉{t_obj.name}确实有点可疑"
+        return random.choice([f"我在{fr}{ft}", f"一直在{fr}做任务，有实锤吗", f"刚在{fr}做完{ft}，先过？"])
+
+    if b.spoke_count == 1:
+        top_id, top_sc = _top_suspect(b)
+        if top_sc >= 54.0 and top_id:
+            t_obj = room_obj.get_player(top_id)
+            if t_obj and t_obj.alive:
+                return f"我投{t_obj.name}"
+        if random.random() < 0.45:
+            return random.choice(["没实锤先过吧", "信息不够，我先跳过", "这轮过吧"])
+    return None
+
+
 def _extract_mentioned_players(room_obj: Any, text_low: str, speaker_id: str) -> list[Any]:
     found = []
     for p in room_obj.players:
@@ -860,13 +978,21 @@ def _extract_mentioned_players(room_obj: Any, text_low: str, speaker_id: str) ->
             continue
         nm = p.name.lower()
         col = p.color.lower()
-        if re.search(rf"\b{re.escape(nm)}\b", text_low) or re.search(rf"\b{re.escape(col)}\b", text_low):
-            if p not in found:
-                found.append(p)
+        col_zh = COLOR_ZH_AI.get(col, "")
+        matched = bool(re.search(rf"\b{re.escape(nm)}\b", text_low) or re.search(rf"\b{re.escape(col)}\b", text_low))
+        if not matched and col_zh and col_zh in text_low:
+            matched = True
+        if not matched and nm in text_low and any(ord(ch) > 127 for ch in text_low):
+            matched = True
+        if matched and p not in found:
+            found.append(p)
     return found
 
 
 def _extract_mentioned_room(text_low: str) -> str | None:
+    for canonical, zh in ROOM_ZH_AI.items():
+        if zh in text_low:
+            return canonical
     for alias, canonical in sorted(ROOM_ALIASES.items(), key=lambda kv: -len(kv[0])):
         if re.search(rf"\b{re.escape(alias)}\b", text_low):
             return canonical
@@ -885,13 +1011,91 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
     br = _short_room(body_room)
     sp_nm = speaker.name.lower()
 
-    is_accuse = any(w in low for w in ("sus", "vote", "killed", "kill", "vent", "vented", "impostor", "imp", "shifted", "shapeshift", "faked", "lying", "liar", "cap", "self", "it's ", "its ", "eject", "did it"))
-    is_defend = any(w in low for w in ("safe", "clear", "vouch", "trust", "innocent", "not ", "scanned", "was with", "with me", "w me", "alibi", "wasnt", "wasn't", "didn't", "didnt"))
-    is_self_alibi = any(w in low for w in ("i was", "im in", "i'm in", "doing ", "my task", "not me", "trust me", "was with", "w ", "i scanned", "im crew", "i'm crew"))
-    is_question = "?" in low or any(w in low for w in ("where", "who", "what", "why", "proof", "anyone see", "did u", "did you", "u see", "info"))
-    is_skip = any(w in low for w in ("skip", "no proof", "dont vote", "don't vote"))
-    mentions_ss = any(w in low for w in ("shapeshifter", "shifter", " ss", "ss ", "shifted", "disguise", "framed", "fake "))
-    is_casual = any(w in low for w in ("hi", "yo", "hey", "hello", "lol", "lmao", "bruh", "bro", "ok", "okay", "aight", "bet", "wait", "idk"))
+    zh = room_obj.config.get("lang") == "zh" or any(ord(ch) > 127 for ch in text)
+    is_accuse = any(w in low for w in ("sus", "vote", "killed", "kill", "vent", "vented", "impostor", "imp", "shifted", "shapeshift", "faked", "lying", "liar", "cap", "self", "it's ", "its ", "eject", "did it", "可疑", "投", "刀", "钻管道", "管道", "内鬼", "狼", "说谎", "假任务", "自刀"))
+    is_defend = any(w in low for w in ("safe", "clear", "vouch", "trust", "innocent", "not ", "scanned", "was with", "with me", "w me", "alibi", "wasnt", "wasn't", "didn't", "didnt", "好人", "清白", "保", "相信", "不是", "扫描", "和我一起"))
+    is_self_alibi = any(w in low for w in ("i was", "im in", "i'm in", "doing ", "my task", "not me", "trust me", "was with", "w ", "i scanned", "im crew", "i'm crew", "我在", "我刚才在", "我在做", "不是我", "我是好人", "我是船员"))
+    is_question = "?" in low or "？" in low or any(w in low for w in ("where", "who", "what", "why", "proof", "anyone see", "did u", "did you", "u see", "info", "在哪", "哪里", "谁", "为什么", "证据", "实锤", "看到", "信息"))
+    is_skip = any(w in low for w in ("skip", "no proof", "dont vote", "don't vote", "跳过", "先过", "过吧", "不投"))
+    mentions_ss = any(w in low for w in ("shapeshifter", "shifter", " ss", "ss ", "shifted", "disguise", "framed", "fake ", "变形", "伪装", "嫁祸"))
+    is_casual = any(w in low for w in ("hi", "yo", "hey", "hello", "lol", "lmao", "bruh", "bro", "ok", "okay", "aight", "bet", "wait", "idk", "哈哈", "好的", "行", "等等", "不知道"))
+
+    if zh and not speaker.is_bot:
+        targets = [p for p in mentioned if p.id != speaker.id]
+        if is_accuse and targets:
+            for t in targets:
+                m.setdefault("accused_ids", set()).add(t.id)
+        living_bots = [p for p in room_obj.players if p.alive and p.is_bot and p.id != speaker.id]
+        random.shuffle(living_bots)
+        rq = 0
+        for bot in living_bots:
+            b: BotBrain = bot.brain
+            if bot in targets and is_question and not is_accuse and len(b.pending_replies) < 2:
+                loc = _zh_room(b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room)
+                tsk = _zh_task(b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room)
+                b.pending_replies.append((now + random.uniform(0.7, 1.4), f"我刚才在{loc}{tsk}"))
+                rq += 1
+                continue
+            if is_accuse and bot in targets and len(b.pending_replies) < 2:
+                b.defended_this_meeting = True
+                loc = _zh_room(b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room)
+                if bot.role == "impostor":
+                    rep = random.choice([f"不是我啊，我一直在{loc}做任务", f"别乱推我啊{speaker.name}，可能是变形者"])
+                    if speaker.id in b.suspicion:
+                        b.suspicion[speaker.id] += 26.0
+                else:
+                    rep = random.choice([f"真不是我，我刚一直在{loc}", f"我是船员啊，刚才在{loc}做任务"])
+                b.pending_replies.append((now + random.uniform(0.8, 1.5), rep))
+                rq += 1
+                continue
+            if is_accuse and targets:
+                for t in targets:
+                    if t.id in b.suspicion and t.id not in b.hard_cleared:
+                        b.suspicion[t.id] += 22.0
+                if rq < 1:
+                    b.pending_replies.append((now + random.uniform(0.9, 1.7), f"真的吗？那我盯着点{targets[0].name}"))
+                    rq += 1
+                    continue
+            if is_defend and targets:
+                for t in targets:
+                    if t.id in b.suspicion:
+                        b.suspicion[t.id] -= 20.0
+                if rq < 1:
+                    b.pending_replies.append((now + random.uniform(0.9, 1.7), f"行，既然你保{targets[0].name}那我先不投他"))
+                    rq += 1
+                    continue
+            if mentions_ss:
+                b.ss_suspected = True
+                if rq < 1:
+                    b.pending_replies.append((now + random.uniform(0.9, 1.6), "对，这局有变形者，没实锤别乱投"))
+                    rq += 1
+                    continue
+            if is_skip and rq < 1:
+                for pid in list(b.suspicion.keys()):
+                    if b.suspicion[pid] < 72.0:
+                        b.suspicion[pid] *= 0.80
+                b.pending_replies.append((now + random.uniform(0.9, 1.6), "同意，信息不够先跳过吧"))
+                rq += 1
+                continue
+            if is_question and rq < 1:
+                if ("在哪" in low or "哪里" in low) and body_room:
+                    loc = _zh_room(b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room)
+                    b.pending_replies.append((now + random.uniform(0.7, 1.3), f"尸体在{_zh_room(body_room)}，我刚才在{loc}"))
+                    rq += 1
+                elif "证据" in low or "实锤" in low or "为什么" in low:
+                    b.pending_replies.append((now + random.uniform(0.8, 1.5), "目前还没有实锤，感觉可以先过"))
+                    rq += 1
+                else:
+                    top_id, top_sc = _top_suspect(b)
+                    if top_id and top_sc >= 26.0:
+                        t_obj = room_obj.get_player(top_id)
+                        if t_obj and t_obj.alive:
+                            b.pending_replies.append((now + random.uniform(0.8, 1.5), f"感觉{t_obj.name}有点可疑"))
+                            rq += 1
+                    else:
+                        b.pending_replies.append((now + random.uniform(0.8, 1.5), "暂时没啥线索，先听听大家怎么说"))
+                        rq += 1
+        return
 
     targets = [p for p in mentioned if p.id != speaker.id]
     if is_accuse and targets:

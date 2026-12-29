@@ -367,3 +367,30 @@ html, body {
   color: #f8fafc; font-weight: 800; cursor: pointer;
 }
 .shift-pick:hover { border-color: #c084fc; background: #29183e; }
+
+/* Bottom-Center Live Skeld Minimap & Location Readout */
+.hud-minimap-wrap {
+  position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+  pointer-events: auto; cursor: pointer;
+  background: rgba(8, 13, 24, 0.88); border: 2px solid #475569; border-radius: 6px;
+  padding: 5px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.62);
+  transition: border-color 0.14s, transform 0.14s;
+}
+.hud-minimap-wrap:hover { border-color: #38bdf8; }
+.minimap-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 2px 4px 4px; font-size: 11px; font-weight: 800;
+}
+.minimap-loc { color: #f8fafc; letter-spacing: 0.04em; }
+.minimap-tag { color: #38bdf8; font-size: 10px; font-family: 'JetBrains Mono', monospace; }
+.minimap-canvas {
+  display: block; width: 268px; height: 158px;
+  border: 1px solid #334155; border-radius: 3px; background: #050811;
+}
+@media (max-width: 980px) {
+  .minimap-canvas { width: 196px; height: 116px; }
+}
+@media (max-width: 720px) {
+  .hud-minimap-wrap { bottom: 92px; }
+  .minimap-canvas { width: 164px; height: 97px; }
+}

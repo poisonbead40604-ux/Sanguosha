@@ -4,6 +4,9 @@
 import { SkeldRenderer, GFX_PRESETS } from "./renderer.js";
 import { mountTaskMiniGame, mountSabotageFixPanel } from "./tasks.js";
 import { sfx } from "./sfx.js";
+import {
+  getLang, setLang, t, tRoom, tColor, tTaskTitle, tTaskStep, tSabKind, tSabStation,
+} from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,6 +47,7 @@ class AmongUsApp {
     this.keys = new Set();
     this.lastSendTs = 0;
     this.lastStepSfx = 0;
+    this.lastMiniTs = 0;
     this.seenEvents = new Set();
     this.lastChatCount = 0;
     this.selectedVote = null;
@@ -59,6 +63,7 @@ class AmongUsApp {
     this._renderColorPicker();
     this._wireUI();
     this._wireInput();
+    this._applyLanguage();
 
     this.prevTime = performance.now();
     requestAnimationFrame((t) => this._loop(t));
@@ -129,7 +134,7 @@ class AmongUsApp {
         const sc = this.state.code, sp = this.state.you_id;
         const delay = Math.min(3000, 450 * Math.pow(1.45, Math.min(this.reconnectAttempt, 6)));
         this.reconnectAttempt += 1;
-        this._toast("reconnecting...", false, 1.8);
+        this._toast(t("toastReconn"), false, 1.8);
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
           if (this.intentionalLeave || !this.state) return;
@@ -245,11 +250,66 @@ class AmongUsApp {
       else if (ev.kind === "doors_closed") sfx.door();
       else if (ev.kind === "sabotage") {
         sfx.sabotageAlarm();
-        this._toast(`⚠️ SABOTAGE: ${(ev.sab_kind || "ALERT").toUpperCase()}!`, true, 3.0);
+        this._toast(t("toastSab", tSabKind(ev.sab_kind)), true, 3.0);
       } else if (ev.kind === "sabotage_fixed") {
         sfx.taskDone();
-        this._toast(`✅ ${(ev.sab_kind || "SABOTAGE").toUpperCase()} FIXED!`, false, 2.4);
+        this._toast(t("toastSabFixed", tSabKind(ev.sab_kind)), false, 2.4);
       }
+    }
+  }
+
+  // ==================== BILINGUAL EN / 中文 LANGUAGE ENGINE ====================
+  _applyLanguage() {
+    const lang = getLang();
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    document.title = t("pageTitle");
+
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      if (key) el.textContent = t(key);
+    });
+    document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+      const key = el.getAttribute("data-i18n-ph");
+      if (key) el.setAttribute("placeholder", t(key));
+    });
+
+    const toggleLbl = lang === "zh" ? "🌐 English" : "🌐 中文";
+    if ($("btn-lang-lobby")) $("btn-lang-lobby").textContent = toggleLbl;
+    if ($("btn-lang-hud")) $("btn-lang-hud").textContent = toggleLbl;
+    if ($("btn-mute-lobby")) $("btn-mute-lobby").textContent = sfx.muted ? t("soundOff") : t("soundOn");
+    if ($("hud-controls-hint")) $("hud-controls-hint").innerHTML = t("controlsHint");
+
+    // Update quick-chat chips!
+    const qcBar = $("quick-chat-bar");
+    if (qcBar) {
+      const qcs = t("qc");
+      qcBar.querySelectorAll(".qc-btn").forEach((btn, idx) => {
+        if (qcs[idx]) {
+          btn.textContent = qcs[idx].label;
+          btn.dataset.qc = qcs[idx].text;
+        }
+      });
+    }
+
+    this._renderColorPicker();
+    this.renderer.refreshLanguage();
+    if (this.state) {
+      if (this.state.phase === "lobby") this._renderLobby(this.state);
+      else if (this.state.phase === "playing") {
+        this._renderTaskChecklist(this.state);
+        this._updateHUD(performance.now());
+        if (this.activeModal === "map" || this.activeModal === "admin" || this.activeModal === "sab_map") {
+          $("map-modal-title").textContent =
+            this.activeModal === "sab_map" ? t("mapTitleSab")
+            : this.activeModal === "admin" ? t("mapTitleAdmin")
+            : t("mapTitleNormal");
+          if (this.activeModal === "sab_map") this._renderSabotageButtons();
+          this._drawSkeldMapOverlay();
+        }
+      } else if (this.state.phase === "meeting") this._renderMeeting(this.state);
+      else if (this.state.phase === "intro") this._renderRoleIntro(this.state);
+      else if (this.state.phase === "ejecting") this._renderEjection(this.state);
+      else if (this.state.phase === "gameover") this._renderGameOver(this.state);
     }
   }
 
@@ -270,7 +330,7 @@ class AmongUsApp {
       const isTaken = taken.has(c.id);
       b.className = `col-swatch${isMe ? " active" : ""}${isTaken ? " taken" : ""}`;
       b.style.background = c.hex;
-      b.title = c.name;
+      b.title = tColor(c.id, c.name);
       b.addEventListener("click", () => {
         if (isTaken) return;
         this.myColor = c.id;
@@ -290,6 +350,8 @@ class AmongUsApp {
       impostor_count: Number($("cfg-imp-cnt").value),
       impostor_pick: $("cfg-imp-pick").value,
       bot_intelligence: $("cfg-bot-intel").value,
+      crew_vision: Number($("cfg-crew-vis").value),
+      impostor_vision: Number($("cfg-imp-vis").value),
       kill_cooldown: Number($("cfg-kill-cd").value),
       kill_distance: $("cfg-kill-dist").value,
       player_speed: Number($("cfg-speed").value),
@@ -301,6 +363,7 @@ class AmongUsApp {
       shapeshifter_enabled: $("cfg-shapeshifter").checked,
       confirm_ejects: $("cfg-confirm-ejects").checked,
       visual_tasks: $("cfg-visual-tasks").checked,
+      lang: getLang(),
     };
   }
 
@@ -318,7 +381,7 @@ class AmongUsApp {
     for (const p of st.players || []) {
       const d = document.createElement("div");
       d.className = "seat-chip";
-      d.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></span>${p.name}${p.id === st.host_id ? " ★" : ""}${p.id === st.you_id ? " (You)" : ""}`;
+      d.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></span>${p.name}${p.id === st.host_id ? " ★" : ""}${p.id === st.you_id ? t("youSuffix") : ""}`;
       seats.appendChild(d);
     }
     const botFill = Math.max(0, (st.config?.total_players || 8) - (st.players || []).length);
@@ -326,7 +389,7 @@ class AmongUsApp {
       const b = document.createElement("div");
       b.className = "seat-chip";
       b.style.borderStyle = "dashed"; b.style.color = "#94a3b8";
-      b.textContent = `+ ${botFill} Smart AI Bots on Launch`;
+      b.textContent = t("botFillText", botFill);
       seats.appendChild(b);
     }
 
@@ -334,14 +397,14 @@ class AmongUsApp {
     const pickSel = $("cfg-imp-pick");
     const curPick = st.config?.impostor_pick || "random";
     pickSel.innerHTML = `
-      <option value="random">Random (Classic)</option>
-      <option value="host_imp">Force ME as Impostor</option>
-      <option value="host_crew">Force ME as Crewmate</option>
+      <option value="random">${t("optRandom")}</option>
+      <option value="host_imp">${t("optHostImp")}</option>
+      <option value="host_crew">${t("optHostCrew")}</option>
     `;
     for (const p of st.players || []) {
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = `Force ${p.name} as Impostor`;
+      opt.textContent = t("optForcePlayer", p.name);
       pickSel.appendChild(opt);
     }
     pickSel.value = curPick;
@@ -351,6 +414,10 @@ class AmongUsApp {
     $("cfg-total-p").value = c.total_players ?? 8; $("lbl-total-p").textContent = c.total_players ?? 8;
     $("cfg-imp-cnt").value = String(c.impostor_count ?? 1); $("lbl-imp-cnt").textContent = c.impostor_count ?? 1;
     $("cfg-bot-intel").value = c.bot_intelligence || "smart";
+    const cv = Number(c.crew_vision ?? 1.10);
+    const iv = Number(c.impostor_vision ?? 1.35);
+    $("cfg-crew-vis").value = cv; $("lbl-crew-vis").textContent = `${cv.toFixed(2)}x`;
+    $("cfg-imp-vis").value = iv; $("lbl-imp-vis").textContent = `${iv.toFixed(2)}x`;
     $("cfg-kill-cd").value = c.kill_cooldown ?? 22.5; $("lbl-kill-cd").textContent = `${c.kill_cooldown ?? 22.5}s`;
     $("cfg-kill-dist").value = c.kill_distance || "medium";
     $("cfg-speed").value = c.player_speed ?? 1.25; $("lbl-speed").textContent = `${c.player_speed ?? 1.25}x`;
@@ -363,24 +430,33 @@ class AmongUsApp {
     $("cfg-confirm-ejects").checked = c.confirm_ejects !== false;
     $("cfg-visual-tasks").checked = c.visual_tasks !== false;
 
-    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
+    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
       $(id).disabled = !isHost;
     }
     this._renderColorPicker();
   }
 
   _wireUI() {
+    const toggleLang = () => {
+      const next = getLang() === "zh" ? "en" : "zh";
+      setLang(next);
+      this._applyLanguage();
+      this._send({ action: "set_lang", lang: next });
+    };
+    $("btn-lang-lobby").addEventListener("click", toggleLang);
+    $("btn-lang-hud").addEventListener("click", toggleLang);
+
     const onGfxChange = (e) => {
       this.renderer.setQuality(e.target.value);
       this._syncGfxSelectors();
-      this._toast(`Graphics set to ${GFX_PRESETS[e.target.value].label}`, false, 1.8);
+      this._toast(t("toastGfx", t(`gfx_${e.target.value}`)), false, 1.8);
     };
     $("sel-gfx-lobby").addEventListener("change", onGfxChange);
     $("sel-gfx-hud").addEventListener("change", onGfxChange);
 
     const toggleMute = () => {
       sfx.muted = !sfx.muted;
-      $("btn-mute-lobby").textContent = sfx.muted ? "🔇 Muted" : "🔊 Sound";
+      $("btn-mute-lobby").textContent = sfx.muted ? t("soundOff") : t("soundOn");
       $("btn-mute-hud").textContent = sfx.muted ? "🔇" : "🔊";
     };
     $("btn-mute-lobby").addEventListener("click", toggleMute);
@@ -390,6 +466,8 @@ class AmongUsApp {
     const pushCfg = () => {
       $("lbl-total-p").textContent = $("cfg-total-p").value;
       $("lbl-imp-cnt").textContent = $("cfg-imp-cnt").value;
+      $("lbl-crew-vis").textContent = `${Number($("cfg-crew-vis").value).toFixed(2)}x`;
+      $("lbl-imp-vis").textContent = `${Number($("cfg-imp-vis").value).toFixed(2)}x`;
       $("lbl-kill-cd").textContent = `${$("cfg-kill-cd").value}s`;
       $("lbl-speed").textContent = `${$("cfg-speed").value}x`;
       $("lbl-tasks").textContent = $("cfg-tasks").value;
@@ -401,7 +479,7 @@ class AmongUsApp {
         this._send({ action: "configure", ...this._collectConfig() });
       }
     };
-    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
+    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
       $(id).addEventListener("input", pushCfg);
       $(id).addEventListener("change", pushCfg);
     }
@@ -424,12 +502,12 @@ class AmongUsApp {
     });
     $("btn-join-room").addEventListener("click", () => {
       const code = $("inp-code").value.trim().toUpperCase();
-      if (!code) return this._toast("Enter a 4-letter Room Code!", true);
+      if (!code) return this._toast(t("toastEnterCode"), true);
       this._connect(() => this._send({ action: "join_room", code, name: myName(), color: this.myColor }));
     });
     $("btn-copy-code").addEventListener("click", async () => {
       if (!this.state) return;
-      try { await navigator.clipboard.writeText(this.state.code); this._toast("Room Code copied!"); } catch (_) {}
+      try { await navigator.clipboard.writeText(this.state.code); this._toast(t("toastCopied")); } catch (_) {}
     });
     $("btn-start-game").addEventListener("click", () => this._send({ action: "start_match" }));
     const leaveAll = () => {
@@ -466,8 +544,9 @@ class AmongUsApp {
     $("btn-hud-leave").addEventListener("click", leaveAll);
     $("btn-play-again").addEventListener("click", () => this._send({ action: "return_lobby" }));
 
-    // In-Game Action Buttons
+    // In-Game Action Buttons + Clickable Bottom Minimap
     $("btn-hud-map").addEventListener("click", () => this._toggleMapModal("map"));
+    $("hud-minimap-wrap").addEventListener("click", () => this._toggleMapModal("map"));
     $("btn-act-sab").addEventListener("click", () => this._toggleMapModal("sab_map"));
     $("btn-act-use").addEventListener("click", () => this._triggerUse());
     $("btn-act-report").addEventListener("click", () => this._send({ action: "report" }));
@@ -565,7 +644,7 @@ class AmongUsApp {
       for (const s of stations) {
         if ((st.sabotage.fixed_ids || []).includes(s.id)) continue;
         if (Math.hypot(s.x - x, s.y - y) < 115) {
-          return { kind: "sab_fix", label: `Fix ${st.sabotage.kind.toUpperCase()}`, station: s };
+          return { kind: "sab_fix", label: t("useFixSab", tSabKind(st.sabotage.kind)), station: s };
         }
       }
     }
@@ -573,69 +652,69 @@ class AmongUsApp {
     // 2. Crewmate Task Console (works for living Crewmates AND Ghosts!)
     if (st.you_role === "crewmate" && st.you_tasks) {
       for (let i = 0; i < st.you_tasks.length; i++) {
-        const t = st.you_tasks[i];
-        if (t.done) continue;
-        const step = t.steps[t.step_idx];
+        const tObj = st.you_tasks[i];
+        if (tObj.done) continue;
+        const step = tObj.steps[tObj.step_idx];
         if (step && Math.hypot(step.x - x, step.y - y) < 105) {
-          return { kind: "task", label: t.title, taskIdx: i, step };
+          return { kind: "task", label: tTaskTitle(tObj.title), taskIdx: i, step };
         }
       }
     }
 
     // 3. Security Cameras Console
     if (st.you_alive && Math.hypot(m.security_console.x - x, m.security_console.y - y) < 105) {
-      return { kind: "cams", label: "Security Cams" };
+      return { kind: "cams", label: t("useCams") };
     }
 
     // 4. Admin Live Map Table
     if (st.you_alive && Math.hypot(m.admin_console.x - x, m.admin_console.y - y) < 115) {
-      return { kind: "admin", label: "Admin Map" };
+      return { kind: "admin", label: t("useAdmin") };
     }
 
     // 5. Emergency Meeting Button in Cafeteria
     if (st.you_alive && Math.hypot(m.emergency.x - x, m.emergency.y - y) < 190) {
-      return { kind: "emergency", label: "Emergency" };
+      return { kind: "emergency", label: t("useEmergency") };
     }
     return null;
   }
 
   _triggerUse() {
     if (this.activeModal) return;
-    const t = this._findNearestUseTarget();
-    if (!t) return;
-    if (t.kind === "emergency") {
+    const tObj = this._findNearestUseTarget();
+    if (!tObj) return;
+    if (tObj.kind === "emergency") {
       this._send({ action: "emergency" });
-    } else if (t.kind === "cams") {
+    } else if (tObj.kind === "cams") {
       this._closeAllModals();
       this.activeModal = "cams";
       $("cams-modal").classList.remove("hidden");
       this._send({ action: "set_cams", active: true });
-    } else if (t.kind === "admin") {
+    } else if (tObj.kind === "admin") {
       this._toggleMapModal("admin");
-    } else if (t.kind === "task") {
+    } else if (tObj.kind === "task") {
       this._closeAllModals();
       this.activeModal = "task";
-      $("task-modal-title").textContent = t.step.label || t.label;
+      $("task-modal-title").textContent = tTaskStep(tObj.step) || tObj.label;
       $("task-modal").classList.remove("hidden");
       this.taskCleanup = mountTaskMiniGame(
         $("task-modal-body"),
-        t.step,
+        tObj.step,
         () => {
-          this._send({ action: "complete_task", task_idx: t.taskIdx });
+          this._send({ action: "complete_task", task_idx: tObj.taskIdx });
           this._closeAllModals();
         },
         (visKind) => this._send({ action: "visual_task", active: visKind })
       );
-    } else if (t.kind === "sab_fix") {
+    } else if (tObj.kind === "sab_fix") {
       this._closeAllModals();
       this.activeModal = "sab_fix";
-      this.activeSabStation = t.station;
-      $("task-modal-title").textContent = t.station.label;
+      this.activeSabStation = tObj.station;
+      $("task-modal-title").textContent = tSabStation(tObj.station.label);
       $("task-modal").classList.remove("hidden");
       this.sabPanelCtrl = mountSabotageFixPanel(
         $("task-modal-body"),
         this.state.sabotage,
-        t.station,
+        tObj.station,
         (payload) => this._send(payload),
         () => this._closeAllModals()
       );
@@ -683,9 +762,9 @@ class AmongUsApp {
     this.activeModal = mode;
     $("map-modal").classList.remove("hidden");
     $("map-modal-title").textContent =
-      mode === "sab_map" ? "⚡ IMPOSTOR SABOTAGE & BLAST DOORS"
-      : mode === "admin" ? "🛰️ ADMIN TABLE — LIVE CREW LOCATIONS"
-      : "🗺️ THE SKELD — SHIP MAP & TASK LOCATIONS";
+      mode === "sab_map" ? t("mapTitleSab")
+      : mode === "admin" ? t("mapTitleAdmin")
+      : t("mapTitleNormal");
 
     const sabBox = $("sabotage-controls");
     if (mode === "sab_map" && this.state?.you_role === "impostor") {
@@ -709,14 +788,14 @@ class AmongUsApp {
       b.addEventListener("click", fn);
       box.appendChild(b);
     };
-    addBtn(`☢️ Reactor Meltdown${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "reactor" }); this._closeAllModals(); });
-    addBtn(`💨 O2 Depleted${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "o2" }); this._closeAllModals(); });
-    addBtn(`💡 Fix Lights${cdTxt}`, "amber", sabDisabled, () => { this._send({ action: "sabotage", kind: "lights" }); this._closeAllModals(); });
+    addBtn(`${t("sabBtnReactor")}${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "reactor" }); this._closeAllModals(); });
+    addBtn(`${t("sabBtnO2")}${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "o2" }); this._closeAllModals(); });
+    addBtn(`${t("sabBtnLights")}${cdTxt}`, "amber", sabDisabled, () => { this._send({ action: "sabotage", kind: "lights" }); this._closeAllModals(); });
 
     const doorRooms = Object.keys(this.mapData?.door_rooms || {});
     for (const r of doorRooms) {
       const dcd = (st.door_cds || {})[r] || 0;
-      addBtn(`🚪 Close ${r}${dcd > 0 ? ` (${Math.ceil(dcd)}s)` : ""}`, "", dcd > 0, () => {
+      addBtn(`${t("sabBtnDoor", tRoom(r))}${dcd > 0 ? ` (${Math.ceil(dcd)}s)` : ""}`, "", dcd > 0, () => {
         this._send({ action: "close_doors", room: r });
         this._closeAllModals();
       });
@@ -731,18 +810,19 @@ class AmongUsApp {
     const sy = c.height / this.mapData.h;
     ctx.drawImage(this.renderer.bakedMap, 0, 0, c.width, c.height);
 
-    // Big crisp Room Names so inexperienced players can read EVERY location instantly!
-    ctx.font = "900 13px 'Plus Jakarta Sans', sans-serif";
+    // Big crisp Translated Room Names on full Skeld Map!
+    ctx.font = "900 13px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const z of this.mapData.zones.slice(0, 14)) {
       const rx = (z.x + z.w * 0.5) * sx;
       const ry = (z.y + z.h * 0.5) * sy;
-      ctx.fillStyle = "rgba(5, 8, 16, 0.78)";
-      const tw = ctx.measureText(z.name).width + 12;
+      const rLbl = tRoom(z.name);
+      ctx.fillStyle = "rgba(5, 8, 16, 0.80)";
+      const tw = ctx.measureText(rLbl).width + 14;
       ctx.fillRect(rx - tw * 0.5, ry - 10, tw, 20);
       ctx.fillStyle = "#f8fafc";
-      ctx.fillText(z.name, rx, ry);
+      ctx.fillText(rLbl, rx, ry);
 
       // Admin Map Live Crew Blobs!
       if (this.activeModal === "admin" && this.state?.admin_counts) {
@@ -751,7 +831,7 @@ class AmongUsApp {
           ctx.fillStyle = "#4ade80";
           ctx.font = "900 13px 'JetBrains Mono', monospace";
           ctx.fillText(`👤 ×${cnt}`, rx, ry + 18);
-          ctx.font = "900 13px 'Plus Jakarta Sans', sans-serif";
+          ctx.font = "900 13px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
         }
       }
     }
@@ -802,13 +882,11 @@ class AmongUsApp {
   // ==================== MEETINGS, ROLE INTRO, EJECTION & VICTORY ====================
   _renderRoleIntro(st) {
     const isImp = st.you_role === "impostor";
-    const ssTag = isImp && st.config?.shapeshifter_enabled ? " · SHAPESHIFTER" : "";
-    $("splash-title").textContent = isImp ? `IMPOSTOR${ssTag}` : "CREWMATE";
+    const ssTag = isImp && st.config?.shapeshifter_enabled ? t("introSS") : "";
+    $("splash-title").textContent = isImp ? `${t("introImp")}${ssTag}` : t("introCrew");
     $("splash-title").className = `splash-title ${isImp ? "imp" : "crew"}`;
     const nImps = st.config?.impostor_count || 1;
-    $("splash-sub").textContent = isImp
-      ? "Sabotage The Skeld, use Vents, Shapeshift to frame Crewmates, and eliminate everyone before tasks finish!"
-      : `There ${nImps > 1 ? `are ${nImps} Impostors` : "is 1 Impostor"} among us. Complete tasks, watch Security Cams & catch liars in chat!`;
+    $("splash-sub").textContent = isImp ? t("introSubImp") : t("introSubCrew", nImps);
     const extra = $("splash-extra");
     extra.innerHTML = "";
     if (isImp) {
@@ -817,7 +895,7 @@ class AmongUsApp {
         const chip = document.createElement("div");
         chip.className = "seat-chip";
         chip.style.borderColor = "#ef4444";
-        chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>🔪 PARTNER: <b style="color:#f87171">${pt.name}</b>`;
+        chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>${t("partnerBanner")} <b style="color:#f87171">${pt.name}</b>`;
         extra.appendChild(chip);
       }
     }
@@ -829,8 +907,8 @@ class AmongUsApp {
     const m = st.meeting;
     if (!m) return;
     $("meeting-title").textContent = m.kind === "body"
-      ? `💀 DEAD BODY REPORTED IN ${(m.body_room || "THE SKELD").toUpperCase()} · ${m.victim_name}`
-      : `🚨 EMERGENCY MEETING CALLED BY ${m.reporter_name.toUpperCase()}`;
+      ? t("meetingBodyTitle", tRoom(m.body_room || "THE SKELD").toUpperCase(), m.victim_name)
+      : t("meetingEmergTitle", m.reporter_name.toUpperCase());
     this._updateMeetingTimer();
 
     const partnerBanner = $("meeting-partner-banner");
@@ -839,13 +917,13 @@ class AmongUsApp {
         const partners = (st.roster || []).filter((p) => p.role === "impostor" && p.id !== st.you_id);
         partnerBanner.classList.remove("hidden");
         if (partners.length > 0) {
-          partnerBanner.innerHTML = `<span>🔪 IMPOSTOR PARTNER:</span>` + partners.map((pt) =>
+          partnerBanner.innerHTML = `<span>${t("partnerBanner")}</span>` + partners.map((pt) =>
             `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:4px;background:rgba(15,23,42,0.72);border:1px solid #ef4444;color:#f87171;">
-              <span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>${pt.name}${!pt.alive ? " (DEAD)" : ""}
+              <span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>${pt.name}${!pt.alive ? ` (${t("tagDead")})` : ""}
             </span>`
           ).join("");
         } else {
-          partnerBanner.innerHTML = `<span>🔪 YOU ARE THE SOLO IMPOSTOR — DECEIVE THE CREW</span>`;
+          partnerBanner.innerHTML = `<span>${t("soloImpBanner")}</span>`;
         }
       } else {
         partnerBanner.classList.add("hidden");
@@ -865,14 +943,14 @@ class AmongUsApp {
         <div class="vc-left">
           <div class="vc-avatar" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></div>
           <div>
-            <div class="vc-name" style="color:${isImpMate ? "#f87171" : "#f8fafc"}">${p.name}${p.id === st.you_id ? " (You)" : ""}</div>
-            ${!p.alive ? '<div style="font-size:10px;color:#ef4444;font-weight:800;">DEAD</div>' : ""}
+            <div class="vc-name" style="color:${isImpMate ? "#f87171" : "#f8fafc"}">${p.name}${p.id === st.you_id ? t("youSuffix") : ""}</div>
+            ${!p.alive ? `<div style="font-size:10px;color:#ef4444;font-weight:800;">${t("tagDead")}</div>` : ""}
           </div>
         </div>
         <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
-          ${isPartner ? '<span class="vc-tag imp-partner">🔪 PARTNER</span>' : (isImpMate ? '<span class="vc-tag imp-partner">🔪 IMP</span>' : "")}
+          ${isPartner ? `<span class="vc-tag imp-partner">${t("tagPartner")}</span>` : (isImpMate ? `<span class="vc-tag imp-partner">${t("tagImp")}</span>` : "")}
           ${p.id === m.reporter_id ? '<span class="vc-tag reporter">📢</span>' : ""}
-          ${votedSet.has(p.id) ? '<span class="vc-tag voted">VOTED</span>' : ""}
+          ${votedSet.has(p.id) ? `<span class="vc-tag voted">${t("tagVoted")}</span>` : ""}
         </div>`;
       if (p.alive && st.you_alive && m.voting_open && !m.my_vote) {
         card.addEventListener("click", () => {
@@ -901,7 +979,7 @@ class AmongUsApp {
         const div = document.createElement("div");
         div.className = "chat-msg";
         div.style.borderLeftColor = COLOR_HEX[c.color] || "#64748b";
-        div.innerHTML = `<div class="cm-name" style="color:${COLOR_HEX[c.color] || "#f8fafc"}">${c.sender_name}${!c.alive ? " (Ghost)" : ""}</div><div>${c.text}</div>`;
+        div.innerHTML = `<div class="cm-name" style="color:${COLOR_HEX[c.color] || "#f8fafc"}">${c.sender_name}${!c.alive ? t("ghostTag") : ""}</div><div>${c.text}</div>`;
         log.appendChild(div);
       }
       log.scrollTop = log.scrollHeight;
@@ -912,34 +990,23 @@ class AmongUsApp {
     const m = this.state?.meeting;
     if (!m) return;
     $("meeting-timer").textContent = !m.voting_open
-      ? `DISCUSSION: ${Math.ceil(m.discussion_left || 0)}s`
-      : `VOTING ENDS: ${Math.ceil(m.time_left || 0)}s`;
+      ? t("discTimer", Math.ceil(m.discussion_left || 0))
+      : t("voteTimer", Math.ceil(m.time_left || 0));
   }
 
   _renderEjection(st) {
     const ej = st.ejection || {};
-    $("splash-title").textContent = ej.ejected_name ? `${ej.ejected_name} EJECTED` : "NO ONE EJECTED";
+    $("splash-title").textContent = t("ejectedTitle", ej.ejected_name);
     $("splash-title").className = `splash-title ${ej.was_impostor ? "imp" : "crew"}`;
-    $("splash-sub").textContent = ej.text || "No one was ejected.";
-    const extra = $("splash-extra");
-    extra.innerHTML = "";
-    if (isImp) {
-      const partners = (st.roster || []).filter((p) => p.role === "impostor" && p.id !== st.you_id);
-      for (const pt of partners) {
-        const chip = document.createElement("div");
-        chip.className = "seat-chip";
-        chip.style.borderColor = "#ef4444";
-        chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>🔪 PARTNER: <b style="color:#f87171">${pt.name}</b>`;
-        extra.appendChild(chip);
-      }
-    }
+    $("splash-sub").textContent = ej.text || t("noOneEjected");
+    $("splash-extra").innerHTML = "";
     $("splash-actions").classList.add("hidden");
     $("splash-overlay").classList.remove("hidden");
   }
 
   _renderGameOver(st) {
     const crewWin = st.winner === "crewmates";
-    $("splash-title").textContent = crewWin ? "CREWMATES WIN!" : "IMPOSTORS WIN!";
+    $("splash-title").textContent = crewWin ? t("crewWin") : t("impWin");
     $("splash-title").className = `splash-title ${crewWin ? "crew" : "imp"}`;
     $("splash-sub").textContent = st.win_reason || "";
     const extra = $("splash-extra");
@@ -948,7 +1015,7 @@ class AmongUsApp {
       const chip = document.createElement("div");
       chip.className = "seat-chip";
       chip.style.borderColor = p.role === "impostor" ? "#ef4444" : "#38bdf8";
-      chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[p.color]}"></span>${p.name} · <b style="color:${p.role === "impostor" ? "#f87171" : "#38bdf8"}">${p.role.toUpperCase()}</b>`;
+      chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[p.color]}"></span>${p.name} · <b style="color:${p.role === "impostor" ? "#f87171" : "#38bdf8"}">${p.role === "impostor" ? t("roleWordImp") : t("roleWordCrew")}</b>`;
       extra.appendChild(chip);
     }
     $("splash-actions").classList.remove("hidden");
@@ -962,16 +1029,16 @@ class AmongUsApp {
     if (st.you_role === "impostor") {
       const hdr = document.createElement("div");
       hdr.className = "task-item imp-fake";
-      hdr.textContent = "🔪 Fake Tasks (Blend In & Sabotage!):";
+      hdr.textContent = t("fakeTasksHdr");
       list.appendChild(hdr);
     }
-    for (const t of st.you_tasks || []) {
-      const stp = t.steps[Math.min(t.step_idx, t.steps.length - 1)];
+    for (const task of st.you_tasks || []) {
+      const stp = task.steps[Math.min(task.step_idx, task.steps.length - 1)];
       const div = document.createElement("div");
-      div.className = `task-item${t.done ? " done" : ""}`;
-      div.textContent = t.done
-        ? `✅ ${t.title}`
-        : `▸ ${stp.label}`;
+      div.className = `task-item${task.done ? " done" : ""}`;
+      div.textContent = task.done
+        ? `✅ ${tTaskTitle(task.title)}`
+        : `▸ ${tTaskStep(stp)}`;
       list.appendChild(div);
     }
   }
@@ -998,14 +1065,18 @@ class AmongUsApp {
     return true;
   }
 
-  _getCurrentRoomName() {
-    if (!this.mapData) return "THE SKELD";
-    for (const z of this.mapData.zones) {
+  _getCurrentLocationText() {
+    if (!this.mapData) return `📍 ${tRoom("THE SKELD")}`;
+    for (let i = 0; i < this.mapData.zones.length; i++) {
+      const z = this.mapData.zones[i];
       if (this.local.x >= z.x && this.local.x <= z.x + z.w && this.local.y >= z.y && this.local.y <= z.y + z.h) {
-        return z.room;
+        const isHall = z.style === "hall" || i >= 14;
+        const kindTag = isHall ? t("locHallTag") : t("locRoomTag");
+        const placeName = tRoom(z.name || z.room).toUpperCase();
+        return `📍 ${kindTag} · ${placeName}`;
       }
     }
-    return "CORRIDOR";
+    return `📍 ${t("locHallTag")} · ${tRoom("CORRIDOR")}`;
   }
 
   _updateHUD(now) {
@@ -1015,20 +1086,23 @@ class AmongUsApp {
     const pct = Math.round(((st.task_done || 0) / Math.max(1, st.task_total || 1)) * 100);
     $("hud-task-pct").textContent = `${pct}%`;
     $("hud-task-fill").style.width = `${pct}%`;
-    $("hud-room-pill").textContent = this._getCurrentRoomName();
+    const locTxt = this._getCurrentLocationText();
+    $("hud-room-pill").textContent = locTxt;
+    const miniLoc = $("hud-mini-loc");
+    if (miniLoc) miniLoc.textContent = locTxt;
     const alivePill = $("hud-alive-pill");
     if (alivePill) {
       const aliveCnt = (st.players || []).filter((p) => p.alive).length;
       const totCnt = (st.players || []).length;
-      alivePill.textContent = `👥 ${aliveCnt}/${totCnt} ALIVE`;
+      alivePill.textContent = t("aliveBadge", aliveCnt, totCnt);
     }
 
     const sabEl = $("hud-sab-banner");
     if (st.sabotage) {
       sabEl.classList.remove("hidden");
-      if (st.sabotage.kind === "reactor") sabEl.textContent = `☢️ REACTOR MELTDOWN IN ${Math.ceil(st.sabotage.time_left)}s (${st.sabotage.held_count}/2 SCANNERS)`;
-      else if (st.sabotage.kind === "o2") sabEl.textContent = `💨 O2 DEPLETED IN ${Math.ceil(st.sabotage.time_left)}s (${(st.sabotage.fixed_ids || []).length}/2 FIXED)`;
-      else sabEl.textContent = "💡 LIGHTS SABOTAGED — FIX BREAKERS IN ELECTRICAL!";
+      if (st.sabotage.kind === "reactor") sabEl.textContent = t("sabReactorBanner", Math.ceil(st.sabotage.time_left), st.sabotage.held_count);
+      else if (st.sabotage.kind === "o2") sabEl.textContent = t("sabO2Banner", Math.ceil(st.sabotage.time_left), (st.sabotage.fixed_ids || []).length);
+      else sabEl.textContent = t("sabLightsBanner");
     } else {
       sabEl.classList.add("hidden");
     }
@@ -1036,19 +1110,19 @@ class AmongUsApp {
     const chip = $("hud-role-chip");
     if (!st.you_alive) {
       chip.className = "role-chip ghost";
-      chip.textContent = st.you_role === "impostor" ? "👻 GHOST IMPOSTOR" : "👻 GHOST — FINISH TASKS!";
+      chip.textContent = st.you_role === "impostor" ? t("roleGhostImp") : t("roleGhostCrew");
     } else if (st.you_role === "impostor") {
       chip.className = "role-chip imp";
-      chip.textContent = st.you_shifted_as ? `🧬 SHAPESHIFTED (${Math.ceil(st.my_shift_left || 0)}s)` : "🔪 IMPOSTOR";
+      chip.textContent = st.you_shifted_as ? t("roleShifted", Math.ceil(st.my_shift_left || 0)) : t("roleImp");
     } else {
       chip.className = "role-chip crew";
-      chip.textContent = "🧑‍🚀 CREWMATE";
+      chip.textContent = t("roleCrew");
     }
 
     // Action button availability!
     const useT = this._findNearestUseTarget();
     $("btn-act-use").disabled = !useT;
-    $("lbl-act-use").textContent = useT ? useT.label.slice(0, 12) : "Use";
+    $("lbl-act-use").textContent = useT ? useT.label.slice(0, 12) : t("actUse");
 
     const canReport = st.you_alive && !st.you_in_vent && (st.bodies || []).some((b) => Math.hypot(b.x - this.local.x, b.y - this.local.y) < 175);
     $("btn-act-report").disabled = !canReport;
@@ -1069,10 +1143,10 @@ class AmongUsApp {
 
       const nearVent = (this.mapData?.vents || []).some((v) => Math.hypot(v.x - this.local.x, v.y - this.local.y) < 105);
       $("btn-act-vent").disabled = !st.you_in_vent && !nearVent;
-      $("lbl-act-vent").textContent = st.you_in_vent ? "Exit Vent" : "Vent";
+      $("lbl-act-vent").textContent = st.you_in_vent ? t("actExitVent") : t("actVent");
 
       const scd = st.my_shift_cd || 0;
-      $("lbl-act-shift").textContent = st.you_shifted_as ? "Unshift" : "Shift";
+      $("lbl-act-shift").textContent = st.you_shifted_as ? t("actUnshift") : t("actShift");
       $("btn-act-shift").disabled = !st.you_shifted_as && (scd > 0 || Boolean(st.you_in_vent));
       $("cd-act-shift").classList.toggle("hidden", scd <= 0 || Boolean(st.you_shifted_as));
       $("cd-act-shift").textContent = String(Math.ceil(scd));
@@ -1135,6 +1209,15 @@ class AmongUsApp {
 
       this._updateHUD(now);
       this.renderer.render(this.state, this.local, dt, timeSec);
+
+      // Render Live Bottom-Center Minimap at ~18 Hz (zero FPS impact!)
+      if (now - this.lastMiniTs > 55) {
+        this.lastMiniTs = now;
+        const miniCanvas = $("minimap-canvas");
+        if (miniCanvas) {
+          this.renderer.renderMinimap(miniCanvas, this.state, this.local, COLOR_HEX[this.myColor] || "#38bdf8", timeSec);
+        }
+      }
 
       if (this.activeModal === "cams") {
         this.renderer.renderSecurityCams($("cams-canvas"), this.state, timeSec);

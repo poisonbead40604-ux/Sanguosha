@@ -1602,6 +1602,8 @@ async def ws_amongus_endpoint(ws: WebSocket):
                     err = room.configure(data)
             elif action == "set_color":
                 err = room.set_color(player_id, str(data.get("color", "")))
+            elif action == "set_lang":
+                room.config["lang"] = "zh" if data.get("lang") == "zh" else "en"
             elif action == "start_match":
                 if player_id != room.host_id:
                     err = "Only host can launch The Skeld."

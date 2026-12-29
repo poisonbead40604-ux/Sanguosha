@@ -55,14 +55,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "kill_cooldown": 22.5,        # 10..45s
     "kill_distance": "medium",    # "short" | "medium" | "long"
     "player_speed": 1.25,         # 0.75..2.0
-    "crew_vision": 1.0,           # 0.5..1.5
-    "impostor_vision": 1.25,      # 0.75..2.0
+    "crew_vision": 1.10,          # 0.5..2.0 (adjustable fog/vision!)
+    "impostor_vision": 1.35,      # 0.75..2.5
     "discussion_time": 20,        # 10..60s
     "voting_time": 45,            # 20..120s
     "num_tasks": 5,               # 3..8
     "confirm_ejects": True,
     "visual_tasks": True,
     "bot_intelligence": "smart",  # "casual" | "smart" | "detective"
+    "lang": "en",                 # "en" | "zh"
 }
 
 
@@ -286,9 +287,11 @@ class AmongUsRoom:
         if "player_speed" in data:
             c["player_speed"] = max(0.75, min(2.0, float(data["player_speed"])))
         if "crew_vision" in data:
-            c["crew_vision"] = max(0.5, min(1.5, float(data["crew_vision"])))
+            c["crew_vision"] = round(max(0.5, min(2.0, float(data["crew_vision"]))), 2)
         if "impostor_vision" in data:
-            c["impostor_vision"] = max(0.75, min(2.0, float(data["impostor_vision"])))
+            c["impostor_vision"] = round(max(0.75, min(2.5, float(data["impostor_vision"]))), 2)
+        if "lang" in data and data["lang"] in ("en", "zh"):
+            c["lang"] = data["lang"]
         if "discussion_time" in data:
             c["discussion_time"] = max(10, min(60, int(data["discussion_time"])))
         if "voting_time" in data:

@@ -11,6 +11,8 @@
 //   - All 21 physical Skeld structures & 37 physical task/sabotage consoles
 // =========================================================================
 
+import { tRoom, tCam } from "./i18n.js";
+
 export const GFX_PRESETS = {
   // Even Potato uses 56 fast rays so walls are NEVER see-through on any preset!
   potato:  { label: "🥔 Potato",  dprCap: 0.72, rays: 56,  glow: false, dust: false, grain: false, cracks: false, vignette: false },
@@ -97,6 +99,10 @@ export class SkeldRenderer {
     this.quality = q;
     localStorage.setItem("au_gfx_quality", q);
     this.resize();
+    if (this.mapData) this._bakeStaticMap();
+  }
+
+  refreshLanguage() {
     if (this.mapData) this._bakeStaticMap();
   }
 
@@ -486,14 +492,14 @@ export class SkeldRenderer {
       g.restore();
     }
 
-    // 5. Subtle Painted Deck Stencils inside rooms
+    // 5. Subtle Painted Deck Stencils inside rooms (translated EN / 中文!)
     g.save();
-    g.font = "800 18px 'Plus Jakarta Sans', sans-serif";
+    g.font = "800 18px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
     g.textAlign = "center";
     g.textBaseline = "middle";
     for (const z of zones.slice(0, 14)) {
       g.fillStyle = "rgba(226, 236, 248, 0.18)";
-      g.fillText(z.name.toUpperCase(), z.x + z.w * 0.5, z.y + z.h - 24);
+      g.fillText(tRoom(z.name).toUpperCase(), z.x + z.w * 0.5, z.y + z.h - 24);
     }
     g.restore();
 
@@ -1156,8 +1162,8 @@ export class SkeldRenderer {
     this.camX += (localPlayer.x - this.camX) * camAlpha;
     this.camY += (localPlayer.y - this.camY) * camAlpha;
 
-    // WAY TIGHTER Among Us FOV Zoom (only shows immediate space inside the current room!)
-    this.zoom = Math.max(1.75, Math.min(2.28, Math.min(this.vw / 640, this.vh / 380)));
+    // Tight Among Us FOV Zoom (~6% wider to showcase +10% less fog cleanly!)
+    this.zoom = Math.max(1.66, Math.min(2.14, Math.min(this.vw / 685, this.vh / 408)));
 
     // Parallax Space Stars outside ship hull
     ctx.fillStyle = "#cbd5e1";
@@ -1353,9 +1359,9 @@ export class SkeldRenderer {
           ctx.closePath(); ctx.fill(); ctx.stroke();
           ctx.restore();
           ctx.fillStyle = "#fef08a";
-          ctx.font = "800 10px 'Plus Jakarta Sans', sans-serif";
+          ctx.font = "800 10px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText(dest.room, ax, ay + 20);
+          ctx.fillText(tRoom(dest.room), ax, ay + 20);
         }
       }
     }
@@ -1564,10 +1570,10 @@ export class SkeldRenderer {
   _renderVisionMask(ctx, state, localPlayer, preset) {
     const lightsOut = state.sabotage && state.sabotage.kind === "lights";
     const isImp = state.you_role === "impostor";
-    // WAY smaller authentic Among Us vision cone (matches server/amongus_ai.py 1:1!)
+    // Slightly less fog (~10% more visible) & respects adjustable lobby Crew/Impostor Vision slider!
     const baseR = isImp
-      ? 275 * (state.config?.impostor_vision || 1.25)
-      : (lightsOut ? 88 : 205) * (state.config?.crew_vision || 1.0);
+      ? 305 * (state.config?.impostor_vision || 1.35)
+      : (lightsOut ? 98 : 228) * (state.config?.crew_vision || 1.10);
 
     const sc = this.shadowCanvas;
     const sg = this.shadowCtx;
@@ -1695,8 +1701,85 @@ export class SkeldRenderer {
         ctx.beginPath(); ctx.arc(ox + 22, oy + 21, 4.5, 0, Math.PI * 2); ctx.fill();
       }
       ctx.fillStyle = "#e2e8f0";
-      ctx.font = "700 11px 'JetBrains Mono', monospace";
-      ctx.fillText(`CAM 0${idx + 1} · ${cam.name}`, ox + 32, oy + 25);
+      ctx.font = "700 11px 'JetBrains Mono', 'Microsoft YaHei', sans-serif";
+      ctx.fillText(`CAM 0${idx + 1} · ${tCam(cam.name)}`, ox + 32, oy + 25);
     });
+  }
+
+  // =========================================================================
+  // LIVE BOTTOM-CENTER SKELD MINIMAP (WITH TRANSLATED ROOM LABELS & PINS!)
+  // =========================================================================
+  renderMinimap(miniCanvas, state, localPlayer, myColorHex, timeSec) {
+    if (!this.mapData || !this.bakedMap || !miniCanvas) return;
+    const ctx = miniCanvas.getContext("2d");
+    const mw = miniCanvas.width;
+    const mh = miniCanvas.height;
+    const sx = mw / this.mapData.w;
+    const sy = mh / this.mapData.h;
+
+    ctx.fillStyle = "#060a14";
+    ctx.fillRect(0, 0, mw, mh);
+    ctx.drawImage(this.bakedMap, 0, 0, mw, mh);
+
+    // Subtle radar grid tint
+    ctx.fillStyle = "rgba(10, 18, 34, 0.24)";
+    ctx.fillRect(0, 0, mw, mh);
+
+    // Crisp translated room names on minimap!
+    ctx.font = "800 8px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const z of this.mapData.zones.slice(0, 14)) {
+      const rx = (z.x + z.w * 0.5) * sx;
+      const ry = (z.y + z.h * 0.5) * sy;
+      const lbl = tRoom(z.name);
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = "rgba(4, 7, 15, 0.92)";
+      ctx.strokeText(lbl, rx, ry);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(lbl, rx, ry);
+    }
+
+    // Active yellow task pins (for Crewmates)
+    if (state?.you_role === "crewmate") {
+      for (const t of state.you_tasks || []) {
+        if (t.done) continue;
+        const step = t.steps[t.step_idx];
+        if (!step) continue;
+        ctx.fillStyle = "#facc15";
+        ctx.strokeStyle = "#090d16";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(step.x * sx, step.y * sy, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Flashing red sabotage pins
+    if (state?.sabotage) {
+      const p = 0.5 + 0.5 * Math.sin(timeSec * 8);
+      for (const s of this.mapData.sabotage_stations[state.sabotage.kind] || []) {
+        if ((state.sabotage.fixed_ids || []).includes(s.id)) continue;
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath();
+        ctx.arc(s.x * sx, s.y * sy, 4 + p * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Live player marker with pulsing white locator ring!
+    const px = localPlayer.x * sx;
+    const py = localPlayer.y * sy;
+    const ringR = 5.5 + 2.2 * Math.sin(timeSec * 5);
+    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(px, py, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = myColorHex || "#38bdf8";
+    ctx.beginPath();
+    ctx.arc(px, py, 4.0, 0, Math.PI * 2);
+    ctx.fill();
   }
 }
