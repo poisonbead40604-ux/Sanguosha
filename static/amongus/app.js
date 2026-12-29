@@ -5,7 +5,7 @@ import { SkeldRenderer, GFX_PRESETS } from "./renderer.js";
 import { mountTaskMiniGame, mountSabotageFixPanel } from "./tasks.js";
 import { sfx } from "./sfx.js";
 import {
-  getLang, setLang, t, tRoom, tColor, tTaskTitle, tTaskStep, tSabKind, tSabStation,
+  getLang, setLang, t, tRoom, tColor, tTaskTitle, tTaskStep, tSabKind, tSabStation, translateChatText,
 } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
@@ -288,6 +288,7 @@ class AmongUsApp {
     const toggleLbl = lang === "zh" ? "🌐 English" : "🌐 中文";
     if ($("btn-lang-lobby")) $("btn-lang-lobby").textContent = toggleLbl;
     if ($("btn-lang-hud")) $("btn-lang-hud").textContent = toggleLbl;
+    if ($("btn-lang-meeting")) $("btn-lang-meeting").textContent = toggleLbl;
     if ($("btn-mute-lobby")) $("btn-mute-lobby").textContent = sfx.muted ? t("soundOff") : t("soundOn");
     if ($("hud-controls-hint")) $("hud-controls-hint").innerHTML = t("controlsHint");
 
@@ -306,6 +307,7 @@ class AmongUsApp {
     this._renderColorPicker();
     this._populateImpostorPickers(this.state?.players || []);
     this.renderer.refreshLanguage();
+    this.lastChatCount = -1; // Force immediate re-translation of every message in #chat-log!
     if (this.state) {
       if (this.state.phase === "lobby") this._renderLobby(this.state);
       else if (this.state.phase === "playing") {
@@ -481,6 +483,7 @@ class AmongUsApp {
     };
     $("btn-lang-lobby").addEventListener("click", toggleLang);
     $("btn-lang-hud").addEventListener("click", toggleLang);
+    if ($("btn-lang-meeting")) $("btn-lang-meeting").addEventListener("click", toggleLang);
 
     const onGfxChange = (e) => {
       this.renderer.setQuality(e.target.value);
@@ -1019,7 +1022,7 @@ class AmongUsApp {
         const div = document.createElement("div");
         div.className = "chat-msg";
         div.style.borderLeftColor = COLOR_HEX[c.color] || "#64748b";
-        div.innerHTML = `<div class="cm-name" style="color:${COLOR_HEX[c.color] || "#f8fafc"}">${c.sender_name}${!c.alive ? t("ghostTag") : ""}</div><div>${c.text}</div>`;
+        div.innerHTML = `<div class="cm-name" style="color:${COLOR_HEX[c.color] || "#f8fafc"}">${c.sender_name}${!c.alive ? t("ghostTag") : ""}</div><div>${translateChatText(c.text)}</div>`;
         log.appendChild(div);
       }
       log.scrollTop = log.scrollHeight;
@@ -1038,7 +1041,7 @@ class AmongUsApp {
     const ej = st.ejection || {};
     $("splash-title").textContent = t("ejectedTitle", ej.ejected_name);
     $("splash-title").className = `splash-title ${ej.was_impostor ? "imp" : "crew"}`;
-    $("splash-sub").textContent = ej.text || t("noOneEjected");
+    $("splash-sub").textContent = ej.text ? translateChatText(ej.text) : t("noOneEjected");
     const extra = $("splash-extra");
     extra.innerHTML = "";
     // Show crisp Vote Tally breakdown chips on the Ejection Screen!
@@ -1067,7 +1070,7 @@ class AmongUsApp {
     const crewWin = st.winner === "crewmates";
     $("splash-title").textContent = crewWin ? t("crewWin") : t("impWin");
     $("splash-title").className = `splash-title ${crewWin ? "crew" : "imp"}`;
-    $("splash-sub").textContent = st.win_reason || "";
+    $("splash-sub").textContent = st.win_reason ? translateChatText(st.win_reason) : "";
     const extra = $("splash-extra");
     extra.innerHTML = "";
     for (const p of st.roster || []) {

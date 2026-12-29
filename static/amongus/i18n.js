@@ -587,3 +587,203 @@ export function tSabStation(label) {
   if (_lang === "zh") return SAB_STATION_ZH[label] || label;
   return label;
 }
+
+// =========================================================================
+// LIVE BIDIRECTIONAL CHAT & EJECTION TRANSLATOR (ENGLISH <-> 简体中文)
+// Translates ALL existing & incoming bot/human chat messages when switching!
+// =========================================================================
+const EN_TO_ZH_PLACES = [
+  ["upper engine", "上引擎室"], ["lower engine", "下引擎室"],
+  ["upper hall", "北走廊"], ["west hall", "西走廊"], ["lower hall", "南走廊"],
+  ["central hall", "中央走廊"], ["weapons hall", "武器走廊"], ["east hall", "东走廊"],
+  ["shields hall", "护盾走廊"], ["nav hall", "导航走廊"],
+  ["cafeteria", "餐厅"], ["cafe", "餐厅"], ["electrical", "电力室"], ["elec", "电力室"],
+  ["medbay", "医疗室"], ["med", "医疗室"], ["security", "监控室"], ["sec", "监控室"],
+  ["reactor", "反应堆"], ["storage", "储藏室"], ["admin", "管理室"],
+  ["weapons", "武器室"], ["navigation", "导航室"], ["nav", "导航室"],
+  ["shields", "护盾室"], ["communications", "通讯室"], ["comms", "通讯室"],
+  ["oxygen", "氧气室"], ["o2", "氧气室"], ["upper", "上引擎室"], ["lower", "下引擎室"],
+  ["hallway", "走廊"], ["hall", "走廊"],
+];
+
+const EN_TO_ZH_TASKS = [
+  ["inspect sample", "检测样本"], ["medbay scan", "体检扫描"], ["chart course", "规划航线"],
+  ["download data", "下载数据"], ["upload data", "上传数据"], ["card swipe", "刷卡"],
+  ["swipe card", "刷卡"], ["fix wiring", "接电线"], ["o2 filter", "清理氧气滤网"],
+  ["unlock manifolds", "解锁面板"], ["manifolds", "解锁面板"], ["asteroids", "打陨石"],
+  ["wires", "接电线"], ["fuel", "加油"], ["trash", "倒垃圾"], ["download", "下载数据"],
+  ["visual task", "可视化任务"], ["visual", "可视化任务"], ["tasks", "任务"], ["task", "任务"],
+];
+
+const EN_TO_ZH_PHRASES = [
+  // Multi-word idiomatic Among Us phrases first (longest match wins!)
+  ["no one was ejected. (skipped)", "无人被放逐。（跳过投票）"],
+  ["no one was ejected. (tie)", "无人被放逐。（平票）"],
+  ["no one was ejected.", "无人被放逐。"],
+  ["all impostors were ejected!", "所有内鬼已被放逐！"],
+  ["crewmates completed every single task on the skeld!", "船员完成了骷髅飞船的所有任务！"],
+  ["last man standing — impostors eliminated the final crewmate!", "最后一名船员倒下 — 内鬼赢得最终胜利！"],
+  ["reactor meltdown!", "反应堆熔毁！"],
+  ["oxygen depleted!", "氧气耗尽！"],
+  ["if not", "如果不是"], ["vote me next", "下轮投我"], ["if hes crew ur getting voted next", "如果他是好人下轮出你"],
+  ["if hes crew ur out next", "如果他是好人下轮出你"],
+  ["could be shapeshifter", "可能是变形者"], ["has to be shapeshifter", "肯定是变形者"],
+  ["gotta be shapeshifter", "肯定是变形者"], ["must be ss", "肯定是变形者"],
+  ["could be ss", "可能是变形者"], ["might be ss", "可能是变形者"], ["check if its ss", "小心是变形者"],
+  ["shapeshifter is on so we shouldnt auto vote without checking alibis", "这局有变形者，没核对位置前别乱投"],
+  ["shapeshifter", "变形者"], ["shapeshifting", "变形"], ["shapeshift", "变形"], ["morphed", "变形"],
+  ["literally watched", "亲眼看到"], ["literally saw", "亲眼看到"], ["literally passed", "刚巧碰到"],
+  ["literally vented", "亲眼看到钻管道"], ["literally with me", "一直和我在一起"],
+  ["literally next to me", "一直站在我旁边"], ["literally crewmate", "真是船员"],
+  ["literally in", "一直在"], ["literally caught", "亲眼抓到"],
+  ["did a visual task in front of me", "在我面前做了可视化任务"],
+  ["did a visual task", "做了可视化任务"], ["did a visual earlier", "刚才做了可视化任务"],
+  ["watched them do a visual earlier", "刚看他做了可视化任务"],
+  ["hard clear", "铁好人"], ["100% cleared", "铁好人"], ["100% clear", "铁好人"],
+  ["taking them off my list", "先排除嫌疑"], ["hold off on them", "先不投他"],
+  ["red handed killing", "当场刀人"], ["drop a body", "刀人"], ["hop straight into a vent", "直接钻进管道"],
+  ["jump in a vent", "钻管道"], ["vented", "钻管道了"], ["venting", "钻管道"], ["vent", "管道"],
+  ["on cams", "在监控上看到"], ["watched cams", "看了监控"],
+  ["faked a task", "做假任务"], ["faked", "假装做了"], ["task bar didnt move", "任务条没涨"],
+  ["ran from the body", "从尸体旁跑开"], ["walking out of there", "从那走出来"],
+  ["right before reporting", "报告前刚好"], ["right before the body got found", "发现尸体前刚好"],
+  ["seconds before finding it", "发现前几秒"], ["right before", "刚才"],
+  ["place was totally empty", "那里一个人都没有"], ["no one around", "周围没人"],
+  ["didnt catch who did it", "没看到是谁干的"], ["didnt see anyone", "没看到人"],
+  ["didnt pass anyone", "没碰到人"], ["didnt see u", "没看到你"], ["didnt see", "没看到"],
+  ["where was everybody at?", "大家刚才都在哪？"], ["where was everyone", "大家都在哪"],
+  ["where were u", "你刚才在哪"], ["where was the body", "尸体在哪"], ["where?", "在哪？"],
+  ["anyone around there?", "附近有人吗？"], ["anyone got info?", "大家有信息吗？"],
+  ["anyone got actual leads?", "有人有线索吗？"], ["anyone else see", "还有人看到"],
+  ["anyone actually see who did it?", "有人看到是谁干的吗？"], ["any info?", "有信息吗？"],
+  ["who was in", "谁在"], ["who sus", "谁可疑"], ["who did it", "谁干的"],
+  ["what were u doing around", "你刚才在干嘛"], ["what were u doing in", "你刚才在干嘛"],
+  ["i was solo in", "我一个人在"], ["i was over in", "我一直在"], ["i was all the way over in", "我一直在很远的"],
+  ["i was literally in", "我一直在"], ["i was working in", "我一直在忙着"], ["i was doing", "我刚才在做"],
+  ["i was in", "我刚才在"], ["was doing", "刚才在做"], ["was finishing", "刚做完"], ["was over in", "一直在"],
+  ["been stuck on", "一直在做"], ["been in", "一直在"], ["just finished", "刚做完"],
+  ["nowhere near", "离得很远"], ["the whole time", "全程"], ["not long ago", "不久前"],
+  ["crossed paths with", "路上碰到"], ["passed each other near", "擦肩而过在"],
+  ["i can vouch for", "我可以保"], ["vouching for", "保"], ["vouch for", "保"],
+  ["me and", "我和"], ["were together in", "一直待在"], ["with me in", "和我待在"], ["with me", "和我一起"],
+  ["u were not with me", "你刚才没跟我一起"], ["you were not with me", "你刚才没跟我一起"],
+  ["ur lying", "你在说谎"], ["youre lying", "你在说谎"], ["thats cap", "纯属瞎说"], ["making stuff up", "胡编乱造"],
+  ["might be selfing", "可能是自刀"], ["self report", "自刀"],
+  ["that actually lines up", "时间线对得上"], ["backing", "支持"], ["trusting u", "信你"],
+  ["solid enough for me", "这证据够实锤了"], ["sounds pretty damning for", "听起来很实锤"],
+  ["no vouch either", "也没人保"], ["keeping an eye on", "先盯着点"],
+  ["not enough to eject yet", "证据还不够放逐"], ["honestly no hard proof yet", "目前确实还没实锤"],
+  ["feels risky to vote blind", "盲投风险太大"], ["stay grouped next round", "下轮大家抱团走"],
+  ["stay paired up next round", "下轮两两抱团走"],
+  ["im locking in", "我锁票投"], ["im voting", "我投"], ["voting", "投"], ["vote", "投"],
+  ["im leaning", "我倾向投"], ["leaning", "倾向投"], ["lowkey leaning", "有点倾向投"],
+  ["im skipping", "我跳过"], ["im down to skip", "同意跳过"], ["aight skipping", "行我跳过"],
+  ["lets skip and", "先跳过然后"], ["looks like a skip unless someone has proof", "没实锤感觉先过"],
+  ["dont skip", "别跳过"], ["skip?", "先过？"], ["skip", "跳过"],
+  ["body is in", "尸体在"], ["body was in", "尸体在"], ["body in", "尸体在"],
+  ["found", "发现了"], ["dead in", "死在"], ["killed", "刀了"], ["kill", "刀人"],
+  ["scanned in", "扫描了在"], ["scanned", "扫描了"], ["is safe", "是好人"], ["safe", "安全"],
+  ["impostor", "内鬼"], ["crewmate", "船员"], ["crew", "船员"],
+  ["kinda sus", "有点可疑"], ["pretty shaky", "很可疑"], ["sus", "可疑"],
+  ["why me", "为什么是我"], ["why", "为什么"], ["cuz", "因为"], ["because", "因为"],
+  ["proof?", "有证据吗？"], ["proof", "证据"], ["i saw", "我看到"], ["saw", "看到"],
+  ["passed", "路过碰到"], ["over by", "在附近"], ["over in", "在"], ["near", "附近"],
+  ["wasnt even near", "根本没去过"], ["wasnt near", "没去过"], ["not", "不是"],
+  ["wait hold on", "等等"], ["wait pause", "等等"], ["wait stop", "等等"], ["hold up", "等等"],
+  ["hold on", "等等"], ["wait", "等等"], ["alright bet", "行"], ["aight bet", "行"],
+  ["oh yeah", "对"], ["oh word", "好的"], ["yeah true", "确实"], ["yeah facts", "没错"],
+  ["yeah", "对"], ["nah", "不"], ["bro", "兄弟"], ["yo", "喂"], ["ngl", "说实话"], ["tbh", "说实话"],
+  ["fyi", "说一下"], ["rn", "现在"], ["ask", "你可以问"], ["they saw me", "他看到我了"],
+  ["everyone drop where u were", "大家报下位置"], ["nobody stands out yet", "暂时没啥明显嫌疑人"],
+  ["called button", "按紧急按钮了"], ["emergency", "紧急会议"],
+  ["eyeing", "盯着"], ["doing", "做"], ["in", "在"],
+];
+
+const ZH_TO_EN_PHRASES = [
+  ["无人被放逐。（跳过投票）", "no one was ejected. (skipped)"],
+  ["无人被放逐。（平票）", "no one was ejected. (tie)"],
+  ["无人被放逐。", "no one was ejected."],
+  ["所有内鬼已被放逐！", "all impostors were ejected!"],
+  ["船员完成了骷髅飞船的所有任务！", "crewmates completed every task!"],
+  ["最后一名船员倒下 — 内鬼赢得最终胜利！", "last man standing — impostors eliminated the final crewmate!"],
+  ["上引擎室", "upper engine"], ["下引擎室", "lower engine"],
+  ["北走廊", "upper hall"], ["西走廊", "west hall"], ["南走廊", "lower hall"],
+  ["中央走廊", "central hall"], ["武器走廊", "weapons hall"], ["东走廊", "east hall"],
+  ["护盾走廊", "shields hall"], ["导航走廊", "nav hall"],
+  ["餐厅", "cafe"], ["电力室", "elec"], ["医疗室", "medbay"], ["监控室", "sec"],
+  ["反应堆", "reactor"], ["储藏室", "storage"], ["管理室", "admin"],
+  ["武器室", "weapons"], ["导航室", "nav"], ["护盾室", "shields"],
+  ["通讯室", "comms"], ["氧气室", "o2"], ["走廊", "hall"],
+  ["清理氧气滤网", "o2 filter"], ["检测样本", "inspect sample"], ["给引擎加油", "fuel"],
+  ["下载数据", "download"], ["规划航线", "chart course"], ["解锁面板", "manifolds"],
+  ["接电线", "wires"], ["打陨石", "asteroids"], ["开护盾", "shields"],
+  ["刷卡", "card swipe"], ["看监控", "cams"], ["加油", "fuel"], ["做任务", "doing tasks"],
+  ["可视化任务", "visual task"], ["变形者", "shapeshifter"], ["钻管道了", "vented"],
+  ["钻管道", "vent"], ["跳管道", "vented"], ["刀人", "kill"], ["自刀", "self report"],
+  ["尸体在", "body in "], ["发现尸体前看到你在", "saw u before body near "],
+  ["没实锤先过吧", "no hard proof yet, skip?"], ["信息不够，我先跳过", "not enough info, skipping"],
+  ["同意，信息不够先跳过吧", "agreed, not enough info lets skip"],
+  ["同意，信息不够先过吧", "agreed, not enough info lets skip"],
+  ["没实锤别乱投，下轮抱团走", "dont vote blind without proof, group up next round"],
+  ["信息还不够，先过吧", "not enough info yet, skip"],
+  ["我一直在", "i was in "], ["我一个人在", "i was solo in "], ["我刚才在", "i was in "],
+  ["我在", "i was in "], ["一直和我待在", "was with me in "], ["一直在", "was in "],
+  ["路过", "passed "], ["碰到", " met "], ["看到", " saw "], ["见过", " saw "],
+  ["实锤", "hard proof on "], ["直接投", "vote "], ["我跟投", "voting "], ["我投", "im voting "],
+  ["先跳过", "skip"], ["先过", "skip"], ["跳过", "skip"],
+  ["铁好人", "hard cleared"], ["是好人", "is safe"], ["不是内鬼", "was not an impostor"],
+  ["是内鬼", "was an impostor"], ["内鬼", "impostor"], ["船员", "crewmate"],
+  ["有点可疑", " kinda sus"], ["可疑", " sus"], ["有信息吗", "any info?"],
+  ["谁可疑", "who sus"], ["尸体在哪", "where was the body"], ["在哪", "where"],
+  ["为什么", "why"], ["因为我", "cuz i "], ["因为", "cuz "],
+  ["可能是", "might be "], ["肯定是", "has to be "], ["等等", "wait"],
+  ["真不是我", "its really not me"], ["不是我", "not me"], ["别投错", "dont vote wrong"],
+  ["保一下", "vouching for "], ["周围没人", "nobody around"], ["附近有人吗", "anyone nearby?"],
+  ["附近", " nearby"], ["，", ", "], ["。", "."], ["？", "?"], ["！", "!"],
+];
+
+function _replaceWordSafe(str, src, dst) {
+  const esc = src.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?<![a-z0-9])${esc}(?![a-z0-9])`, "gi");
+  return str.replace(re, dst);
+}
+
+export function translateChatText(text, targetLang = _lang) {
+  if (!text || typeof text !== "string") return "";
+  const hasCjk = /[\u4e00-\u9fff]/.test(text);
+
+  if (targetLang === "zh") {
+    if (hasCjk) return text;
+    // Special pattern: "<Name> was [not ]An Impostor. (<N> Impostor(s) remain(s))"
+    const ejM = text.match(/^(.+?)\s+was\s+(not\s+)?An Impostor\.\s*\((\d+)\s+Impostors?\s+remains?\)$/i);
+    if (ejM) {
+      return `${ejM[1]} ${ejM[2] ? "不是内鬼" : "是内鬼"}。（还剩 ${ejM[3]} 名内鬼）`;
+    }
+    const outM = text.match(/^Impostors outnumbered the remaining Crewmates \((\d+) vs (\d+)\)!$/i);
+    if (outM) {
+      return `内鬼人数压倒了剩余船员 (${outM[1]} 比 ${outM[2]})！`;
+    }
+    let out = text;
+    for (const [en, zh] of EN_TO_ZH_PHRASES) out = _replaceWordSafe(out, en, zh);
+    for (const [en, zh] of EN_TO_ZH_PLACES) out = _replaceWordSafe(out, en, zh);
+    for (const [en, zh] of EN_TO_ZH_TASKS) out = _replaceWordSafe(out, en, zh);
+    for (const [cid, czh] of Object.entries(COLOR_ZH)) out = _replaceWordSafe(out, cid, czh);
+    return out.replace(/\s{2,}/g, " ").trim();
+  }
+
+  // Target is English ("en")
+  if (!hasCjk) return text;
+  const ejZh = text.match(/^(.+?)\s*(不是内鬼|是内鬼)。(?:（还剩\s*(\d+)\s*名内鬼）)?$/);
+  if (ejZh) {
+    const rem = ejZh[3] ? ` (${ejZh[3]} Impostor${ejZh[3] === "1" ? "" : "s"} remain${ejZh[3] === "1" ? "s" : ""})` : "";
+    return `${ejZh[1]} was ${ejZh[2] === "是内鬼" ? "An Impostor" : "not An Impostor"}.${rem}`;
+  }
+  let out = text;
+  for (const [zh, en] of ZH_TO_EN_PHRASES) {
+    if (out.includes(zh)) out = out.split(zh).join(en);
+  }
+  for (const [cid, czh] of Object.entries(COLOR_ZH)) {
+    if (out.includes(czh)) out = out.split(czh).join(cid);
+  }
+  return out.replace(/\s{2,}/g, " ").trim();
+}
