@@ -48,7 +48,8 @@ BOT_NAMES = [
 DEFAULT_CONFIG: dict[str, Any] = {
     "total_players": 8,           # 4..10 (humans + auto-filled smart bots)
     "impostor_count": 1,          # 1..2
-    "impostor_pick": "random",    # "random" | "host_imp" | "host_crew" | player_id
+    "impostor_pick": "random",    # "random" | "host_imp" | "host_crew" | player_id | "bot:<Name>"
+    "impostor_pick_2": "random",  # "random" | "host_imp" | player_id | "bot:<Name>" (2nd Impostor!)
     "shapeshifter_enabled": True,
     "shift_duration": 25.0,       # 15..45s
     "shift_cooldown": 22.0,       # 15..40s
@@ -274,6 +275,8 @@ class AmongUsRoom:
             c["impostor_count"] = max(1, min(2, int(data["impostor_count"])))
         if "impostor_pick" in data:
             c["impostor_pick"] = str(data["impostor_pick"])
+        if "impostor_pick_2" in data:
+            c["impostor_pick_2"] = str(data["impostor_pick_2"])
         if "shapeshifter_enabled" in data:
             c["shapeshifter_enabled"] = bool(data["shapeshifter_enabled"])
         if "shift_duration" in data:
@@ -343,28 +346,50 @@ class AmongUsRoom:
         if target_n < 4:
             target_n = 4
         used_names = {p.name.lower() for p in self.players}
-        bot_pool = [n for n in BOT_NAMES if n.lower() not in used_names]
-        random.shuffle(bot_pool)
+        # Ensure any explicitly chosen bot names (e.g. "bot:Luna") spawn first!
+        pick1 = str(self.config.get("impostor_pick", "random"))
+        pick2 = str(self.config.get("impostor_pick_2", "random"))
+        forced_bot_names: list[str] = []
+        for pk in (pick1, pick2):
+            if pk.startswith("bot:"):
+                bn = pk[4:].strip()
+                if bn and bn.lower() not in used_names and bn not in forced_bot_names:
+                    forced_bot_names.append(bn)
+
+        rest_pool = [n for n in BOT_NAMES if n.lower() not in used_names and n not in forced_bot_names]
+        random.shuffle(rest_pool)
+        bot_pool = forced_bot_names + rest_pool
         bi = 0
         while len(self.players) < target_n:
             bname = bot_pool[bi] if bi < len(bot_pool) else f"Bot {bi + 1}"
             bi += 1
             self.add_player(bname, is_bot=True)
 
-        # Assign Impostor(s) respecting fair Among Us player ratios (2 Impostors needs 7+ players so 1 vote-out never insta-ends!)
+        # Assign Impostor(s) respecting fair Among Us ratios (2 Impostors needs 7+ players!)
         want_imps = min(int(self.config["impostor_count"]), 2 if len(self.players) >= 7 else 1)
-        pick = self.config.get("impostor_pick", "random")
         chosen_imps: list[AmongUsPlayer] = []
         host = self.get_player(self.host_id)
-        if pick == "host_imp" and host:
-            chosen_imps.append(host)
-        elif pick not in ("random", "host_crew"):
-            spec = self.get_player(pick)
-            if spec:
-                chosen_imps.append(spec)
+
+        def _resolve_pick(pk: str) -> AmongUsPlayer | None:
+            if pk in ("random", "host_crew"):
+                return None
+            if pk == "host_imp":
+                return host
+            if pk.startswith("bot:"):
+                bn = pk[4:].strip().lower()
+                return next((pl for pl in self.players if pl.is_bot and pl.name.lower() == bn), None)
+            return self.get_player(pk)
+
+        p1 = _resolve_pick(pick1)
+        if p1 and p1 not in chosen_imps:
+            chosen_imps.append(p1)
+        if want_imps >= 2:
+            p2 = _resolve_pick(pick2)
+            if p2 and p2 not in chosen_imps:
+                chosen_imps.append(p2)
 
         pool = [p for p in self.players if p not in chosen_imps]
-        if pick == "host_crew" and host and host in pool and len(pool) > want_imps:
+        if (pick1 == "host_crew" or pick2 == "host_crew") and host and host in pool and len(pool) > (want_imps - len(chosen_imps)):
             pool.remove(host)
         random.shuffle(pool)
         while len(chosen_imps) < want_imps and pool:
@@ -386,13 +411,19 @@ class AmongUsRoom:
         self.win_reason = ""
         self.events = []
 
+        imp_bot_idx = 0
         for p in self.players:
             p.role = "impostor" if p.id in imp_ids else "crewmate"
             p.alive = True
             p.emergencies_left = 1
             p.tasks = _build_tasks_for_player(int(self.config["num_tasks"]), common_ids)
-            p.kill_cd_until = now + 3.2 + max(16.0, float(self.config["kill_cooldown"]) * 0.80)
-            p.shift_cd_until = now + 3.2 + 12.0
+            base_cd = max(18.0, float(self.config["kill_cooldown"]) * 0.85)
+            # Stagger bot impostors so 2 impostor bots don't double-kill & trigger instant report spam!
+            bot_stagger = (6.0 + imp_bot_idx * 10.0) if (p.is_bot and p.role == "impostor") else 0.0
+            if p.is_bot and p.role == "impostor":
+                imp_bot_idx += 1
+            p.kill_cd_until = now + 3.2 + base_cd + bot_stagger
+            p.shift_cd_until = now + 3.2 + 12.0 + bot_stagger * 0.5
             p.shifted_as_id = None
             p.shift_until = 0.0
             p.shifting_until = 0.0
@@ -875,10 +906,10 @@ class AmongUsRoom:
         self.meeting["votes"][voter.id] = target_id
         self._push_event("vote_cast", voter_id=voter.id)
 
-        # If ALL living players have voted, shorten remaining timer to 2.2s so you see the tally & eject cleanly!
+        # If ALL living players have voted, shorten remaining timer to 1.1s for crisp instant transition!
         living_ids = {p.id for p in self.players if p.alive}
         if living_ids.issubset(set(self.meeting["votes"].keys())):
-            self.meeting["ends_at"] = min(self.meeting["ends_at"], now + 2.2)
+            self.meeting["ends_at"] = min(self.meeting["ends_at"], now + 1.1)
         return None
 
     def _finish_meeting(self, now: float):
@@ -891,17 +922,17 @@ class AmongUsRoom:
         for _, target in votes.items():
             counts[target] = counts.get(target, 0) + 1
 
-        # Determine highest vote count (tie or skip highest -> nobody ejected!)
+        zh = self.config.get("lang") == "zh"
         ejected: AmongUsPlayer | None = None
-        reason = "No one was ejected. (Skipped)"
+        reason = "无人被放逐。（跳过投票）" if zh else "No one was ejected. (Skipped)"
         if counts:
             ordered = sorted(counts.items(), key=lambda kv: -kv[1])
             top_target, top_cnt = ordered[0]
             tied = len(ordered) > 1 and ordered[1][1] == top_cnt
             if tied:
-                reason = "No one was ejected. (Tie)"
+                reason = "无人被放逐。（平票）" if zh else "No one was ejected. (Tie)"
             elif top_target == "skip":
-                reason = "No one was ejected. (Skipped)"
+                reason = "无人被放逐。（跳过投票）" if zh else "No one was ejected. (Skipped)"
             else:
                 ejected = self.get_player(top_target)
                 if ejected:
@@ -909,10 +940,14 @@ class AmongUsRoom:
                     if self.config.get("confirm_ejects", True):
                         was_imp = ejected.role == "impostor"
                         rem_imps = sum(1 for p in self.players if p.alive and p.role == "impostor")
-                        tag = "An Impostor" if was_imp else "not An Impostor"
-                        reason = f"{ejected.name} was {tag}. ({rem_imps} Impostor{'s' if rem_imps != 1 else ''} remain{'s' if rem_imps == 1 else ''})"
+                        if zh:
+                            tag = "是内鬼" if was_imp else "不是内鬼"
+                            reason = f"{ejected.name} {tag}。（还剩 {rem_imps} 名内鬼）"
+                        else:
+                            tag = "An Impostor" if was_imp else "not An Impostor"
+                            reason = f"{ejected.name} was {tag}. ({rem_imps} Impostor{'s' if rem_imps != 1 else ''} remain{'s' if rem_imps == 1 else ''})"
                     else:
-                        reason = f"{ejected.name} was ejected."
+                        reason = f"{ejected.name} 被放逐出飞船。" if zh else f"{ejected.name} was ejected."
 
         self.ejection = {
             "ejected_id": ejected.id if ejected else None,
@@ -924,7 +959,7 @@ class AmongUsRoom:
             "votes": dict(votes),
         }
         self.phase = "ejecting"
-        self.phase_until = now + 4.4
+        self.phase_until = now + 3.8
         self._push_event("eject", text=reason, ejected=ejected.name if ejected else None)
 
     def _check_win_conditions(self) -> bool:
@@ -976,17 +1011,22 @@ class AmongUsRoom:
                     self.phase = "playing"
                     self.meeting = None
                     self.ejection = None
-                    self.emergency_cd_until = now + 15.0
-                    self.sabotage_cd_until = now + 10.0
+                    self.emergency_cd_until = now + 18.0
+                    self.sabotage_cd_until = now + 12.0
+                    imp_bot_idx = 0
                     for p in self.players:
                         if p.role == "impostor":
-                            p.kill_cd_until = now + float(self.config["kill_cooldown"])
-                            p.shift_cd_until = now + 10.0
+                            bot_stagger = (5.0 + imp_bot_idx * 9.0) if p.is_bot else 0.0
+                            if p.is_bot:
+                                imp_bot_idx += 1
+                            p.kill_cd_until = now + float(self.config["kill_cooldown"]) + bot_stagger
+                            p.shift_cd_until = now + 12.0 + bot_stagger * 0.5
                 major = True
             return major
 
         if self.phase == "meeting":
-            tick_bots_in_meeting(self, now)
+            if tick_bots_in_meeting(self, now):
+                major = True
             if self.meeting and now >= self.meeting["ends_at"]:
                 self._finish_meeting(now)
                 major = True

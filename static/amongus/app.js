@@ -25,6 +25,7 @@ const CREW_COLORS = [
   { id: "lime",   name: "Lime",   hex: "#50ef39" },
 ];
 const COLOR_HEX = Object.fromEntries(CREW_COLORS.map((c) => [c.id, c.hex]));
+const BOT_NAMES = ["Nova", "Orion", "Vega", "Astro", "Cosmo", "Luna", "Blaze", "Echo", "Pixel", "Orbit", "Comet", "Nebula"];
 
 class AmongUsApp {
   constructor() {
@@ -48,6 +49,7 @@ class AmongUsApp {
     this.lastSendTs = 0;
     this.lastStepSfx = 0;
     this.lastMiniTs = 0;
+    this.lastSyncReqTs = 0;
     this.seenEvents = new Set();
     this.lastChatCount = 0;
     this.selectedVote = null;
@@ -121,7 +123,9 @@ class AmongUsApp {
             $("splash-overlay").classList.add("hidden");
           }
         }
-      } catch (_) {}
+      } catch (err) {
+        console.error("[amongus ws message error]", err);
+      }
     };
     ws.onerror = () => {
       try { ws.close(); } catch (_) {}
@@ -205,8 +209,12 @@ class AmongUsApp {
 
   _onFastPos(msg) {
     if (!this.state) return;
+    const nowMs = performance.now();
     if (msg.phase && msg.phase !== this.state.phase) {
-      this._send({ action: "sync_state" });
+      if (nowMs - this.lastSyncReqTs > 260) {
+        this.lastSyncReqTs = nowMs;
+        this._send({ action: "sync_state" });
+      }
       return;
     }
     this.state.players = msg.players;
@@ -231,7 +239,11 @@ class AmongUsApp {
       this.state.meeting.voting_open = msg.voting_open;
       this.state.meeting.discussion_left = msg.discussion_left;
       this._updateMeetingTimer();
-      if (msg.chat_count !== (this.state.meeting.chat || []).length || msg.votes_count !== (this.state.meeting.voted_ids || []).length) {
+      if (
+        (msg.chat_count !== (this.state.meeting.chat || []).length || msg.votes_count !== (this.state.meeting.voted_ids || []).length)
+        && nowMs - this.lastSyncReqTs > 320
+      ) {
+        this.lastSyncReqTs = nowMs;
         this._send({ action: "sync_state" });
       }
     }
@@ -292,6 +304,7 @@ class AmongUsApp {
     }
 
     this._renderColorPicker();
+    this._populateImpostorPickers(this.state?.players || []);
     this.renderer.refreshLanguage();
     if (this.state) {
       if (this.state.phase === "lobby") this._renderLobby(this.state);
@@ -344,11 +357,49 @@ class AmongUsApp {
     }
   }
 
+  _populateImpostorPickers(players = []) {
+    const pick1 = $("cfg-imp-pick");
+    const pick2 = $("cfg-imp-pick-2");
+    if (!pick1 || !pick2) return;
+    const prev1 = this.state?.config?.impostor_pick || pick1.value || "random";
+    const prev2 = this.state?.config?.impostor_pick_2 || pick2.value || "random";
+
+    const fillSel = (sel, allowCrew, curVal) => {
+      sel.innerHTML = "";
+      const add = (val, text) => {
+        const o = document.createElement("option");
+        o.value = val; o.textContent = text;
+        sel.appendChild(o);
+      };
+      add("random", t("optRandom"));
+      add("host_imp", t("optHostImp"));
+      if (allowCrew) add("host_crew", t("optHostCrew"));
+      for (const p of players) {
+        if (!p.is_bot) add(p.id, t("optForcePlayer", p.name));
+      }
+      for (const bn of BOT_NAMES) {
+        add(`bot:${bn}`, t("optForceBot", bn));
+      }
+      sel.value = curVal;
+      if (sel.value !== curVal) sel.value = "random";
+    };
+
+    fillSel(pick1, true, prev1);
+    fillSel(pick2, false, prev2);
+
+    const isHost = !this.state || this.state.host_id === this.state.you_id;
+    const twoImps = Number($("cfg-imp-cnt").value) >= 2;
+    pick2.disabled = !isHost || !twoImps;
+    const row2 = $("row-imp-pick-2");
+    if (row2) row2.style.opacity = twoImps ? "1" : "0.48";
+  }
+
   _collectConfig() {
     return {
       total_players: Number($("cfg-total-p").value),
       impostor_count: Number($("cfg-imp-cnt").value),
       impostor_pick: $("cfg-imp-pick").value,
+      impostor_pick_2: $("cfg-imp-pick-2").value,
       bot_intelligence: $("cfg-bot-intel").value,
       crew_vision: Number($("cfg-crew-vis").value),
       impostor_vision: Number($("cfg-imp-vis").value),
@@ -393,26 +444,11 @@ class AmongUsApp {
       seats.appendChild(b);
     }
 
-    // Update Who-Is-Impostor dropdown with connected human players too!
-    const pickSel = $("cfg-imp-pick");
-    const curPick = st.config?.impostor_pick || "random";
-    pickSel.innerHTML = `
-      <option value="random">${t("optRandom")}</option>
-      <option value="host_imp">${t("optHostImp")}</option>
-      <option value="host_crew">${t("optHostCrew")}</option>
-    `;
-    for (const p of st.players || []) {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = t("optForcePlayer", p.name);
-      pickSel.appendChild(opt);
-    }
-    pickSel.value = curPick;
-
     // Sync sliders/selects & lock for non-hosts
     const c = st.config || {};
     $("cfg-total-p").value = c.total_players ?? 8; $("lbl-total-p").textContent = c.total_players ?? 8;
     $("cfg-imp-cnt").value = String(c.impostor_count ?? 1); $("lbl-imp-cnt").textContent = c.impostor_count ?? 1;
+    this._populateImpostorPickers(st.players || []);
     $("cfg-bot-intel").value = c.bot_intelligence || "smart";
     const cv = Number(c.crew_vision ?? 1.10);
     const iv = Number(c.impostor_vision ?? 1.35);
@@ -430,8 +466,8 @@ class AmongUsApp {
     $("cfg-confirm-ejects").checked = c.confirm_ejects !== false;
     $("cfg-visual-tasks").checked = c.visual_tasks !== false;
 
-    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
-      $(id).disabled = !isHost;
+    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-imp-pick-2", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
+      $(id).disabled = !isHost || (id === "cfg-imp-pick-2" && Number(c.impostor_count ?? 1) < 2);
     }
     this._renderColorPicker();
   }
@@ -466,6 +502,10 @@ class AmongUsApp {
     const pushCfg = () => {
       $("lbl-total-p").textContent = $("cfg-total-p").value;
       $("lbl-imp-cnt").textContent = $("cfg-imp-cnt").value;
+      const twoImps = Number($("cfg-imp-cnt").value) >= 2;
+      const isHost = !this.state || this.state.host_id === this.state.you_id;
+      $("cfg-imp-pick-2").disabled = !isHost || !twoImps;
+      if ($("row-imp-pick-2")) $("row-imp-pick-2").style.opacity = twoImps ? "1" : "0.48";
       $("lbl-crew-vis").textContent = `${Number($("cfg-crew-vis").value).toFixed(2)}x`;
       $("lbl-imp-vis").textContent = `${Number($("cfg-imp-vis").value).toFixed(2)}x`;
       $("lbl-kill-cd").textContent = `${$("cfg-kill-cd").value}s`;
@@ -479,7 +519,7 @@ class AmongUsApp {
         this._send({ action: "configure", ...this._collectConfig() });
       }
     };
-    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
+    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-imp-pick-2", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
       $(id).addEventListener("input", pushCfg);
       $(id).addEventListener("change", pushCfg);
     }
@@ -999,7 +1039,26 @@ class AmongUsApp {
     $("splash-title").textContent = t("ejectedTitle", ej.ejected_name);
     $("splash-title").className = `splash-title ${ej.was_impostor ? "imp" : "crew"}`;
     $("splash-sub").textContent = ej.text || t("noOneEjected");
-    $("splash-extra").innerHTML = "";
+    const extra = $("splash-extra");
+    extra.innerHTML = "";
+    // Show crisp Vote Tally breakdown chips on the Ejection Screen!
+    const rosterById = Object.fromEntries((st.roster || []).map((p) => [p.id, p]));
+    const counts = ej.vote_counts || {};
+    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    for (const [tid, cnt] of entries) {
+      const chip = document.createElement("div");
+      chip.className = "seat-chip";
+      if (tid === "skip") {
+        chip.style.borderColor = "#f59e0b";
+        chip.innerHTML = `⏭️ <b>${t("skipWord")}</b> · ${t("voteCountWord", cnt)}`;
+      } else {
+        const p = rosterById[tid];
+        const col = p ? (COLOR_HEX[p.color] || "#94a3b8") : "#94a3b8";
+        chip.style.borderColor = tid === ej.ejected_id ? "#ef4444" : "#475569";
+        chip.innerHTML = `<span class="seat-dot" style="background:${col}"></span><b>${p ? p.name : tid}</b> · ${t("voteCountWord", cnt)}`;
+      }
+      extra.appendChild(chip);
+    }
     $("splash-actions").classList.add("hidden");
     $("splash-overlay").classList.remove("hidden");
   }

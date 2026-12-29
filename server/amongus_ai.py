@@ -224,17 +224,22 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
             if random.random() >= glance_forget_chance(intel):
                 b.sightings.append(Sighting(perc_id, perc_name, o_room, now, "cams_seen" if seen_on_cam else "seen"))
 
-    # 2. Spot Dead Bodies (Crewmates report immediately! Impostors ignore or rarely self-report)
+    # 2. Spot Dead Bodies (realistic human pacing — no instant cross-room body report spam!)
     if bot.role == "crewmate" and b.goal_kind != "report":
         for body in room_obj.bodies:
             if body.get("reported"):
                 continue
+            body_age = now - float(body.get("ts", body.get("time", 0.0)))
+            if body_age < 2.2:
+                continue  # Brief natural reaction window so killer can flee/vent
+            if room_obj.sabotage and room_obj.sabotage["kind"] in ("reactor", "o2") and random.random() < 0.45:
+                continue
             d = math.hypot(body["x"] - bot.x, body["y"] - bot.y)
-            if d <= vis_r * 0.92 and has_line_of_sight(bot.x, bot.y, body["x"], body["y"], closed):
+            if d <= vis_r * 0.72 and has_line_of_sight(bot.x, bot.y, body["x"], body["y"], closed):
                 b.goal_kind = "report"
                 b.goal_data = {"body_id": body["id"], "x": body["x"], "y": body["y"]}
                 b.path = find_path(bot.x, bot.y, body["x"], body["y"])
-                b.pause_until = 0.0
+                b.pause_until = now + random.uniform(0.9, 1.8)
                 bot.watching_cams = False
                 break
 
@@ -478,8 +483,8 @@ def _choose_next_bot_goal(room_obj: Any, bot: Any, now: float):
             return
 
     else:
-        # IMPOSTOR BOT: Hunt isolated crewmates OR fake tasks naturally!
-        if now >= bot.kill_cd_until and random.random() < 0.62:
+        # IMPOSTOR BOT: Mix faking tasks & hunting isolated crewmates (don't insta-hunt every second!)
+        if now >= bot.kill_cd_until and random.random() < 0.36:
             targets = [p for p in room_obj.players if p.alive and p.role == "crewmate"]
             if targets:
                 # Pick a crewmate who is relatively isolated from other crewmates!
@@ -567,7 +572,8 @@ def _try_impostor_bot_actions(room_obj: Any, bot: Any, now: float) -> bool:
                 math.hypot(prey.x - c["x"], prey.y - c["y"]) < 220.0 for c in SECURITY_CAMS
             )
             can_strike = (len(witnesses) == 0 and (not on_active_cam or bool(bot.shifted_as_id))) or (bool(bot.shifted_as_id) and len(witnesses) <= 1)
-            if can_strike:
+            # Natural human timing so Impostor bots don't frame-1 insta-kill every cooldown tick
+            if can_strike and random.random() < 0.30:
                 room_obj.execute_kill(bot, prey, now)
                 # After killing: close room doors behind us, OR hop into a nearby vent if unseen, OR flee cleanly!
                 my_room = get_room_at(bot.x, bot.y)
@@ -688,11 +694,12 @@ def init_bots_for_meeting(room_obj: Any, now: float):
         b.vote_at = disc_end + random.uniform(3.0, 12.0)
 
 
-def tick_bots_in_meeting(room_obj: Any, now: float):
+def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
     m = room_obj.meeting
     if not m:
-        return
+        return False
     living_bots = [p for p in room_obj.players if p.alive and p.is_bot]
+    changed = False
 
     for bot in living_bots:
         b: BotBrain = bot.brain
@@ -705,12 +712,14 @@ def tick_bots_in_meeting(room_obj: Any, now: float):
                 room_obj.post_chat(bot, msg_txt.lower(), from_ai=True)
                 b.spoke_count += 1
                 b.next_speak_at = max(b.next_speak_at, now + random.uniform(4.5, 8.0))
+                changed = True
                 continue
 
         if b.spoke_count < 2 and now >= b.next_speak_at and now < m["ends_at"] - 3.0:
             line = _compose_bot_remark(room_obj, bot, now)
             if line:
                 room_obj.post_chat(bot, line.lower(), from_ai=True)
+                changed = True
             b.spoke_count += 1
             b.next_speak_at = now + random.uniform(9.0, 16.0)
 
@@ -718,6 +727,8 @@ def tick_bots_in_meeting(room_obj: Any, now: float):
             target = choose_bot_vote(room_obj, bot, now)
             b.voted = True
             room_obj.cast_vote(bot, target)
+            changed = True
+    return changed
 
 
 def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
