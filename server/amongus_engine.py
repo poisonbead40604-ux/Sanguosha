@@ -315,8 +315,8 @@ class AmongUsRoom:
         n = max(1, len(self.players))
         for idx, p in enumerate(self.players):
             ang = (idx / n) * math.pi * 2.0 - math.pi * 0.5
-            p.x = cx + math.cos(ang) * 122.0
-            p.y = cy + math.sin(ang) * 102.0
+            p.x = cx + math.cos(ang) * 155.0
+            p.y = cy + math.sin(ang) * 135.0
             p.vx = 0.0
             p.vy = 0.0
             p.in_vent = None
@@ -429,9 +429,9 @@ class AmongUsRoom:
             return False
         closed = self.closed_door_rooms(now) if p.alive else set()
         if not p.alive:
-            # Ghosts float smoothly anywhere inside the ship bounds!
-            p.x = max(120.0, min(2690.0, nx))
-            p.y = max(100.0, min(1520.0, ny))
+            # Ghosts float smoothly anywhere inside the Grand Skeld bounds!
+            p.x = max(120.0, min(4440.0, nx))
+            p.y = max(120.0, min(2580.0, ny))
             return True
 
         dx = nx - p.x
@@ -697,10 +697,10 @@ class AmongUsRoom:
             return f"Sabotage cooldown ({int(math.ceil(self.sabotage_cd_until - now))}s)."
 
         if kind == "reactor":
-            self.sabotage = {"kind": "reactor", "ends_at": now + 38.0, "held_by": {}, "fixed_ids": []}
+            self.sabotage = {"kind": "reactor", "ends_at": now + 46.0, "held_by": {}, "fixed_ids": []}
         elif kind == "o2":
             code = "".join(str(random.randint(0, 9)) for _ in range(5))
-            self.sabotage = {"kind": "o2", "ends_at": now + 38.0, "code": code, "fixed_ids": []}
+            self.sabotage = {"kind": "o2", "ends_at": now + 46.0, "code": code, "fixed_ids": []}
         elif kind == "lights":
             # 5 switches: random mix with at least 2 OFF so player has to flip them!
             switches = [random.choice([0, 1]) for _ in range(5)]
@@ -788,7 +788,7 @@ class AmongUsRoom:
             return None
 
         # Emergency Button in Cafeteria
-        if math.hypot(EMERGENCY_BUTTON["x"] - p.x, EMERGENCY_BUTTON["y"] - p.y) > 155.0:
+        if math.hypot(EMERGENCY_BUTTON["x"] - p.x, EMERGENCY_BUTTON["y"] - p.y) > 195.0:
             return "Walk to the Cafeteria Emergency Table!"
         if self.sabotage is not None:
             return "Cannot call Emergency Meeting during an active Sabotage!"

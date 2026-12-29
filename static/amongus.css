@@ -310,6 +310,8 @@ html, body {
 }
 .vote-card:hover:not(.dead) { border-color: var(--cyan); }
 .vote-card.selected { border-color: #4ade80; background: #122a22; }
+.vote-card.imp-partner { border-color: rgba(239, 68, 68, 0.78); background: rgba(127, 29, 29, 0.24); }
+.vote-card.imp-partner.selected { border-color: #4ade80; background: #1d2a22; }
 .vote-card.dead { opacity: 0.42; cursor: not-allowed; }
 .vc-left { display: flex; align-items: center; gap: 9px; }
 .vc-avatar { width: 28px; height: 28px; border-radius: 6px; border: 2px solid #090d16; flex-shrink: 0; position: relative; }
@@ -318,6 +320,13 @@ html, body {
 .vc-tag { font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 3px; background: #0f172a; color: #94a3b8; }
 .vc-tag.voted { background: #166534; color: #bbf7d0; }
 .vc-tag.reporter { background: #9a3412; color: #fed7aa; }
+.vc-tag.imp-partner { background: #991b1b; color: #fecaca; border: 1px solid #ef4444; }
+.meeting-partner-banner {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 7px 11px; background: rgba(127, 29, 29, 0.34);
+  border: 2px solid rgba(239, 68, 68, 0.72); border-radius: 5px;
+  font-size: 12px; font-weight: 800; color: #fecaca;
+}
 
 .chat-pane {
   display: flex; flex-direction: column; background: #0a101d; border: 2px solid #334155; border-radius: 5px; overflow: hidden; max-height: 490px;

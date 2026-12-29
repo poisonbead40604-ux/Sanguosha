@@ -164,12 +164,12 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
     if b.sightings and (now - b.sightings[0].ts) > horizon:
         b.sightings = [s for s in b.sightings if (now - s.ts) <= horizon or s.kind in ("kill", "vent", "shift", "visual_clear")]
 
-    # Determine real vision radius (matches tight authentic Skeld FOV!)
+    # Determine real vision radius (matches way tighter Grand Skeld FOV!)
     lights_out = room_obj.sabotage and room_obj.sabotage["kind"] == "lights"
     if bot.role == "impostor":
-        vis_r = 325.0 * room_obj.config.get("impostor_vision", 1.25)
+        vis_r = 275.0 * room_obj.config.get("impostor_vision", 1.25)
     else:
-        base_v = 100.0 if lights_out else 255.0
+        base_v = 88.0 if lights_out else 205.0
         vis_r = base_v * room_obj.config.get("crew_vision", 1.0)
 
     closed = room_obj.closed_door_rooms(now)
@@ -388,7 +388,7 @@ def tick_bot_gameplay(room_obj: Any, bot: Any, dt: float, now: float):
         if dist < 24.0:
             b.path.pop(0)
         else:
-            spd = 235.0 * room_obj.config.get("player_speed", 1.25)
+            spd = 275.0 * room_obj.config.get("player_speed", 1.25)
             step = min(dist, spd * dt)
             nx = bot.x + (dx / dist) * step
             ny = bot.y + (dy / dist) * step
@@ -412,7 +412,7 @@ def tick_bot_gameplay(room_obj: Any, bot: Any, dt: float, now: float):
                     return
             b.goal_kind = "idle"
         elif b.goal_kind == "emergency":
-            if math.hypot(EMERGENCY_BUTTON["x"] - bot.x, EMERGENCY_BUTTON["y"] - bot.y) < 155.0:
+            if math.hypot(EMERGENCY_BUTTON["x"] - bot.x, EMERGENCY_BUTTON["y"] - bot.y) < 195.0:
                 if not room_obj.sabotage and bot.emergencies_left > 0 and now >= room_obj.emergency_cd_until:
                     room_obj.start_meeting(bot, body=None)
                     return

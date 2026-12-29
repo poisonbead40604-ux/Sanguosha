@@ -40,7 +40,7 @@ class AmongUsApp {
     const savedName = localStorage.getItem("pk_name");
     if (savedName) $("inp-name").value = savedName;
 
-    this.local = { x: 1410, y: 430, facing: 1, moving: false };
+    this.local = { x: 2470, y: 650, facing: 1, moving: false };
     this.keys = new Set();
     this.lastSendTs = 0;
     this.lastStepSfx = 0;
@@ -593,7 +593,7 @@ class AmongUsApp {
     }
 
     // 5. Emergency Meeting Button in Cafeteria
-    if (st.you_alive && Math.hypot(m.emergency.x - x, m.emergency.y - y) < 130) {
+    if (st.you_alive && Math.hypot(m.emergency.x - x, m.emergency.y - y) < 190) {
       return { kind: "emergency", label: "Emergency" };
     }
     return null;
@@ -809,7 +809,18 @@ class AmongUsApp {
     $("splash-sub").textContent = isImp
       ? "Sabotage The Skeld, use Vents, Shapeshift to frame Crewmates, and eliminate everyone before tasks finish!"
       : `There ${nImps > 1 ? `are ${nImps} Impostors` : "is 1 Impostor"} among us. Complete tasks, watch Security Cams & catch liars in chat!`;
-    $("splash-extra").innerHTML = "";
+    const extra = $("splash-extra");
+    extra.innerHTML = "";
+    if (isImp) {
+      const partners = (st.roster || []).filter((p) => p.role === "impostor" && p.id !== st.you_id);
+      for (const pt of partners) {
+        const chip = document.createElement("div");
+        chip.className = "seat-chip";
+        chip.style.borderColor = "#ef4444";
+        chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>🔪 PARTNER: <b style="color:#f87171">${pt.name}</b>`;
+        extra.appendChild(chip);
+      }
+    }
     $("splash-actions").classList.add("hidden");
     $("splash-overlay").classList.remove("hidden");
   }
@@ -822,23 +833,44 @@ class AmongUsApp {
       : `🚨 EMERGENCY MEETING CALLED BY ${m.reporter_name.toUpperCase()}`;
     this._updateMeetingTimer();
 
+    const partnerBanner = $("meeting-partner-banner");
+    if (partnerBanner) {
+      if (st.you_role === "impostor") {
+        const partners = (st.roster || []).filter((p) => p.role === "impostor" && p.id !== st.you_id);
+        partnerBanner.classList.remove("hidden");
+        if (partners.length > 0) {
+          partnerBanner.innerHTML = `<span>🔪 IMPOSTOR PARTNER:</span>` + partners.map((pt) =>
+            `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:4px;background:rgba(15,23,42,0.72);border:1px solid #ef4444;color:#f87171;">
+              <span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>${pt.name}${!pt.alive ? " (DEAD)" : ""}
+            </span>`
+          ).join("");
+        } else {
+          partnerBanner.innerHTML = `<span>🔪 YOU ARE THE SOLO IMPOSTOR — DECEIVE THE CREW</span>`;
+        }
+      } else {
+        partnerBanner.classList.add("hidden");
+      }
+    }
+
     const votedSet = new Set(m.voted_ids || []);
     const grid = $("vote-grid");
     grid.innerHTML = "";
     for (const p of st.roster || []) {
       const card = document.createElement("div");
       const isSel = this.selectedVote === p.id || m.my_vote === p.id;
-      card.className = `vote-card${!p.alive ? " dead" : ""}${isSel ? " selected" : ""}`;
-      const isRedName = st.you_role === "impostor" && p.role === "impostor";
+      const isImpMate = st.you_role === "impostor" && p.role === "impostor";
+      const isPartner = isImpMate && p.id !== st.you_id;
+      card.className = `vote-card${!p.alive ? " dead" : ""}${isImpMate ? " imp-partner" : ""}${isSel ? " selected" : ""}`;
       card.innerHTML = `
         <div class="vc-left">
           <div class="vc-avatar" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></div>
           <div>
-            <div class="vc-name" style="color:${isRedName ? "#f87171" : "#f8fafc"}">${p.name}${p.id === st.you_id ? " (You)" : ""}</div>
+            <div class="vc-name" style="color:${isImpMate ? "#f87171" : "#f8fafc"}">${p.name}${p.id === st.you_id ? " (You)" : ""}</div>
             ${!p.alive ? '<div style="font-size:10px;color:#ef4444;font-weight:800;">DEAD</div>' : ""}
           </div>
         </div>
-        <div style="display:flex; gap:4px;">
+        <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
+          ${isPartner ? '<span class="vc-tag imp-partner">🔪 PARTNER</span>' : (isImpMate ? '<span class="vc-tag imp-partner">🔪 IMP</span>' : "")}
           ${p.id === m.reporter_id ? '<span class="vc-tag reporter">📢</span>' : ""}
           ${votedSet.has(p.id) ? '<span class="vc-tag voted">VOTED</span>' : ""}
         </div>`;
@@ -889,7 +921,18 @@ class AmongUsApp {
     $("splash-title").textContent = ej.ejected_name ? `${ej.ejected_name} EJECTED` : "NO ONE EJECTED";
     $("splash-title").className = `splash-title ${ej.was_impostor ? "imp" : "crew"}`;
     $("splash-sub").textContent = ej.text || "No one was ejected.";
-    $("splash-extra").innerHTML = "";
+    const extra = $("splash-extra");
+    extra.innerHTML = "";
+    if (isImp) {
+      const partners = (st.roster || []).filter((p) => p.role === "impostor" && p.id !== st.you_id);
+      for (const pt of partners) {
+        const chip = document.createElement("div");
+        chip.className = "seat-chip";
+        chip.style.borderColor = "#ef4444";
+        chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[pt.color] || "#ef4444"}"></span>🔪 PARTNER: <b style="color:#f87171">${pt.name}</b>`;
+        extra.appendChild(chip);
+      }
+    }
     $("splash-actions").classList.add("hidden");
     $("splash-overlay").classList.remove("hidden");
   }
@@ -935,7 +978,7 @@ class AmongUsApp {
 
   _isWalkableLocal(x, y) {
     if (!this.mapData) return true;
-    if (!this.state?.you_alive) return x > 120 && x < 2690 && y > 100 && y < 1520;
+    if (!this.state?.you_alive) return x > 120 && x < 4440 && y > 120 && y < 2580;
     const r = 11.5;
     const pts = [[x, y], [x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
     const closed = this.state?.closed_doors || {};
@@ -1069,7 +1112,7 @@ class AmongUsApp {
       if (mag > 0.1) {
         dx /= mag; dy /= mag;
         if (Math.abs(dx) > 0.05) this.local.facing = dx > 0 ? 1 : -1;
-        const spd = 250 * (this.state.config?.player_speed || 1.25);
+        const spd = 285 * (this.state.config?.player_speed || 1.25);
         const nx = this.local.x + dx * spd * dt;
         const ny = this.local.y + dy * spd * dt;
         if (this._isWalkableLocal(nx, this.local.y)) this.local.x = nx;
