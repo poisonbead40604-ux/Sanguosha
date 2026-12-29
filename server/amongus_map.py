@@ -206,13 +206,29 @@ DOOR_GROUPS: dict[str, list[dict[str, Any]]] = {
 }
 ALL_DOORS = [d for group in DOOR_GROUPS.values() for d in group]
 DOOR_ROOM_POS = {
-    "Cafeteria":    (2470, 520),
-    "MedBay":       (1715, 955),
-    "Upper Engine": (910,  475),
-    "Lower Engine": (910,  2125),
-    "Security":     (1215, 1300),
-    "Electrical":   (1730, 1730),
-    "Storage":      (2390, 2020),
+    "Cafeteria":    (2480, 745),
+    "MedBay":       (1735, 965),
+    "Upper Engine": (970,  485),
+    "Lower Engine": (970,  2125),
+    "Security":     (1180, 1265),
+    "Electrical":   (1720, 1920),
+    "Storage":      (2555, 1925),
+}
+ROOM_ROAM_SPOTS: dict[str, tuple[float, float]] = {
+    "Cafeteria":      (2480, 745),
+    "Weapons":        (3485, 485),
+    "O2":             (3255, 1000),
+    "Navigation":     (4215, 1150),
+    "Shields":        (3650, 2030),
+    "Communications": (3020, 2275),
+    "Storage":        (2555, 1925),
+    "Admin":          (3005, 1395),
+    "Electrical":     (1720, 1920),
+    "Lower Engine":   (970,  2125),
+    "Reactor":        (435,  1320),
+    "Security":       (1180, 1265),
+    "Upper Engine":   (970,  485),
+    "MedBay":         (1735, 965),
 }
 
 # =========================================================================
@@ -578,35 +594,50 @@ for _a, _b in WAYPOINT_EDGES:
     WP_ADJ[_b].append((_a, _d))
 
 
+def _segment_walkable(x1: float, y1: float, x2: float, y2: float, radius: float = 14.0) -> bool:
+    dist = math.hypot(x2 - x1, y2 - y1)
+    if dist < 18.0:
+        return True
+    steps = max(3, int(dist / 22.0))
+    for i in range(1, steps):
+        t = i / steps
+        if not is_point_walkable(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius=radius):
+            return False
+    return True
+
+
 def nearest_waypoint(x: float, y: float) -> str:
-    best = "cafe_bot"
-    best_d = 1e9
+    """Prefer the closest waypoint that has a clear walkable straight line (never cuts through tables/walls!)."""
+    best_clear = None
+    best_clear_d = 1e12
+    best_any = "cafe_bot"
+    best_any_d = 1e12
     for wid, (wx, wy, _) in WAYPOINTS.items():
         d = (x - wx) ** 2 + (y - wy) ** 2
-        if d < best_d:
-            best_d = d
-            best = wid
-    return best
+        if d < best_any_d:
+            best_any_d = d
+            best_any = wid
+        if d < best_clear_d and d < 360000.0 and _segment_walkable(x, y, wx, wy, radius=12.0):
+            best_clear_d = d
+            best_clear = wid
+    return best_clear if best_clear is not None else best_any
 
 
 def find_path(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, float]]:
-    """Fast A* path through Grand Skeld corridors so bots glide cleanly through vestibules & doorways."""
-    if has_line_of_sight(x1, y1, x2, y2):
-        # Also verify midpoints don't cross low non-LOS obstacles like tables
-        steps = max(4, int(math.hypot(x2 - x1, y2 - y1) / 28.0))
-        clear = True
-        for i in range(1, steps):
-            t = i / steps
-            if not is_point_walkable(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, radius=14.0):
-                clear = False
-                break
-        if clear:
-            return [(x2, y2)]
+    """Fast A* path through Grand Skeld corridors so bots glide cleanly around every table, crate & doorway."""
+    # Never target an unwalkable spot (like inside a table or wall!)
+    if not is_point_walkable(x2, y2, radius=14.0):
+        gw = WAYPOINTS[nearest_waypoint(x2, y2)]
+        x2, y2 = gw[0], gw[1]
+
+    if _segment_walkable(x1, y1, x2, y2, radius=14.0):
+        return [(x2, y2)]
 
     start = nearest_waypoint(x1, y1)
     goal = nearest_waypoint(x2, y2)
     if start == goal:
-        return [(WAYPOINTS[goal][0], WAYPOINTS[goal][1]), (x2, y2)]
+        wx, wy, _ = WAYPOINTS[goal]
+        return [(wx, wy), (x2, y2)]
 
     gx, gy, _ = WAYPOINTS[goal]
     pq: list[tuple[float, float, str]] = [(0.0, 0.0, start)]
@@ -629,7 +660,7 @@ def find_path(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, f
                 heapq.heappush(pq, (ng + h, ng, nb))
 
     if goal not in came:
-        return [(x2, y2)]
+        return [(WAYPOINTS[start][0], WAYPOINTS[start][1])]
 
     chain: list[str] = []
     cur: str | None = goal
@@ -638,9 +669,10 @@ def find_path(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, f
         cur = came[cur]
     chain.reverse()
     pts = [(WAYPOINTS[w][0], WAYPOINTS[w][1]) for w in chain]
-    if len(pts) > 1 and math.hypot(pts[0][0] - x1, pts[0][1] - y1) < 65:
+    if len(pts) > 1 and math.hypot(pts[0][0] - x1, pts[0][1] - y1) < 55 and _segment_walkable(x1, y1, pts[1][0], pts[1][1], radius=14.0):
         pts.pop(0)
-    pts.append((x2, y2))
+    if math.hypot(pts[-1][0] - x2, pts[-1][1] - y2) > 22.0:
+        pts.append((x2, y2))
     return pts
 
 
