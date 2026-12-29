@@ -329,7 +329,10 @@ async def ws_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
             action = data.get("action")
 
             if action == "create_room":
@@ -806,7 +809,10 @@ async def ws_manhunt_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
             action = data.get("action")
 
             if action == "ping":
@@ -1069,7 +1075,10 @@ async def ws_duel_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
             action = data.get("action")
 
             if action == "ping":
@@ -1253,7 +1262,10 @@ async def ws_kitchen_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
             action = data.get("action")
 
             if action == "ping":
@@ -1385,6 +1397,35 @@ async def ws_kitchen_endpoint(ws: WebSocket):
 
 # ================= AMONG US · THE SKELD (1:1 EDITION + SMART AI BOTS) =================
 
+AMONGUS_EMPTY_CLEANUP: dict[str, asyncio.Task] = {}
+
+
+def _cancel_amongus_cleanup(code: str):
+    t = AMONGUS_EMPTY_CLEANUP.pop(code, None)
+    if t and not t.done():
+        t.cancel()
+
+
+def _schedule_amongus_cleanup(code: str, delay: float = 180.0):
+    _cancel_amongus_cleanup(code)
+
+    async def _job():
+        try:
+            await asyncio.sleep(delay)
+            if not AMONGUS_CONNS.get(code):
+                r = AMONGUS_ROOMS.pop(code, None)
+                AMONGUS_CONNS.pop(code, None)
+                if r and r._loop_task and not r._loop_task.done():
+                    r._loop_task.cancel()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if AMONGUS_EMPTY_CLEANUP.get(code) is asyncio.current_task():
+                AMONGUS_EMPTY_CLEANUP.pop(code, None)
+
+    AMONGUS_EMPTY_CLEANUP[code] = asyncio.create_task(_job())
+
+
 async def broadcast_amongus(room: AmongUsRoom, include_map: bool = False):
     conns = AMONGUS_CONNS.get(room.code, {})
     for pid, ws in list(conns.items()):
@@ -1450,7 +1491,10 @@ async def ws_amongus_endpoint(ws: WebSocket):
     try:
         while True:
             raw = await ws.receive_text()
-            data = json.loads(raw)
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
             action = data.get("action")
 
             if action == "ping":
@@ -1473,6 +1517,7 @@ async def ws_amongus_endpoint(ws: WebSocket):
                     continue
                 room = target
                 player_id = pid
+                _cancel_amongus_cleanup(code)
                 old_ws = AMONGUS_CONNS.setdefault(code, {}).get(player_id)
                 if old_ws and old_ws is not ws:
                     _stop_manhunt_sender(old_ws)
@@ -1515,6 +1560,7 @@ async def ws_amongus_endpoint(ws: WebSocket):
                     continue
                 room = target
                 player_id = p.id
+                _cancel_amongus_cleanup(code)
                 AMONGUS_CONNS.setdefault(code, {})[player_id] = ws
                 sender.send_reliable(json.dumps(room.snapshot_for(player_id, include_map=True)))
                 await broadcast_amongus(room)
@@ -1537,6 +1583,7 @@ async def ws_amongus_endpoint(ws: WebSocket):
                 room.remove_player(player_id)
                 player_id = None
                 if not conns:
+                    _cancel_amongus_cleanup(room.code)
                     if room._loop_task and not room._loop_task.done():
                         room._loop_task.cancel()
                     AMONGUS_ROOMS.pop(room.code, None)
@@ -1616,9 +1663,9 @@ async def ws_amongus_endpoint(ws: WebSocket):
             conns = AMONGUS_CONNS.get(room.code, {})
             if conns.get(player_id) is ws:
                 conns.pop(player_id, None)
-                if not conns and room.phase == "lobby":
-                    AMONGUS_ROOMS.pop(room.code, None)
-                    AMONGUS_CONNS.pop(room.code, None)
+                if not conns:
+                    # Keep room alive for 3 full minutes so Wi-Fi flickers reconnect with zero progress lost!
+                    _schedule_amongus_cleanup(room.code, 180.0)
 
 
 class NoCacheMiddleware(BaseHTTPMiddleware):

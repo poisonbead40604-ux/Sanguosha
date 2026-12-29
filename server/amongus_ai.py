@@ -164,12 +164,12 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
     if b.sightings and (now - b.sightings[0].ts) > horizon:
         b.sightings = [s for s in b.sightings if (now - s.ts) <= horizon or s.kind in ("kill", "vent", "shift", "visual_clear")]
 
-    # Determine real vision radius (exact same rules as humans!)
+    # Determine real vision radius (matches tight authentic Skeld FOV!)
     lights_out = room_obj.sabotage and room_obj.sabotage["kind"] == "lights"
     if bot.role == "impostor":
-        vis_r = 390.0 * room_obj.config.get("impostor_vision", 1.25)
+        vis_r = 325.0 * room_obj.config.get("impostor_vision", 1.25)
     else:
-        base_v = 115.0 if lights_out else 310.0
+        base_v = 100.0 if lights_out else 255.0
         vis_r = base_v * room_obj.config.get("crew_vision", 1.0)
 
     closed = room_obj.closed_door_rooms(now)
@@ -594,6 +594,29 @@ def _try_impostor_bot_actions(room_obj: Any, bot: Any, now: float) -> bool:
 # MEETING DEDUCTION, CONVERSATIONAL CHAT & REASONED VOTING!
 # =========================================================================
 
+def _short_room(r: str | None) -> str:
+    if not r:
+        return "hall"
+    m = {
+        "Cafeteria": "cafe", "Electrical": "elec", "Navigation": "nav",
+        "Communications": "comms", "Security": "sec", "MedBay": "medbay",
+        "Upper Engine": "upper", "Lower Engine": "lower", "Weapons": "weapons",
+        "Reactor": "reactor", "Storage": "storage", "Admin": "admin",
+        "Shields": "shields", "O2": "o2", "Upper Hall": "upper hall",
+        "West Hall": "west hall", "Lower Hall": "lower hall",
+        "Central Hall": "central hall", "Weapons Hall": "weapons hall",
+        "East Hall": "east hall", "Shields Hall": "shields hall",
+    }
+    return m.get(r, r.lower())
+
+
+def _short_task(r: str | None) -> str:
+    t = FAKE_TASKS_BY_ROOM.get(r or "", "tasks").lower()
+    t = t.replace("empty chute", "trash").replace("download data", "download").replace("clean o2 filter", "o2 filter")
+    t = t.replace("fuel engines", "fuel").replace("fix wiring", "wires").replace("unlock manifolds", "manifolds")
+    return t
+
+
 def init_bots_for_meeting(room_obj: Any, now: float):
     """Initialize every living bot's suspicion table, real/fake alibi, and staggered speaking schedule."""
     body_room = room_obj.meeting.get("body_room")
@@ -601,7 +624,6 @@ def init_bots_for_meeting(room_obj: Any, now: float):
     reporter_id = room_obj.meeting.get("reporter_id")
     living = [p for p in room_obj.players if p.alive]
 
-    # Pick a clean safe-looking room far from the body for Impostor bots to lie about!
     far_rooms = [r for r in FAKE_TASKS_BY_ROOM if r != body_room and r not in ROOM_NEIGHBORS.get(body_room or "", set())]
     if not far_rooms:
         far_rooms = list(FAKE_TASKS_BY_ROOM.keys())
@@ -617,7 +639,6 @@ def init_bots_for_meeting(room_obj: Any, now: float):
         b.pending_replies = []
         b.suspicion = {p.id: 0.0 for p in living if p.id != bot.id}
 
-        # Record bot's own last real room (or fabricate a plausible fake alibi if Impostor!)
         real_room = b.own_history[-1][0] if b.own_history else get_room_at(bot.x, bot.y)
         b.claimed_alibi_room = real_room
         if bot.role == "impostor":
@@ -625,12 +646,11 @@ def init_bots_for_meeting(room_obj: Any, now: float):
         else:
             b.fake_alibi_room = real_room
 
-        # Evaluate personal sightings into evidence scores!
         for pid in b.hard_cleared:
             if pid in b.suspicion:
                 b.suspicion[pid] = -95.0
 
-        # Check recent sightings before the meeting
+        # Fair human-like suspicion weights (being near a room sparks questions, NOT blind instant ejection!)
         for s in b.sightings:
             if s.perceived_id == bot.id or s.perceived_id not in b.suspicion:
                 continue
@@ -641,36 +661,31 @@ def init_bots_for_meeting(room_obj: Any, now: float):
                 b.suspicion[s.perceived_id] += 95.0
             elif s.kind == "shift" and age < 90.0:
                 b.suspicion[s.perceived_id] += 105.0
-            elif body_room and age < 26.0:
+            elif body_room and age < 24.0:
                 if s.room == body_room:
-                    b.suspicion[s.perceived_id] += 48.0 if s.perceived_id != reporter_id else 8.0
+                    b.suspicion[s.perceived_id] += 26.0 if s.perceived_id != reporter_id else 6.0
                 elif s.room in ROOM_NEIGHBORS.get(body_room, set()):
-                    b.suspicion[s.perceived_id] += 22.0
-                else:
-                    # Saw them FAR away from the body right before the meeting -> soft clear!
-                    if age < 14.0:
-                        b.suspicion[s.perceived_id] -= 28.0
+                    b.suspicion[s.perceived_id] += 14.0
+                elif age < 14.0:
+                    b.suspicion[s.perceived_id] -= 24.0
 
-        # Buddy alibi bonus (walking with someone right before the meeting clears them for far kills!)
         for pid, (sec_tog, broom, bts) in b.buddy_time.items():
             if pid in b.suspicion and sec_tog >= 4.0 and (now - bts) < 18.0:
                 if body_room and broom != body_room and broom not in ROOM_NEIGHBORS.get(body_room, set()):
-                    b.suspicion[pid] -= 45.0
+                    b.suspicion[pid] -= 42.0
 
-        # Impostor bots never vote out their fellow impostor teammate unless forced
         if bot.role == "impostor":
             for other in living:
                 if other.role == "impostor" and other.id in b.suspicion:
                     b.suspicion[other.id] = -120.0
 
-        # Stagger speaking & voting times naturally!
         if bot.id == reporter_id:
-            b.next_speak_at = now + random.uniform(1.0, 1.8)
+            b.next_speak_at = now + random.uniform(0.9, 1.6)
         else:
-            b.next_speak_at = now + random.uniform(2.8, 7.5) + (idx % 4) * 1.4
+            b.next_speak_at = now + random.uniform(2.6, 6.8) + (idx % 4) * 1.2
 
         disc_end = room_obj.meeting["voting_starts_at"]
-        b.vote_at = disc_end + random.uniform(2.5, 11.0)
+        b.vote_at = disc_end + random.uniform(3.0, 12.0)
 
 
 def tick_bots_in_meeting(room_obj: Any, now: float):
@@ -682,26 +697,23 @@ def tick_bots_in_meeting(room_obj: Any, now: float):
     for bot in living_bots:
         b: BotBrain = bot.brain
 
-        # 1. Deliver any queued direct replies to human/bot chat!
         if b.pending_replies:
             ready = [item for item in b.pending_replies if now >= item[0]]
             if ready:
                 b.pending_replies = [item for item in b.pending_replies if now < item[0]]
                 _, msg_txt = ready[0]
-                room_obj.post_chat(bot, msg_txt, from_ai=True)
+                room_obj.post_chat(bot, msg_txt.lower(), from_ai=True)
                 b.spoke_count += 1
-                b.next_speak_at = max(b.next_speak_at, now + random.uniform(5.0, 9.0))
+                b.next_speak_at = max(b.next_speak_at, now + random.uniform(4.5, 8.0))
                 continue
 
-        # 2. Scheduled natural meeting commentary (up to 2 organic remarks per meeting)
         if b.spoke_count < 2 and now >= b.next_speak_at and now < m["ends_at"] - 3.0:
             line = _compose_bot_remark(room_obj, bot, now)
             if line:
-                room_obj.post_chat(bot, line, from_ai=True)
+                room_obj.post_chat(bot, line.lower(), from_ai=True)
             b.spoke_count += 1
-            b.next_speak_at = now + random.uniform(9.5, 17.0)
+            b.next_speak_at = now + random.uniform(9.0, 16.0)
 
-        # 3. Cast reasoned vote once voting phase opens!
         if not b.voted and now >= m["voting_starts_at"] and now >= b.vote_at:
             target = choose_bot_vote(room_obj, bot, now)
             b.voted = True
@@ -712,101 +724,115 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
     b: BotBrain = bot.brain
     m = room_obj.meeting
     body_room = m.get("body_room")
-    victim_name = m.get("victim_name")
+    br = _short_room(body_room)
+    victim_name = (m.get("victim_name") or "them").lower()
     reporter_id = m.get("reporter_id")
-    living = [p for p in room_obj.players if p.alive and p.id != bot.id]
 
-    # Case 1: Bot is the REPORTER!
+    # 1. REPORTER opens naturally like a real player!
     if bot.id == reporter_id and b.spoke_count == 0:
         if bot.role == "impostor":
-            # Self-report bluff: blame someone nearby or play confused!
-            scapegoat = _pick_plausible_scapegoat(room_obj, bot, body_room)
-            if scapegoat and random.random() < 0.55:
-                return f"Body in {body_room}! I just walked in and saw {scapegoat.name} heading away from there!"
-            return f"Found {victim_name}'s body in {body_room}! Didn't see who did it — where was everyone?"
+            sg = _pick_plausible_scapegoat(room_obj, bot, body_room)
+            if sg and random.random() < 0.50:
+                return random.choice([
+                    f"{br}, i think i saw {sg.name.lower()} running out",
+                    f"body in {br} saw {sg.name.lower()} near there",
+                ])
+            return random.choice([f"body in {br} anyone near?", f"{br}, walked in and found {victim_name}"])
 
-        # Crewmate reporter with hard witness evidence!
         crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
         if crime:
-            via = " on Security Cams" if "cams" in crime.extra else ""
+            cn = crime.perceived_name.lower()
+            cr = _short_room(crime.room)
+            via = " on cams" if "cams" in crime.extra else ""
             if crime.kind == "kill":
-                return f"IT'S {crime.perceived_name.upper()}! I literally saw {crime.perceived_name} kill {victim_name or 'someone'} in {crime.room}{via}!"
+                return random.choice([f"its {cn}!! literally watched {cn} kill in {cr}{via}", f"vote {cn} i saw them kill in {cr}{via}"])
             if crime.kind == "vent":
-                return f"Emergency! I saw {crime.perceived_name} vent in {crime.room}{via}!"
+                return f"yo {cn} just vented in {cr}{via}"
             if crime.kind == "shift":
-                return f"SHAPESHIFTER! I caught {crime.perceived_name} transforming in {crime.room}{via}!"
+                return f"saw {cn} shapeshift in {cr}{via} vote {cn}"
 
         if body_room:
             near_s = next((s for s in reversed(b.sightings) if s.kind == "seen" and (now - s.ts) < 25.0 and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), None)
             if near_s:
-                return f"Body in {body_room}! I saw {near_s.perceived_name} near {near_s.room} right before I found {victim_name}."
-            return f"Found {victim_name} dead in {body_room}. Nobody else was in the room — where were you guys?"
-        return "Called a meeting to check in — anyone see anything sus?"
+                return f"body in {br}, saw {near_s.perceived_name.lower()} around {_short_room(near_s.room)} right before"
+            return random.choice([f"{br}, didnt see anyone", f"found {victim_name} in {br} where was everyone"])
+        return "called meeting any info?"
 
-    # Case 2: Crewmate bot checks if they have HARD EVIDENCE (saw kill/vent/shift)
+    # 2. CREWMATE shares real memory in casual lowercase gamer style!
     if bot.role == "crewmate" and b.spoke_count == 0:
         crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
         if crime:
-            via = " on Cams" if "cams" in crime.extra else ""
+            cn = crime.perceived_name.lower()
+            cr = _short_room(crime.room)
+            via = " on cams" if "cams" in crime.extra else ""
             if crime.kind == "kill":
-                return f"Hold up — I saw {crime.perceived_name} kill in {crime.room}{via}! Vote {crime.perceived_name}!"
+                return f"bro its {cn} i saw them kill in {cr}{via}"
             if crime.kind == "vent":
-                return f"I watched {crime.perceived_name} hop into a vent in {crime.room}{via}!"
+                return f"wait {cn} vented in {cr}{via}!"
             if crime.kind == "shift":
-                return f"Wait, I literally saw {crime.perceived_name} shapeshift in {crime.room}!"
+                return f"yo i caught {cn} shifting in {cr}"
 
-        # Check for SHAPESHIFTER CONTRADICTION! (If chat accused X, but this bot was WITH X far away!)
+        # Shapeshifter alibi clash check!
         for pid, (sec_tog, broom, bts) in b.buddy_time.items():
             if sec_tog >= 4.0 and (now - bts) < 20.0 and pid in m.get("accused_ids", set()):
                 p_obj = room_obj.get_player(pid)
                 if p_obj and p_obj.alive and body_room and broom != body_room:
                     b.ss_suspected = True
+                    pn = p_obj.name.lower()
                     if room_obj.config.get("shapeshifter_enabled", True):
-                        return f"WAIT A SECOND! {p_obj.name} was literally with me in {broom}! That has to be a Shapeshifter framing {p_obj.name}!"
-                    return f"No way it's {p_obj.name} — they were with me in {broom} the whole time!"
+                        return f"wait nah {pn} was w me in {_short_room(broom)} might be ss"
+                    return f"nah {pn} was with me in {_short_room(broom)} the whole time"
 
-        # Share visual task clear if relevant
         for pid in b.hard_cleared:
             p_obj = room_obj.get_player(pid)
             if p_obj and p_obj.alive and random.random() < 0.45:
-                return f"FYI {p_obj.name} is 100% safe, I watched them do a visual task."
+                return f"{p_obj.name.lower()} did visual task earlier theyre safe"
 
-        # Share where they last saw someone (especially a human or someone near the body!)
         recent_seen = [s for s in reversed(b.sightings) if s.kind in ("seen", "cams_seen") and (now - s.ts) < 35.0]
+        my_r = _short_room(b.claimed_alibi_room)
         if recent_seen:
-            # Prefer mentioning someone near the body room first!
             pick = next((s for s in recent_seen if body_room and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), recent_seen[0])
-            my_r = b.claimed_alibi_room
+            pn = pick.perceived_name.lower()
+            pr = _short_room(pick.room)
             if body_room and (pick.room == body_room or pick.room in ROOM_NEIGHBORS.get(body_room, set())):
-                return f"I was in {my_r}, and I saw {pick.perceived_name} over by {pick.room} right before the meeting. Kinda sus..."
-            return f"I was in {my_r}. Last person I saw was {pick.perceived_name} in {pick.room}."
+                return random.choice([
+                    f"i was in {my_r}, saw {pn} over by {pr} tho",
+                    f"{pn} where were u? i saw u near {pr}",
+                ])
+            return random.choice([
+                f"i was in {my_r}, passed {pn} in {pr}",
+                f"saw {pn} in {pr}, i was doing tasks in {my_r}",
+            ])
 
-        return f"I was doing tasks in {b.claimed_alibi_room}, didn't pass anyone near {body_room or 'there'}."
-
-    # Case 3: Impostor bot blends in with plausible lies & deflections!
-    if bot.role == "impostor" and b.spoke_count == 0:
-        fake_r = b.fake_alibi_room
-        fake_t = FAKE_TASKS_BY_ROOM.get(fake_r, "tasks")
-        accused = list(m.get("accused_ids", set()))
-        if accused and random.random() < 0.50:
-            t_obj = room_obj.get_player(accused[0])
-            if t_obj and t_obj.alive and t_obj.role == "crewmate":
-                return f"I was doing {fake_t} in {fake_r}. Honestly {t_obj.name} does sound pretty sus."
         return random.choice([
-            f"I was in {fake_r} doing {fake_t}. Anyone see who was near {body_room or 'that side'}?",
-            f"I was over at {fake_r} the whole time. Any solid proof or should we skip?",
-            f"Just finished {fake_t} in {fake_r}, didn't see anyone near {body_room or 'the body'}.",
+            f"i was in {my_r} doing {_short_task(b.claimed_alibi_room)}",
+            f"was over in {my_r} didnt see anyone near {br}",
+            f"where?" if not body_room else f"i was in {my_r} nowhere near {br}",
         ])
 
-    # Second remark: summarize voting lean cleanly!
+    # 3. IMPOSTOR blends in with short casual lowercase lies!
+    if bot.role == "impostor" and b.spoke_count == 0:
+        fr = _short_room(b.fake_alibi_room)
+        ft = _short_task(b.fake_alibi_room)
+        accused = list(m.get("accused_ids", set()))
+        if accused and random.random() < 0.45:
+            t_obj = room_obj.get_player(accused[0])
+            if t_obj and t_obj.alive and t_obj.role == "crewmate":
+                return f"i was doing {ft} in {fr}, {t_obj.name.lower()} does seem kinda sus ngl"
+        return random.choice([
+            f"i was in {fr} doing {ft}",
+            f"was in {fr} the whole time, anyone got proof?",
+            f"just did {ft} in {fr}, skip?",
+        ])
+
     if b.spoke_count == 1:
         top_id, top_sc = _top_suspect(b)
-        if top_sc >= 48.0 and top_id:
+        if top_sc >= 54.0 and top_id:
             t_obj = room_obj.get_player(top_id)
             if t_obj and t_obj.alive:
-                return f"I'm voting {t_obj.name} — the evidence lines up."
+                return random.choice([f"im voting {t_obj.name.lower()}", f"yeah voting {t_obj.name.lower()}"])
         if random.random() < 0.45:
-            return "Not enough hard proof yet, I'm leaning Skip so we don't vote out a crewmate."
+            return random.choice(["idk skip?", "no solid proof yet im skipping", "skip on this one?"])
     return None
 
 
@@ -814,7 +840,6 @@ def _pick_plausible_scapegoat(room_obj: Any, imp_bot: Any, body_room: str | None
     candidates = [p for p in room_obj.players if p.alive and p.role == "crewmate" and p.id != imp_bot.id]
     if not candidates:
         return None
-    # Prefer someone who wasn't hard-cleared
     soft = [p for p in candidates if p.id not in imp_bot.brain.hard_cleared]
     return random.choice(soft or candidates)
 
@@ -849,7 +874,7 @@ def _extract_mentioned_room(text_low: str) -> str | None:
 
 
 def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
-    """EVERY message (Human OR Bot!) is read & understood by living bots — drives real conversations & deductions!"""
+    """EVERY message (Human OR Bot!) is understood & replied to properly in casual lowercase gamer chat!"""
     m = room_obj.meeting
     if not m:
         return
@@ -857,13 +882,16 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
     mentioned = _extract_mentioned_players(room_obj, low, speaker.id)
     room_mentioned = _extract_mentioned_room(low)
     body_room = m.get("body_room")
+    br = _short_room(body_room)
+    sp_nm = speaker.name.lower()
 
-    is_accuse = any(w in low for w in ("sus", "vote", "killed", "kill", "vent", "vented", "impostor", "imp", "shifted", "shapeshift", "faked", "lying", "liar", "self", "it's ", "its ", "eject"))
-    is_defend = any(w in low for w in ("safe", "clear", "vouch", "trust", "innocent", "not ", "scanned", "was with", "with me", "alibi", "wasnt", "wasn't", "didn't", "didnt"))
-    is_self_alibi = any(w in low for w in ("i was", "im in", "i'm in", "doing ", "my task", "not me", "trust me", "was with", "i scanned"))
-    is_question = "?" in low or any(w in low for w in ("where", "who", "what happened", "any info", "alibi", "why"))
+    is_accuse = any(w in low for w in ("sus", "vote", "killed", "kill", "vent", "vented", "impostor", "imp", "shifted", "shapeshift", "faked", "lying", "liar", "cap", "self", "it's ", "its ", "eject", "did it"))
+    is_defend = any(w in low for w in ("safe", "clear", "vouch", "trust", "innocent", "not ", "scanned", "was with", "with me", "w me", "alibi", "wasnt", "wasn't", "didn't", "didnt"))
+    is_self_alibi = any(w in low for w in ("i was", "im in", "i'm in", "doing ", "my task", "not me", "trust me", "was with", "w ", "i scanned", "im crew", "i'm crew"))
+    is_question = "?" in low or any(w in low for w in ("where", "who", "what", "why", "proof", "anyone see", "did u", "did you", "u see", "info"))
     is_skip = any(w in low for w in ("skip", "no proof", "dont vote", "don't vote"))
     mentions_ss = any(w in low for w in ("shapeshifter", "shifter", " ss", "ss ", "shifted", "disguise", "framed", "fake "))
+    is_casual = any(w in low for w in ("hi", "yo", "hey", "hello", "lol", "lmao", "bruh", "bro", "ok", "okay", "aight", "bet", "wait", "idk"))
 
     targets = [p for p in mentioned if p.id != speaker.id]
     if is_accuse and targets:
@@ -871,166 +899,222 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             m.setdefault("accused_ids", set()).add(t.id)
 
     living_bots = [p for p in room_obj.players if p.alive and p.is_bot and p.id != speaker.id]
+    random.shuffle(living_bots)
     responders_queued = 0
 
     for bot in living_bots:
         b: BotBrain = bot.brain
-        speaker_cred = 1.0 if speaker.id in b.hard_cleared else (0.75 if not speaker.is_bot else 0.70)
+        speaker_cred = 1.0 if speaker.id in b.hard_cleared else (0.78 if not speaker.is_bot else 0.70)
 
-        # 1. Human or Bot ACCUSED THIS BOT directly! -> Immediately defend (or LIE if Impostor!)
-        if is_accuse and bot in targets and not b.defended_this_meeting:
-            b.defended_this_meeting = True
+        # 1. Direct question TO THIS SPECIFIC BOT ("red where were u?", "blue what task?", "nova did u kill?")
+        if not speaker.is_bot and bot in targets and is_question and not is_accuse and len(b.pending_replies) < 2:
             if bot.role == "impostor":
-                fake_r = b.fake_alibi_room
-                fake_t = FAKE_TASKS_BY_ROOM.get(fake_r, "tasks")
-                reply = random.choice([
-                    f"Bro what?? I was literally doing {fake_t} in {fake_r}! Why are you pushing me, {speaker.name}?",
-                    f"Cap! I wasn't even near {body_room or 'there'}, I was in {fake_r}. {speaker.name} is trying to frame me!",
-                    f"Wait hold on, I was in {fake_r} doing {fake_t}! Could be a Shapeshifter or {speaker.name} is lying!",
-                ])
-                if speaker.id in b.suspicion:
-                    b.suspicion[speaker.id] += 35.0
+                fr = _short_room(b.fake_alibi_room)
+                ft = _short_task(b.fake_alibi_room)
+                reply = random.choice([f"i was in {fr} doing {ft}", f"was doing {ft} in {fr}, didnt see anything"])
             else:
-                real_r = b.claimed_alibi_room
-                task_lbl = b.own_history[-1][1] if b.own_history else "tasks"
-                # Name a real witness if this bot saw someone recently!
+                rr = _short_room(b.claimed_alibi_room)
+                rt = _short_task(b.claimed_alibi_room)
                 buddy = next((s for s in reversed(b.sightings) if s.perceived_id != speaker.id and (now - s.ts) < 28.0), None)
                 if buddy:
-                    reply = f"No it's NOT me! I was in {real_r} ({task_lbl}) — ask {buddy.perceived_name}, I literally saw them in {buddy.room}!"
+                    reply = f"i was in {rr} doing {rt}, saw {buddy.perceived_name.lower()} in {_short_room(buddy.room)}"
                 else:
-                    reply = f"Wait what?! I'm Crewmate, I was just in {real_r} doing {task_lbl}! Don't throw the vote on me!"
-            b.pending_replies.append((now + random.uniform(0.9, 1.8), reply))
+                    reply = f"was in {rr} doing {rt}"
+            b.pending_replies.append((now + random.uniform(0.7, 1.4), reply))
             responders_queued += 1
             continue
 
-        # 2. Speaker claimed their OWN location ("I was in MedBay" / "I was with Blue") -> CROSS-CHECK AGAINST MEMORY!
+        # 2. Human or Bot ACCUSED THIS BOT directly -> Defend or LIE (allows multi-turn back-and-forth!)
+        if is_accuse and bot in targets and len(b.pending_replies) < 2:
+            if not b.defended_this_meeting or not speaker.is_bot:
+                b.defended_this_meeting = True
+                if bot.role == "impostor":
+                    fr = _short_room(b.fake_alibi_room)
+                    ft = _short_task(b.fake_alibi_room)
+                    reply = random.choice([
+                        f"bro what i was literally in {fr} doing {ft}",
+                        f"cap i wasnt even near {br}, why u pushing me {sp_nm}",
+                        f"nah thats cap i was in {fr}, u acting kinda sus {sp_nm}",
+                        f"wait could be ss? i was literally in {fr} the whole time",
+                    ])
+                    if speaker.id in b.suspicion:
+                        b.suspicion[speaker.id] += 28.0
+                else:
+                    rr = _short_room(b.claimed_alibi_room)
+                    rt = _short_task(b.claimed_alibi_room)
+                    buddy = next((s for s in reversed(b.sightings) if s.perceived_id != speaker.id and (now - s.ts) < 28.0), None)
+                    if buddy:
+                        reply = random.choice([
+                            f"bro its not me i was in {rr} ask {buddy.perceived_name.lower()}",
+                            f"nah i was doing {rt} in {rr}, {buddy.perceived_name.lower()} saw me",
+                        ])
+                    else:
+                        reply = random.choice([
+                            f"wait what im crewmate i was in {rr} doing {rt}",
+                            f"nah bro dont throw i was literally in {rr}",
+                        ])
+                b.pending_replies.append((now + random.uniform(0.8, 1.6), reply))
+                responders_queued += 1
+                continue
+
+        # 3. Human asked "anyone see <player>?" or "where was <player>?" -> Bots check memory!
+        if not speaker.is_bot and targets and ("see" in low or "saw" in low or "where" in low) and bot not in targets and responders_queued < 2:
+            t = targets[0]
+            last_t = next((s for s in reversed(b.sightings) if s.perceived_id == t.id and (now - s.ts) < 40.0), None)
+            if last_t and bot.role == "crewmate":
+                b.pending_replies.append((now + random.uniform(0.8, 1.6), f"yeah i saw {t.name.lower()} in {_short_room(last_t.room)}"))
+                responders_queued += 1
+                continue
+
+        # 4. Human gave their OWN alibi ("i was in medbay", "i was with blue") -> CROSS-CHECK MEMORY!
         if is_self_alibi and not speaker.is_bot:
             if room_mentioned:
-                # Check where this bot ACTUALLY saw the human recently!
-                last_s = next((s for s in reversed(b.sightings) if s.perceived_id == speaker.id and (now - s.ts) < 28.0), None)
+                last_s = next((s for s in reversed(b.sightings) if s.perceived_id == speaker.id and (now - s.ts) < 30.0), None)
                 if last_s:
+                    lr = _short_room(last_s.room)
+                    mr = _short_room(room_mentioned)
                     if last_s.room == room_mentioned or last_s.room in ROOM_NEIGHBORS.get(room_mentioned, set()):
                         if speaker.id in b.suspicion:
                             b.suspicion[speaker.id] -= 26.0
-                        if responders_queued < 2 and bot.role == "crewmate":
-                            b.pending_replies.append((now + random.uniform(1.1, 2.2), f"Can confirm! I actually saw {speaker.name} in {last_s.room} right before the meeting."))
+                        if responders_queued < 1 and bot.role == "crewmate":
+                            b.pending_replies.append((now + random.uniform(0.9, 1.8), f"yeah true i saw {sp_nm} in {lr}"))
                             responders_queued += 1
                     else:
-                        # CAUGHT IN A LIE!!
                         if speaker.id in b.suspicion:
-                            b.suspicion[speaker.id] += 55.0 if (body_room and last_s.room == body_room) else 36.0
-                        if responders_queued < 2 and bot.role == "crewmate":
-                            b.pending_replies.append((now + random.uniform(1.0, 2.0), f"WAIT A MINUTE {speaker.name}, you're lying!! I literally saw you in {last_s.room}, NOT {room_mentioned}!"))
+                            b.suspicion[speaker.id] += 54.0 if (body_room and last_s.room == body_room) else 34.0
+                        if responders_queued < 1 and bot.role == "crewmate":
+                            b.pending_replies.append((now + random.uniform(0.9, 1.7), f"nah ur lying {sp_nm} i literally saw u in {lr} not {mr}"))
                             responders_queued += 1
-            if bot in targets and ("with " in low or "vouch" in low):
+                elif responders_queued < 1 and random.random() < 0.35:
+                    b.pending_replies.append((now + random.uniform(1.1, 2.0), f"aight i didnt see u in {_short_room(room_mentioned)} but ok"))
+                    responders_queued += 1
+            if bot in targets and ("with" in low or "w " in low or "vouch" in low):
                 bt = b.buddy_time.get(speaker.id)
-                if bt and bt[0] >= 2.5 and (now - bt[2]) < 24.0:
+                if bt and bt[0] >= 2.2 and (now - bt[2]) < 26.0:
                     if speaker.id in b.suspicion:
-                        b.suspicion[speaker.id] -= 32.0
+                        b.suspicion[speaker.id] -= 34.0
                     if responders_queued < 2:
-                        b.pending_replies.append((now + random.uniform(1.0, 1.9), f"Yeah I can vouch for {speaker.name}, we were together in {bt[1]}!"))
+                        b.pending_replies.append((now + random.uniform(0.8, 1.6), f"yeah i can vouch for {sp_nm} we were in {_short_room(bt[1])}"))
                         responders_queued += 1
                 elif responders_queued < 2 and bot.role == "crewmate":
                     if speaker.id in b.suspicion:
-                        b.suspicion[speaker.id] += 30.0
-                    b.pending_replies.append((now + random.uniform(1.0, 1.9), f"Huh? You were NOT with me, {speaker.name}! I was in {b.claimed_alibi_room}!"))
+                        b.suspicion[speaker.id] += 32.0
+                    b.pending_replies.append((now + random.uniform(0.8, 1.6), f"huh?? u were not w me {sp_nm} i was in {_short_room(b.claimed_alibi_room)}"))
                     responders_queued += 1
 
-        # 3. Speaker accused ANOTHER player -> weigh accusation against own memory & hard clears!
+        # 5. Speaker accused ANOTHER player -> weigh accusation + react naturally!
         if is_accuse and targets:
             for t in targets:
                 if t.id not in b.suspicion:
                     continue
                 if t.id in b.hard_cleared:
-                    # Contradicts a visual task clear!
                     if not speaker.is_bot and responders_queued < 2 and bot.role == "crewmate":
-                        b.pending_replies.append((now + random.uniform(1.2, 2.3), f"Hold on {speaker.name}, {t.name} is hard-cleared! I watched them do a visual task earlier."))
+                        b.pending_replies.append((now + random.uniform(0.9, 1.8), f"nah {t.name.lower()} is clear i watched them do a visual task"))
                         responders_queued += 1
                     continue
-                delta = (36.0 if ("kill" in low or "vent" in low or "shift" in low) else 20.0) * speaker_cred
-                # Reduce if bot has buddy alibi for target (Shapeshifter awareness!)
+                delta = (34.0 if ("kill" in low or "vent" in low or "shift" in low) else 18.0) * speaker_cred
                 bt = b.buddy_time.get(t.id)
                 if bt and bt[0] >= 4.0 and (now - bt[2]) < 20.0 and body_room and bt[1] != body_room:
                     b.ss_suspected = True
                     delta *= 0.25
                     if not speaker.is_bot and responders_queued < 2 and bot.role == "crewmate":
-                        b.pending_replies.append((now + random.uniform(1.2, 2.3), f"Wait, {t.name} was with me in {bt[1]}! If you saw {t.name}, it might be a Shapeshifter!"))
+                        b.pending_replies.append((now + random.uniform(1.0, 1.9), f"wait {t.name.lower()} was w me in {_short_room(bt[1])} could be ss"))
                         responders_queued += 1
                 b.suspicion[t.id] += delta
-                if not speaker.is_bot and responders_queued < 1 and delta >= 22.0 and random.random() < 0.55:
+                if not speaker.is_bot and responders_queued < 1 and delta >= 16.0 and random.random() < 0.60:
                     if bot.role == "impostor" and t.role == "impostor":
-                        b.pending_replies.append((now + random.uniform(1.3, 2.4), f"Are you sure it's {t.name}? Could easily be a Shapeshifter, don't rush it."))
+                        b.pending_replies.append((now + random.uniform(1.0, 2.0), f"u sure its {t.name.lower()}? might be ss"))
                     else:
-                        b.pending_replies.append((now + random.uniform(1.3, 2.4), f"Good call {speaker.name} — {t.name} is looking pretty sus to me too."))
+                        b.pending_replies.append((now + random.uniform(1.0, 2.0), random.choice([f"wait u saw {t.name.lower()}? ok voting {t.name.lower()}", f"yeah {t.name.lower()} kinda sus ngl"])))
                     responders_queued += 1
 
-        # 4. Speaker DEFENDED a teammate -> acknowledge vouch & adjust suspicion!
+        # 6. Speaker DEFENDED someone -> acknowledge & adjust suspicion!
         if is_defend and targets and not is_accuse:
             for t in targets:
                 if t.id in b.suspicion:
                     b.suspicion[t.id] -= 22.0 * speaker_cred
-                    if not speaker.is_bot and responders_queued < 1 and random.random() < 0.65:
-                        if b.suspicion[t.id] > 60.0:
-                            b.pending_replies.append((now + random.uniform(1.1, 2.0), f"Sorry {speaker.name}, I literally saw {t.name} do it — unless it was a Shapeshifter!"))
+                    if not speaker.is_bot and responders_queued < 1 and random.random() < 0.70:
+                        if b.suspicion[t.id] > 65.0:
+                            b.pending_replies.append((now + random.uniform(0.9, 1.8), f"nah {sp_nm} i literally saw {t.name.lower()} do it unless ss"))
                         else:
-                            b.pending_replies.append((now + random.uniform(1.1, 2.0), f"Okay, if you're vouching for {t.name} I'll trust them for now."))
+                            b.pending_replies.append((now + random.uniform(0.9, 1.8), f"ok if u vouch for {t.name.lower()} ill hold off"))
                         responders_queued += 1
 
-        # 5. Speaker asked a question ("where?", "who?", "any info?") -> helpful bot answers!
+        # 7. General questions ("where?", "who?", "proof?", "why?") -> ALWAYS give a real answer!
         if is_question and not speaker.is_bot and responders_queued < 1:
             if "where" in low and body_room:
-                b.pending_replies.append((now + random.uniform(0.8, 1.5), f"Body was in {body_room}! I was over in {b.fake_alibi_room if bot.role == 'impostor' else b.claimed_alibi_room}."))
+                my_loc = _short_room(b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room)
+                b.pending_replies.append((now + random.uniform(0.7, 1.3), f"body was in {br}, i was in {my_loc}"))
                 responders_queued += 1
-            elif ("who" in low or "sus" in low or "info" in low):
+            elif "why" in low or "proof" in low:
                 top_id, top_sc = _top_suspect(b)
-                if top_id and top_sc >= 30.0:
+                if top_id and top_sc >= 28.0:
+                    t_obj = room_obj.get_player(top_id)
+                    last_s = next((s for s in reversed(b.sightings) if s.perceived_id == top_id), None)
+                    if t_obj and last_s:
+                        b.pending_replies.append((now + random.uniform(0.8, 1.6), f"saw {t_obj.name.lower()} around {_short_room(last_s.room)} right before"))
+                    else:
+                        b.pending_replies.append((now + random.uniform(0.8, 1.6), "just vibes ngl nobody else had an alibi"))
+                    responders_queued += 1
+                else:
+                    b.pending_replies.append((now + random.uniform(0.8, 1.5), "no hard proof yet thats why im thinking skip"))
+                    responders_queued += 1
+            elif "who" in low or "sus" in low or "info" in low:
+                top_id, top_sc = _top_suspect(b)
+                if top_id and top_sc >= 26.0:
                     t_obj = room_obj.get_player(top_id)
                     if t_obj and t_obj.alive:
-                        b.pending_replies.append((now + random.uniform(1.0, 1.9), f"Right now I'm mostly eyeing {t_obj.name}, haven't cleared them yet."))
+                        b.pending_replies.append((now + random.uniform(0.8, 1.6), f"kinda eyeing {t_obj.name.lower()} rn tbh"))
                         responders_queued += 1
                 else:
                     last_s = next((s for s in reversed(b.sightings) if (now - s.ts) < 35.0), None)
                     if last_s:
-                        b.pending_replies.append((now + random.uniform(1.0, 1.9), f"Not sure yet — I saw {last_s.perceived_name} in {last_s.room} before the meeting."))
+                        b.pending_replies.append((now + random.uniform(0.8, 1.6), f"idk yet saw {last_s.perceived_name.lower()} in {_short_room(last_s.room)}"))
                         responders_queued += 1
 
-        # 6. Shapeshifter or Skip callouts
+        # 8. Shapeshifter / Skip / Casual acknowledgement!
         if mentions_ss:
             b.ss_suspected = True
+            if not speaker.is_bot and responders_queued < 1:
+                b.pending_replies.append((now + random.uniform(0.9, 1.7), "true ss is on so careful voting without alibi"))
+                responders_queued += 1
         if is_skip and not speaker.is_bot:
             for pid in list(b.suspicion.keys()):
-                if b.suspicion[pid] < 75.0:
-                    b.suspicion[pid] -= 10.0
+                if b.suspicion[pid] < 78.0:
+                    b.suspicion[pid] -= 12.0
+            if responders_queued < 1:
+                b.pending_replies.append((now + random.uniform(0.8, 1.6), random.choice(["yeah skip", "aight skipping", "bet skip"])))
+                responders_queued += 1
+        elif is_casual and not speaker.is_bot and responders_queued < 1 and not is_accuse and not is_defend and not is_question:
+            b.pending_replies.append((now + random.uniform(0.9, 1.7), random.choice(["fr", "yeah idk whos imp yet", "stay grouped next round maybe", "watch cams if u finish tasks"])))
+            responders_queued += 1
 
 
 def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
-    """Smart, evidence-based vote decision! Returns player_id or 'skip'."""
+    """Smart, fair evidence-based vote decision — skips on weak proof instead of throwing Round 1!"""
     b: BotBrain = bot.brain
     living = [p for p in room_obj.players if p.alive and p.id != bot.id]
     if not living:
         return "skip"
 
-    # Impostor bot strategy: pile on framed crewmate if crewmates are voting someone, else skip!
     if bot.role == "impostor":
-        # Check current votes cast so far by crewmates
         tally: dict[str, int] = {}
-        for voter_id, target_id in room_obj.meeting.get("votes", {}).items():
+        for _, target_id in room_obj.meeting.get("votes", {}).items():
             if target_id != "skip":
                 t_obj = room_obj.get_player(target_id)
                 if t_obj and t_obj.role == "crewmate":
                     tally[target_id] = tally.get(target_id, 0) + 1
         if tally:
             best_t = max(tally.items(), key=lambda kv: kv[1])[0]
-            if tally[best_t] >= 1 and random.random() < 0.78:
+            if tally[best_t] >= 2 and random.random() < 0.78:
                 return best_t
         top_id, top_sc = _top_suspect(b)
-        if top_id and top_sc >= 35.0:
+        if top_id and top_sc >= 46.0:
             t_obj = room_obj.get_player(top_id)
             if t_obj and t_obj.role == "crewmate":
                 return top_id
         return "skip"
 
-    # Crewmate bot strategy: vote top suspect ONLY if suspicion clears evidence threshold!
     scored = sorted(
         [(p.id, b.suspicion.get(p.id, 0.0) + random.uniform(-4.0, 4.0)) for p in living],
         key=lambda kv: -kv[1],
@@ -1038,8 +1122,8 @@ def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
     top_id, top_sc = scored[0]
     second_sc = scored[1][1] if len(scored) > 1 else -50.0
 
-    # Higher bar when Shapeshifter framing is suspected so bots don't recklessly eject an alibi'd crewmate!
-    threshold = 56.0 if b.ss_suspected else 38.0
-    if top_sc >= threshold and (top_sc - second_sc >= 12.0 or top_sc >= 85.0):
+    # Fair voting discipline: requires real evidence (>=54) or Shapeshifter-proof certainty (>=68)!
+    threshold = 68.0 if b.ss_suspected else 54.0
+    if top_sc >= threshold and (top_sc - second_sc >= 14.0 or top_sc >= 88.0):
         return top_id
     return "skip"

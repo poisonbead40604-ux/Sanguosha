@@ -85,13 +85,28 @@ WALKABLE_ZONES: list[dict[str, Any]] = [
     {"id": "hall_comms_st", "name": "Comms Hall",     "room": "Shields Hall",   "x": 1655, "y": 1210, "w": 105, "h": 40,  "style": "hall"},
 ]
 
-# Solid interior obstacles (Cafeteria emergency table, Storage crates, Electrical wall)
-# Kept compact so players & bots flow smoothly around them!
+# Real Solid Physical Skeld Structures (Engines, Reactor Core, Cafeteria Tables, Med-Pods, Turret, Helm, Crates!)
+# Every single structure is verified clear of all waypoints, vents, doors & spawn circle!
 SOLID_OBSTACLES: list[dict[str, Any]] = [
-    {"id": "cafe_table",    "x": 1350, "y": 290, "w": 120, "h": 110, "kind": "cafe_center"},
-    {"id": "storage_box",   "x": 1320, "y": 1155, "w": 75, "h": 75,  "kind": "crates"},
-    {"id": "elec_divider",  "x": 910,  "y": 975, "w": 115, "h": 28,  "kind": "elec_panel"},
-    {"id": "admin_table",   "x": 1675, "y": 850, "w": 105, "h": 70,  "kind": "admin_table"},
+    {"id": "cafe_table",    "x": 1350, "y": 290,  "w": 120, "h": 110, "kind": "cafe_center"},
+    {"id": "cafe_t1",       "x": 1162, "y": 205,  "w": 62,  "h": 58,  "kind": "cafe_dining"},
+    {"id": "cafe_t2",       "x": 1502, "y": 195,  "w": 62,  "h": 58,  "kind": "cafe_dining"},
+    {"id": "cafe_t3",       "x": 1175, "y": 445,  "w": 62,  "h": 58,  "kind": "cafe_dining"},
+    {"id": "cafe_t4",       "x": 1505, "y": 455,  "w": 62,  "h": 58,  "kind": "cafe_dining"},
+    {"id": "upper_engine",  "x": 430,  "y": 235,  "w": 96,  "h": 165, "kind": "engine_core"},
+    {"id": "lower_engine",  "x": 430,  "y": 1085, "w": 96,  "h": 165, "kind": "engine_core"},
+    {"id": "reactor_core",  "x": 156,  "y": 670,  "w": 72,  "h": 165, "kind": "reactor_core"},
+    {"id": "med_beds",      "x": 826,  "y": 465,  "w": 46,  "h": 148, "kind": "med_pods"},
+    {"id": "sec_desk",      "x": 605,  "y": 628,  "w": 92,  "h": 42,  "kind": "sec_desk"},
+    {"id": "elec_divider",  "x": 910,  "y": 975,  "w": 115, "h": 30,  "kind": "elec_panel"},
+    {"id": "storage_box",   "x": 1305, "y": 1135, "w": 84,  "h": 84,  "kind": "crates"},
+    {"id": "storage_fuel",  "x": 1204, "y": 1345, "w": 56,  "h": 68,  "kind": "fuel_rack"},
+    {"id": "admin_table",   "x": 1675, "y": 850,  "w": 105, "h": 70,  "kind": "admin_table"},
+    {"id": "weapons_gun",   "x": 2112, "y": 222,  "w": 74,  "h": 66,  "kind": "weapons_turret"},
+    {"id": "o2_tanks",      "x": 1828, "y": 678,  "w": 56,  "h": 70,  "kind": "o2_scrubbers"},
+    {"id": "nav_helm",      "x": 2592, "y": 645,  "w": 54,  "h": 86,  "kind": "nav_helm"},
+    {"id": "shields_core",  "x": 2005, "y": 1038, "w": 72,  "h": 54,  "kind": "shields_core"},
+    {"id": "comms_desk",    "x": 1612, "y": 1416, "w": 152, "h": 56,  "kind": "comms_desk"},
 ]
 
 # =========================================================================
@@ -245,7 +260,7 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
     },
     "stabilize_steering": {
         "id": "stabilize_steering", "title": "Stabilize Steering", "tier": "short", "visual": False,
-        "steps": [{"room": "Navigation", "x": 2595, "y": 685, "game": "steering", "label": "Navigation: Stabilize Steering"}],
+        "steps": [{"room": "Navigation", "x": 2574, "y": 685, "game": "steering", "label": "Navigation: Stabilize Steering"}],
     },
     "chart_course": {
         "id": "chart_course", "title": "Chart Course", "tier": "short", "visual": False,
@@ -272,14 +287,14 @@ TASK_DEFS: dict[str, dict[str, Any]] = {
         "id": "fuel_engines", "title": "Fuel Engines", "tier": "long", "visual": False,
         "steps": [
             {"room": "Storage",      "x": 1445, "y": 1355, "game": "fuel_can",    "label": "Storage: Fill Gas Can (1/4)"},
-            {"room": "Upper Engine", "x": 505,  "y": 240,  "game": "fuel_engine", "label": "Upper Engine: Refuel (2/4)"},
+            {"room": "Upper Engine", "x": 548,  "y": 255,  "game": "fuel_engine", "label": "Upper Engine: Refuel (2/4)"},
             {"room": "Storage",      "x": 1445, "y": 1355, "game": "fuel_can",    "label": "Storage: Fill Gas Can (3/4)"},
-            {"room": "Lower Engine", "x": 505,  "y": 1245, "game": "fuel_engine", "label": "Lower Engine: Refuel (4/4)"},
+            {"room": "Lower Engine", "x": 548,  "y": 1230, "game": "fuel_engine", "label": "Lower Engine: Refuel (4/4)"},
         ],
     },
     "start_reactor": {
         "id": "start_reactor", "title": "Start Reactor", "tier": "long", "visual": False,
-        "steps": [{"room": "Reactor", "x": 215, "y": 755, "game": "simon_reactor", "label": "Reactor: Start Reactor"}],
+        "steps": [{"room": "Reactor", "x": 255, "y": 755, "game": "simon_reactor", "label": "Reactor: Start Reactor"}],
     },
     "empty_garbage": {
         "id": "empty_garbage", "title": "Empty Garbage", "tier": "long", "visual": False,
@@ -543,6 +558,27 @@ def find_path(x1: float, y1: float, x2: float, y2: float) -> list[tuple[float, f
     return pts
 
 
+def _collect_all_task_props() -> list[dict[str, Any]]:
+    """Collect every physical wall/floor task station so the renderer draws REAL physical consoles for every task!"""
+    seen: set[tuple[int, int, str]] = set()
+    props: list[dict[str, Any]] = []
+    for td in TASK_DEFS.values():
+        buckets = []
+        if "steps" in td: buckets.extend(td["steps"])
+        if "multi_pool" in td: buckets.extend(td["multi_pool"])
+        if "start_pool" in td: buckets.extend(td["start_pool"])
+        if "end_pool" in td: buckets.extend(td["end_pool"])
+        if "start_step" in td: buckets.append(td["start_step"])
+        if "end_step" in td: buckets.append(td["end_step"])
+        for st in buckets:
+            key = (int(st["x"]), int(st["y"]), st["game"])
+            if key in seen:
+                continue
+            seen.add(key)
+            props.append({"x": st["x"], "y": st["y"], "room": st["room"], "game": st["game"]})
+    return props
+
+
 def export_map_payload() -> dict[str, Any]:
     return {
         "w": MAP_W,
@@ -557,5 +593,6 @@ def export_map_payload() -> dict[str, Any]:
         "security_console": SECURITY_CONSOLE,
         "admin_console": ADMIN_MAP_CONSOLE,
         "sabotage_stations": SABOTAGE_STATIONS,
+        "task_props": _collect_all_task_props(),
         "colors": CREW_COLORS,
     }

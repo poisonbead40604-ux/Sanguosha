@@ -101,7 +101,7 @@
             <span>IMPOSTORS <strong id="lbl-imp-cnt">1</strong></span>
             <select id="cfg-imp-cnt" class="au-select">
               <option value="1" selected>1 Impostor</option>
-              <option value="2">2 Impostors (6+ Players)</option>
+              <option value="2">2 Impostors (7+ Players)</option>
             </select>
           </label>
           <label class="set-row">
@@ -180,7 +180,10 @@
       </div>
 
       <div class="hud-center-top">
-        <div id="hud-room-pill" class="room-pill">CAFETERIA</div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <div id="hud-room-pill" class="room-pill">CAFETERIA</div>
+          <div id="hud-alive-pill" class="room-pill" style="font-size:12px; color:#93c5fd;">👥 8/8 ALIVE</div>
+        </div>
         <div id="hud-sab-banner" class="sab-alert-banner hidden">⚠️ REACTOR MELTDOWN — 35s</div>
       </div>
 
@@ -302,13 +305,13 @@
           <div class="chat-pane">
             <div id="chat-log" class="chat-log"></div>
             <div class="quick-chat-bar" id="quick-chat-bar">
-              <button type="button" class="qc-btn" data-qc="Where was the body?">Where?</button>
-              <button type="button" class="qc-btn" data-qc="Any info? Who is sus?">Who sus?</button>
-              <button type="button" class="qc-btn" data-qc="Could be a Shapeshifter!">Shapeshifter?</button>
-              <button type="button" class="qc-btn" data-qc="Not enough proof, let's skip.">Skip?</button>
+              <button type="button" class="qc-btn" data-qc="where">where</button>
+              <button type="button" class="qc-btn" data-qc="who sus">who sus</button>
+              <button type="button" class="qc-btn" data-qc="might be ss">might be ss</button>
+              <button type="button" class="qc-btn" data-qc="skip?">skip?</button>
             </div>
             <form id="chat-form" class="chat-form">
-              <input id="chat-input" class="au-input" type="text" maxlength="160" placeholder="Talk to the bots! e.g. 'Red sus', 'I was in MedBay'..." />
+              <input id="chat-input" class="au-input" type="text" maxlength="160" placeholder="talk to bots... e.g. 'red where were u', 'blue sus', 'skip'" />
               <button type="submit" class="au-btn cyan">Send</button>
             </form>
           </div>

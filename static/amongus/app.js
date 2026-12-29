@@ -29,6 +29,10 @@ class AmongUsApp {
     this.renderer = new SkeldRenderer(this.canvas);
     this.ws = null;
     this.keepalive = null;
+    this.reconnectTimer = null;
+    this.reconnectAttempt = 0;
+    this.intentionalLeave = false;
+    this.lastMsgAt = performance.now();
     this.state = null;
     this.mapData = null;
 
@@ -60,8 +64,10 @@ class AmongUsApp {
     requestAnimationFrame((t) => this._loop(t));
   }
 
-  // ==================== NETWORKING ====================
+  // ==================== NETWORKING (BULLETPROOF AUTO-RECONNECT) ====================
   _connect(onOpen) {
+    this.intentionalLeave = false;
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) { onOpen(); return; }
     if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
       this.ws.addEventListener("open", () => onOpen(), { once: true });
@@ -71,34 +77,72 @@ class AmongUsApp {
     const ws = new WebSocket(`${proto}//${location.host}/ws/amongus`);
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.reconnectAttempt = 0;
+      this.lastMsgAt = performance.now();
       if (this.keepalive) clearInterval(this.keepalive);
       this.keepalive = setInterval(() => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ action: "ping" }));
-      }, 10000);
+        if (!this.ws || this.ws !== ws) return;
+        const idleMs = performance.now() - this.lastMsgAt;
+        if (idleMs > 19000) {
+          // Half-open dead Wi-Fi socket detected -> force clean reconnect!
+          try { ws.close(); } catch (_) {}
+          return;
+        }
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ action: "ping" })); } catch (_) {}
+        }
+      }, 6500);
       onOpen();
     };
     ws.onmessage = (ev) => {
+      this.lastMsgAt = performance.now();
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "pong") return;
         if (msg.type === "au_state") this._onFullState(msg);
         else if (msg.type === "au_pos") this._onFastPos(msg);
-        else if (msg.type === "error") this._toast(msg.message || "Error", true);
+        else if (msg.type === "error") {
+          this._toast(msg.message || "Error", true);
+          if (msg.message === "Room expired.") {
+            this.intentionalLeave = true;
+            this.state = null;
+            this._closeAllModals();
+            $("lobby-join-box").classList.remove("hidden");
+            $("lobby-room-box").classList.add("hidden");
+            $("lobby-overlay").classList.remove("hidden");
+            $("game-hud").classList.add("hidden");
+            $("meeting-modal").classList.add("hidden");
+            $("splash-overlay").classList.add("hidden");
+          }
+        }
       } catch (_) {}
+    };
+    ws.onerror = () => {
+      try { ws.close(); } catch (_) {}
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
       if (this.keepalive) { clearInterval(this.keepalive); this.keepalive = null; }
-      if (this.state && this.state.code && this.state.you_id) {
+      if (!this.intentionalLeave && this.state && this.state.code && this.state.you_id) {
         const sc = this.state.code, sp = this.state.you_id;
-        setTimeout(() => this._connect(() => this._send({ action: "rejoin_room", code: sc, player_id: sp })), 900);
+        const delay = Math.min(3000, 450 * Math.pow(1.45, Math.min(this.reconnectAttempt, 6)));
+        this.reconnectAttempt += 1;
+        this._toast("reconnecting...", false, 1.8);
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (this.intentionalLeave || !this.state) return;
+          this._connect(() => this._send({ action: "rejoin_room", code: sc, player_id: sp }));
+        }, delay);
       }
     };
   }
 
   _send(obj) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try { this.ws.send(JSON.stringify(obj)); } catch (_) {}
+    }
   }
 
   _onFullState(st) {
@@ -389,8 +433,11 @@ class AmongUsApp {
     });
     $("btn-start-game").addEventListener("click", () => this._send({ action: "start_match" }));
     const leaveAll = () => {
+      this.intentionalLeave = true;
+      if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
       this._send({ action: "leave_room" });
       if (this.ws) { try { this.ws.close(); } catch (_) {} this.ws = null; }
+      if (this.keepalive) { clearInterval(this.keepalive); this.keepalive = null; }
       this.state = null;
       this._closeAllModals();
       $("lobby-join-box").classList.remove("hidden");
@@ -400,6 +447,21 @@ class AmongUsApp {
       $("meeting-modal").classList.add("hidden");
       $("splash-overlay").classList.add("hidden");
     };
+    // Instant sync / reconnect if user switches browser tabs or Wi-Fi comes back!
+    window.addEventListener("online", () => {
+      if (!this.intentionalLeave && this.state?.code && this.state?.you_id && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+        this._connect(() => this._send({ action: "rejoin_room", code: this.state.code, player_id: this.state.you_id }));
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.state?.code && this.state?.you_id) {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this._send({ action: "sync_state" });
+        } else if (!this.intentionalLeave) {
+          this._connect(() => this._send({ action: "rejoin_room", code: this.state.code, player_id: this.state.you_id }));
+        }
+      }
+    });
     $("btn-leave-lobby").addEventListener("click", leaveAll);
     $("btn-hud-leave").addEventListener("click", leaveAll);
     $("btn-play-again").addEventListener("click", () => this._send({ action: "return_lobby" }));
@@ -911,6 +973,12 @@ class AmongUsApp {
     $("hud-task-pct").textContent = `${pct}%`;
     $("hud-task-fill").style.width = `${pct}%`;
     $("hud-room-pill").textContent = this._getCurrentRoomName();
+    const alivePill = $("hud-alive-pill");
+    if (alivePill) {
+      const aliveCnt = (st.players || []).filter((p) => p.alive).length;
+      const totCnt = (st.players || []).length;
+      alivePill.textContent = `👥 ${aliveCnt}/${totCnt} ALIVE`;
+    }
 
     const sabEl = $("hud-sab-banner");
     if (st.sabotage) {

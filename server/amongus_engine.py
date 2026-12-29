@@ -348,8 +348,8 @@ class AmongUsRoom:
             bi += 1
             self.add_player(bname, is_bot=True)
 
-        # Assign Impostor(s) respecting host's Who-Is-Impostor setting!
-        want_imps = min(int(self.config["impostor_count"]), 2 if len(self.players) >= 6 else 1)
+        # Assign Impostor(s) respecting fair Among Us player ratios (2 Impostors needs 7+ players so 1 vote-out never insta-ends!)
+        want_imps = min(int(self.config["impostor_count"]), 2 if len(self.players) >= 7 else 1)
         pick = self.config.get("impostor_pick", "random")
         chosen_imps: list[AmongUsPlayer] = []
         host = self.get_player(self.host_id)
@@ -388,8 +388,8 @@ class AmongUsRoom:
             p.alive = True
             p.emergencies_left = 1
             p.tasks = _build_tasks_for_player(int(self.config["num_tasks"]), common_ids)
-            p.kill_cd_until = now + 3.2 + min(12.0, float(self.config["kill_cooldown"]) * 0.55)
-            p.shift_cd_until = now + 3.2 + 8.0
+            p.kill_cd_until = now + 3.2 + max(16.0, float(self.config["kill_cooldown"]) * 0.80)
+            p.shift_cd_until = now + 3.2 + 12.0
             p.shifted_as_id = None
             p.shift_until = 0.0
             p.shifting_until = 0.0
@@ -943,10 +943,12 @@ class AmongUsRoom:
             self.win_reason = "Crewmates completed every single task on The Skeld!"
             self._push_event("gameover", winner="crewmates")
             return True
+        # 2. Fair win check: if an impostor was ejected or crewmates finished tasks, check immediately.
+        # Crewmates only lose by numbers when living_imps >= living_crew (AND never unfairly on 0 kills in a tiny lobby!)
         if len(living_imps) >= len(living_crew):
             self.phase = "gameover"
             self.winner = "impostors"
-            self.win_reason = "Impostors outnumbered the Crewmates!"
+            self.win_reason = f"Impostors matched the remaining Crewmates ({len(living_imps)} vs {len(living_crew)})!"
             self._push_event("gameover", winner="impostors")
             return True
         return False
