@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AMONG US · The Skeld — Wreavo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/amongus.css" />
+</head>
+<body>
+  <!-- Fullscreen 2.5D Skeld Canvas -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- ================= BIG AMONG US LOBBY (SPACE CREWMATES BACKDROP) ================= -->
+  <div id="lobby-overlay" class="au-lobby">
+    <header class="au-topbar">
+      <div class="au-brand">
+        <a href="/" class="au-btn sm" style="text-decoration:none;">← WREAVO</a>
+        <div>
+          <div class="au-logo-pill">AMONG US</div>
+          <div class="au-sub">THE SKELD · 1:1 EDITION WITH SMART AI BOTS</div>
+        </div>
+      </div>
+      <div class="au-top-actions">
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:800; color:#cbd5e1;">
+          GRAPHICS:
+          <select id="sel-gfx-lobby" class="au-select" style="width:auto; padding:6px 10px; font-size:12px;">
+            <option value="potato">🥔 Potato</option>
+            <option value="low">📉 Low</option>
+            <option value="medium" selected>⚖️ Medium</option>
+            <option value="high">✨ High</option>
+            <option value="extreme">🔥 Extreme</option>
+          </select>
+        </label>
+        <button id="btn-mute-lobby" type="button" class="au-btn sm">🔊 Sound</button>
+      </div>
+    </header>
+
+    <main class="au-lobby-main">
+      <!-- LEFT COLUMN: Player Profile, Color Picker & Room Controls -->
+      <div class="au-card">
+        <div class="au-card-title">
+          <span>CREWMATE SETUP</span>
+          <span style="font-size:11px; color:#94a3b8;">SOLO + BOTS OR ONLINE</span>
+        </div>
+
+        <label class="set-row" style="margin-bottom:12px;">
+          <span>YOUR NAME</span>
+          <input id="inp-name" class="au-input" type="text" maxlength="16" value="Wreavo" placeholder="Wreavo" />
+        </label>
+
+        <div class="set-row" style="margin-bottom:14px;">
+          <span>SUIT COLOR</span>
+          <div id="color-grid" class="color-grid"></div>
+        </div>
+
+        <!-- Step 1: Quick Play / Create / Join -->
+        <div id="lobby-join-box" style="display:flex; flex-direction:column; gap:10px;">
+          <button id="btn-quick-play" type="button" class="au-btn primary lg">▶ PLAY NOW WITH SMART BOTS</button>
+          <button id="btn-create-room" type="button" class="au-btn cyan">CREATE MULTIPLAYER LOBBY</button>
+          <div style="display:flex; gap:8px;">
+            <input id="inp-code" class="au-input" type="text" maxlength="5" placeholder="ROOM CODE" style="text-transform:uppercase; font-family:'JetBrains Mono',monospace;" />
+            <button id="btn-join-room" type="button" class="au-btn" style="white-space:nowrap;">JOIN ROOM</button>
+          </div>
+        </div>
+
+        <!-- Step 2: Inside Room Lobby -->
+        <div id="lobby-room-box" class="hidden">
+          <div class="room-banner">
+            <div>
+              <div style="font-size:10px; font-weight:800; color:#94a3b8; letter-spacing:0.12em;">ROOM CODE</div>
+              <div id="room-code-val" class="room-code-big">----</div>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <button id="btn-copy-code" type="button" class="au-btn sm cyan">Copy</button>
+              <button id="btn-leave-lobby" type="button" class="au-btn sm danger">Leave</button>
+            </div>
+          </div>
+          <div style="font-size:11px; font-weight:800; color:#94a3b8; letter-spacing:0.08em;">PLAYERS IN LOBBY (EMPTY SLOTS AUTO-FILL WITH SMART BOTS)</div>
+          <div id="lobby-seats" class="seat-chips"></div>
+          <button id="btn-start-game" type="button" class="au-btn primary lg" style="margin-top:10px;">▶ LAUNCH THE SKELD</button>
+          <div id="lobby-wait-msg" class="hidden" style="text-align:center; color:#94a3b8; font-weight:700; margin-top:10px;">Waiting for host to launch...</div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: Full Authentic Among Us Host Rules & Bot AI Settings -->
+      <div class="au-card">
+        <div class="au-card-title">
+          <span>MATCH RULES &amp; SMART BOT SETTINGS</span>
+          <span style="font-size:11px; color:#4ade80;">1:1 SKELD · VENTS · CAMS · SHAPESHIFTER</span>
+        </div>
+
+        <div class="settings-grid">
+          <label class="set-row">
+            <span>TOTAL PLAYERS (WITH BOTS) <strong id="lbl-total-p">8</strong></span>
+            <input id="cfg-total-p" type="range" min="4" max="10" step="1" value="8" />
+          </label>
+          <label class="set-row">
+            <span>IMPOSTORS <strong id="lbl-imp-cnt">1</strong></span>
+            <select id="cfg-imp-cnt" class="au-select">
+              <option value="1" selected>1 Impostor</option>
+              <option value="2">2 Impostors (6+ Players)</option>
+            </select>
+          </label>
+          <label class="set-row">
+            <span>WHO IS THE IMPOSTOR?</span>
+            <select id="cfg-imp-pick" class="au-select">
+              <option value="random" selected>Random (Classic)</option>
+              <option value="host_imp">Force ME as Impostor</option>
+              <option value="host_crew">Force ME as Crewmate</option>
+            </select>
+          </label>
+          <label class="set-row">
+            <span>BOT INTELLIGENCE</span>
+            <select id="cfg-bot-intel" class="au-select">
+              <option value="casual">Casual (Chill Memory)</option>
+              <option value="smart" selected>Smart (Balanced Human Memory)</option>
+              <option value="detective">Detective (Sharp Alibi Checks)</option>
+            </select>
+          </label>
+          <label class="set-row">
+            <span>KILL COOLDOWN <strong id="lbl-kill-cd">22.5s</strong></span>
+            <input id="cfg-kill-cd" type="range" min="10" max="45" step="2.5" value="22.5" />
+          </label>
+          <label class="set-row">
+            <span>KILL DISTANCE</span>
+            <select id="cfg-kill-dist" class="au-select">
+              <option value="short">Short</option>
+              <option value="medium" selected>Medium</option>
+              <option value="long">Long</option>
+            </select>
+          </label>
+          <label class="set-row">
+            <span>PLAYER SPEED <strong id="lbl-speed">1.25x</strong></span>
+            <input id="cfg-speed" type="range" min="0.75" max="2.0" step="0.25" value="1.25" />
+          </label>
+          <label class="set-row">
+            <span>TASKS PER CREWMATE <strong id="lbl-tasks">5</strong></span>
+            <input id="cfg-tasks" type="range" min="3" max="8" step="1" value="5" />
+          </label>
+          <label class="set-row">
+            <span>SHAPESHIFT DURATION <strong id="lbl-sh-dur">25s</strong></span>
+            <input id="cfg-sh-dur" type="range" min="15" max="45" step="5" value="25" />
+          </label>
+          <label class="set-row">
+            <span>SHAPESHIFT COOLDOWN <strong id="lbl-sh-cd">22s</strong></span>
+            <input id="cfg-sh-cd" type="range" min="12" max="40" step="2" value="22" />
+          </label>
+          <label class="set-row">
+            <span>DISCUSSION TIME <strong id="lbl-disc">20s</strong></span>
+            <input id="cfg-disc" type="range" min="10" max="60" step="5" value="20" />
+          </label>
+          <label class="set-row">
+            <span>VOTING TIME <strong id="lbl-vote">45s</strong></span>
+            <input id="cfg-vote" type="range" min="20" max="120" step="5" value="45" />
+          </label>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:12px;">
+          <label class="set-check"><input id="cfg-shapeshifter" type="checkbox" checked /> 🧬 Shapeshifter</label>
+          <label class="set-check"><input id="cfg-confirm-ejects" type="checkbox" checked /> 🛰️ Confirm Ejects</label>
+          <label class="set-check"><input id="cfg-visual-tasks" type="checkbox" checked /> 🩺 Visual Tasks</label>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ================= BIG AUTHENTIC IN-GAME HUD ================= -->
+  <div id="game-hud" class="au-hud hidden">
+    <div class="hud-top-bar">
+      <div class="task-bar-wrap">
+        <div class="task-bar-head">
+          <span>TOTAL TASKS COMPLETED</span>
+          <span id="hud-task-pct">0%</span>
+        </div>
+        <div class="task-bar-track"><div id="hud-task-fill" class="task-bar-fill"></div></div>
+        <div id="hud-task-list" class="task-checklist"></div>
+      </div>
+
+      <div class="hud-center-top">
+        <div id="hud-room-pill" class="room-pill">CAFETERIA</div>
+        <div id="hud-sab-banner" class="sab-alert-banner hidden">⚠️ REACTOR MELTDOWN — 35s</div>
+      </div>
+
+      <div class="hud-right-tools">
+        <select id="sel-gfx-hud" class="au-select" style="width:auto; padding:6px 9px; font-size:12px;" title="Live Graphics Quality">
+          <option value="potato">🥔 Potato</option>
+          <option value="low">📉 Low</option>
+          <option value="medium">⚖️ Medium</option>
+          <option value="high">✨ High</option>
+          <option value="extreme">🔥 Extreme</option>
+        </select>
+        <button id="btn-hud-map" type="button" class="au-btn sm cyan">🗺️ Map [Tab]</button>
+        <button id="btn-mute-hud" type="button" class="au-btn sm">🔊</button>
+        <button id="btn-hud-leave" type="button" class="au-btn sm danger">Leave</button>
+      </div>
+    </div>
+
+    <div class="hud-bottom-left">
+      <div id="hud-role-chip" class="role-chip crew">CREWMATE</div>
+      <div style="font-size:11px; font-weight:700; color:#cbd5e1; background:rgba(10,15,26,0.78); padding:4px 9px; border-radius:4px;">
+        WASD Move · <b>E</b> Use · <b>R</b> Report · <b>Tab</b> Map
+      </div>
+    </div>
+
+    <div id="hud-toast" class="hud-toast hidden"></div>
+
+    <!-- Iconic Big Bottom-Right Action Buttons -->
+    <div class="hud-actions">
+      <button id="btn-act-sab" type="button" class="act-btn sab hidden">
+        <span class="act-key">M</span><span class="act-ico">⚡</span><span class="act-lbl">Sabotage</span>
+      </button>
+      <button id="btn-act-shift" type="button" class="act-btn shift hidden">
+        <span class="act-key">F</span><span class="act-ico">🧬</span><span class="act-lbl" id="lbl-act-shift">Shift</span>
+        <div id="cd-act-shift" class="act-cd hidden">22</div>
+      </button>
+      <button id="btn-act-vent" type="button" class="act-btn vent hidden">
+        <span class="act-key">V</span><span class="act-ico">🕳️</span><span class="act-lbl" id="lbl-act-vent">Vent</span>
+      </button>
+      <button id="btn-act-kill" type="button" class="act-btn kill hidden">
+        <span class="act-key">Q</span><span class="act-ico">🔪</span><span class="act-lbl">Kill</span>
+        <div id="cd-act-kill" class="act-cd hidden">22</div>
+      </button>
+      <button id="btn-act-report" type="button" class="act-btn report" disabled>
+        <span class="act-key">R</span><span class="act-ico">📢</span><span class="act-lbl">Report</span>
+      </button>
+      <button id="btn-act-use" type="button" class="act-btn use" disabled>
+        <span class="act-key">E</span><span class="act-ico">🔧</span><span class="act-lbl" id="lbl-act-use">Use</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ================= TASK / SABOTAGE FIX MODAL ================= -->
+  <div id="task-modal" class="au-modal-bg hidden">
+    <div class="au-modal">
+      <div class="au-modal-head">
+        <span id="task-modal-title">TASK CONSOLE</span>
+        <button id="btn-close-task" type="button" class="au-btn sm danger">✕ Close</button>
+      </div>
+      <div id="task-modal-body" class="au-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ================= FULL SKELD MAP / SABOTAGE / ADMIN RADAR MODAL ================= -->
+  <div id="map-modal" class="au-modal-bg hidden">
+    <div class="au-modal wide">
+      <div class="au-modal-head">
+        <span id="map-modal-title">🗺️ THE SKELD — SHIP MAP</span>
+        <button id="btn-close-map" type="button" class="au-btn sm">✕ Close [Tab]</button>
+      </div>
+      <div class="au-modal-body">
+        <canvas id="skeld-map-canvas" class="skeld-map-canvas" width="960" height="565"></canvas>
+        <div id="sabotage-controls" class="sab-btn-grid hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= LIVE 4-CAMERA SECURITY MONITOR MODAL ================= -->
+  <div id="cams-modal" class="au-modal-bg hidden">
+    <div class="au-modal wide">
+      <div class="au-modal-head">
+        <span>📹 SECURITY CAMERAS — LIVE FEED (HALLWAY LIGHTS BLINKING RED)</span>
+        <button id="btn-close-cams" type="button" class="au-btn sm danger">✕ Exit Cams</button>
+      </div>
+      <div class="au-modal-body">
+        <canvas id="cams-canvas" class="skeld-map-canvas" width="960" height="540"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= SHAPESHIFTER DISGUISE WHEEL MODAL ================= -->
+  <div id="shift-modal" class="au-modal-bg hidden">
+    <div class="au-modal">
+      <div class="au-modal-head">
+        <span>🧬 SHAPESHIFT — CHOOSE DISGUISE TARGET</span>
+        <button id="btn-close-shift" type="button" class="au-btn sm">✕ Cancel</button>
+      </div>
+      <div class="au-modal-body">
+        <div id="shift-wheel" class="shift-wheel"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= EMERGENCY / BODY MEETING TABLET (VOTING + SMART BOT CHAT!) ================= -->
+  <div id="meeting-modal" class="au-modal-bg hidden">
+    <div class="au-modal wide">
+      <div class="au-modal-head">
+        <span id="meeting-title">🚨 EMERGENCY MEETING</span>
+        <span id="meeting-timer" style="font-family:'JetBrains Mono',monospace; color:#facc15;">DISCUSSION: 20s</span>
+      </div>
+      <div class="au-modal-body">
+        <div class="meeting-layout">
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div id="vote-grid" class="vote-grid"></div>
+            <div style="display:flex; gap:10px; align-items:center; margin-top:auto;">
+              <button id="btn-skip-vote" type="button" class="au-btn amber" style="flex:1;">⏭️ SKIP VOTE</button>
+              <button id="btn-confirm-vote" type="button" class="au-btn primary hidden" style="flex:1;">✅ CONFIRM VOTE</button>
+            </div>
+          </div>
+          <div class="chat-pane">
+            <div id="chat-log" class="chat-log"></div>
+            <div class="quick-chat-bar" id="quick-chat-bar">
+              <button type="button" class="qc-btn" data-qc="Where was the body?">Where?</button>
+              <button type="button" class="qc-btn" data-qc="Any info? Who is sus?">Who sus?</button>
+              <button type="button" class="qc-btn" data-qc="Could be a Shapeshifter!">Shapeshifter?</button>
+              <button type="button" class="qc-btn" data-qc="Not enough proof, let's skip.">Skip?</button>
+            </div>
+            <form id="chat-form" class="chat-form">
+              <input id="chat-input" class="au-input" type="text" maxlength="160" placeholder="Talk to the bots! e.g. 'Red sus', 'I was in MedBay'..." />
+              <button type="submit" class="au-btn cyan">Send</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ROLE REVEAL / EJECTION / VICTORY SPLASH ================= -->
+  <div id="splash-overlay" class="au-fullscreen-splash hidden">
+    <div id="splash-title" class="splash-title crew">CREWMATE</div>
+    <div id="splash-sub" class="splash-sub">There is 1 Impostor among us.</div>
+    <div id="splash-extra" style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:8px;"></div>
+    <div id="splash-actions" class="hidden" style="display:flex; gap:12px; margin-top:16px;">
+      <button id="btn-play-again" type="button" class="au-btn primary lg" style="width:auto;">▶ BACK TO LOBBY</button>
+      <a href="/" class="au-btn lg" style="width:auto; text-decoration:none;">← HOME</a>
+    </div>
+  </div>
+
+  <script type="module" src="/static/amongus/app.js"></script>
+</body>
+</html>

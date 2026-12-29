@@ -1,0 +1,1039 @@
+// =========================================================================
+// AMONG US · THE SKELD — CLIENT APPLICATION (1:1 EDITION + SMART AI BOTS)
+// =========================================================================
+import { SkeldRenderer, GFX_PRESETS } from "./renderer.js";
+import { mountTaskMiniGame, mountSabotageFixPanel } from "./tasks.js";
+import { sfx } from "./sfx.js";
+
+const $ = (id) => document.getElementById(id);
+
+const CREW_COLORS = [
+  { id: "red",    name: "Red",    hex: "#c51111" },
+  { id: "blue",   name: "Blue",   hex: "#132ed1" },
+  { id: "green",  name: "Green",  hex: "#117f2d" },
+  { id: "pink",   name: "Pink",   hex: "#ed54ba" },
+  { id: "orange", name: "Orange", hex: "#ef7d0d" },
+  { id: "yellow", name: "Yellow", hex: "#f5f557" },
+  { id: "black",  name: "Black",  hex: "#3f474e" },
+  { id: "white",  name: "White",  hex: "#d6e0f0" },
+  { id: "purple", name: "Purple", hex: "#6b2fbb" },
+  { id: "brown",  name: "Brown",  hex: "#71491e" },
+  { id: "cyan",   name: "Cyan",   hex: "#38fedc" },
+  { id: "lime",   name: "Lime",   hex: "#50ef39" },
+];
+const COLOR_HEX = Object.fromEntries(CREW_COLORS.map((c) => [c.id, c.hex]));
+
+class AmongUsApp {
+  constructor() {
+    this.canvas = $("game-canvas");
+    this.renderer = new SkeldRenderer(this.canvas);
+    this.ws = null;
+    this.keepalive = null;
+    this.state = null;
+    this.mapData = null;
+
+    this.myColor = localStorage.getItem("au_color") || "red";
+    const savedName = localStorage.getItem("pk_name");
+    if (savedName) $("inp-name").value = savedName;
+
+    this.local = { x: 1410, y: 430, facing: 1, moving: false };
+    this.keys = new Set();
+    this.lastSendTs = 0;
+    this.lastStepSfx = 0;
+    this.seenEvents = new Set();
+    this.lastChatCount = 0;
+    this.selectedVote = null;
+    this.toastUntil = 0;
+
+    // Active modal controllers
+    this.activeModal = null; // "task" | "sab_fix" | "map" | "sab_map" | "admin" | "cams" | "shift"
+    this.taskCleanup = null;
+    this.sabPanelCtrl = null;
+    this.activeSabStation = null;
+
+    this._syncGfxSelectors();
+    this._renderColorPicker();
+    this._wireUI();
+    this._wireInput();
+
+    this.prevTime = performance.now();
+    requestAnimationFrame((t) => this._loop(t));
+  }
+
+  // ==================== NETWORKING ====================
+  _connect(onOpen) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) { onOpen(); return; }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      this.ws.addEventListener("open", () => onOpen(), { once: true });
+      return;
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws/amongus`);
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.keepalive) clearInterval(this.keepalive);
+      this.keepalive = setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ action: "ping" }));
+      }, 10000);
+      onOpen();
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "pong") return;
+        if (msg.type === "au_state") this._onFullState(msg);
+        else if (msg.type === "au_pos") this._onFastPos(msg);
+        else if (msg.type === "error") this._toast(msg.message || "Error", true);
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (this.keepalive) { clearInterval(this.keepalive); this.keepalive = null; }
+      if (this.state && this.state.code && this.state.you_id) {
+        const sc = this.state.code, sp = this.state.you_id;
+        setTimeout(() => this._connect(() => this._send({ action: "rejoin_room", code: sc, player_id: sp })), 900);
+      }
+    };
+  }
+
+  _send(obj) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
+  }
+
+  _onFullState(st) {
+    const prevPhase = this.state?.phase;
+    this.state = st;
+    if (st.map) {
+      this.mapData = st.map;
+      this.renderer.setMapData(st.map);
+    }
+    const me = (st.players || []).find((p) => p.id === st.you_id);
+    if (me && (prevPhase !== "playing" || Math.hypot(me.x - this.local.x, me.y - this.local.y) > 220 || st.you_in_vent)) {
+      this.local.x = me.x;
+      this.local.y = me.y;
+    }
+
+    this._handleEvents(st.events || []);
+
+    // Close open task/map modals if phase changed to meeting/ejecting/gameover!
+    if (st.phase !== "playing" && this.activeModal) {
+      this._closeAllModals();
+    }
+
+    $("lobby-overlay").classList.toggle("hidden", st.phase !== "lobby");
+    $("game-hud").classList.toggle("hidden", st.phase !== "playing");
+    $("meeting-modal").classList.toggle("hidden", st.phase !== "meeting");
+
+    if (st.phase === "lobby") {
+      $("splash-overlay").classList.add("hidden");
+      this._renderLobby(st);
+    } else if (st.phase === "intro") {
+      this._renderRoleIntro(st);
+    } else if (st.phase === "playing") {
+      $("splash-overlay").classList.add("hidden");
+      this._renderTaskChecklist(st);
+      if (this.activeModal === "sab_fix" && this.sabPanelCtrl) this.sabPanelCtrl.update(st.sabotage);
+    } else if (st.phase === "meeting") {
+      $("splash-overlay").classList.add("hidden");
+      if (prevPhase !== "meeting") {
+        this.selectedVote = null;
+        this.lastChatCount = 0;
+        sfx.meetingHorn();
+      }
+      this._renderMeeting(st);
+    } else if (st.phase === "ejecting") {
+      if (prevPhase !== "ejecting") sfx.eject();
+      this._renderEjection(st);
+    } else if (st.phase === "gameover") {
+      if (prevPhase !== "gameover") {
+        const iWon = (st.winner === "crewmates" && st.you_role === "crewmate") || (st.winner === "impostors" && st.you_role === "impostor");
+        sfx.victory(iWon);
+      }
+      this._renderGameOver(st);
+    }
+  }
+
+  _onFastPos(msg) {
+    if (!this.state) return;
+    if (msg.phase && msg.phase !== this.state.phase) {
+      this._send({ action: "sync_state" });
+      return;
+    }
+    this.state.players = msg.players;
+    this.state.bodies = msg.bodies;
+    this.state.shift_evidence = msg.shift_evidence;
+    this.state.closed_doors = msg.closed_doors;
+    this.state.door_cds = msg.door_cds;
+    this.state.sabotage = msg.sabotage;
+    this.state.sabotage_cd = msg.sabotage_cd;
+    this.state.cams_active = msg.cams_active;
+    this.state.admin_counts = msg.admin_counts;
+    this.state.task_done = msg.task_done;
+    this.state.task_total = msg.task_total;
+    this.state.my_kill_cd = msg.my_kill_cd;
+    this.state.my_shift_cd = msg.my_shift_cd;
+    this.state.my_shift_left = msg.my_shift_left;
+    this.state.my_emerg_cd = msg.my_emerg_cd;
+    this._handleEvents(msg.events || []);
+
+    if (this.state.phase === "meeting" && this.state.meeting) {
+      this.state.meeting.time_left = msg.meeting_time_left;
+      this.state.meeting.voting_open = msg.voting_open;
+      this.state.meeting.discussion_left = msg.discussion_left;
+      this._updateMeetingTimer();
+      if (msg.chat_count !== (this.state.meeting.chat || []).length || msg.votes_count !== (this.state.meeting.voted_ids || []).length) {
+        this._send({ action: "sync_state" });
+      }
+    }
+    if (this.activeModal === "sab_fix" && this.sabPanelCtrl) {
+      this.sabPanelCtrl.update(msg.sabotage);
+    }
+  }
+
+  _handleEvents(evs) {
+    for (const ev of evs) {
+      if (this.seenEvents.has(ev.id)) continue;
+      this.seenEvents.add(ev.id);
+      if (ev.kind === "kill") sfx.kill();
+      else if (ev.kind === "vent") sfx.vent();
+      else if (ev.kind === "shift") sfx.shift();
+      else if (ev.kind === "doors_closed") sfx.door();
+      else if (ev.kind === "sabotage") {
+        sfx.sabotageAlarm();
+        this._toast(`⚠️ SABOTAGE: ${(ev.sab_kind || "ALERT").toUpperCase()}!`, true, 3.0);
+      } else if (ev.kind === "sabotage_fixed") {
+        sfx.taskDone();
+        this._toast(`✅ ${(ev.sab_kind || "SABOTAGE").toUpperCase()} FIXED!`, false, 2.4);
+      }
+    }
+  }
+
+  // ==================== LOBBY & SETTINGS UI ====================
+  _syncGfxSelectors() {
+    $("sel-gfx-lobby").value = this.renderer.quality;
+    $("sel-gfx-hud").value = this.renderer.quality;
+  }
+
+  _renderColorPicker() {
+    const el = $("color-grid");
+    const taken = new Set((this.state?.players || []).filter((p) => p.id !== this.state?.you_id).map((p) => p.color));
+    el.innerHTML = "";
+    for (const c of CREW_COLORS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      const isMe = this.myColor === c.id;
+      const isTaken = taken.has(c.id);
+      b.className = `col-swatch${isMe ? " active" : ""}${isTaken ? " taken" : ""}`;
+      b.style.background = c.hex;
+      b.title = c.name;
+      b.addEventListener("click", () => {
+        if (isTaken) return;
+        this.myColor = c.id;
+        localStorage.setItem("au_color", c.id);
+        this._renderColorPicker();
+        if (this.state && this.state.phase === "lobby") {
+          this._send({ action: "set_color", color: c.id });
+        }
+      });
+      el.appendChild(b);
+    }
+  }
+
+  _collectConfig() {
+    return {
+      total_players: Number($("cfg-total-p").value),
+      impostor_count: Number($("cfg-imp-cnt").value),
+      impostor_pick: $("cfg-imp-pick").value,
+      bot_intelligence: $("cfg-bot-intel").value,
+      kill_cooldown: Number($("cfg-kill-cd").value),
+      kill_distance: $("cfg-kill-dist").value,
+      player_speed: Number($("cfg-speed").value),
+      num_tasks: Number($("cfg-tasks").value),
+      shift_duration: Number($("cfg-sh-dur").value),
+      shift_cooldown: Number($("cfg-sh-cd").value),
+      discussion_time: Number($("cfg-disc").value),
+      voting_time: Number($("cfg-vote").value),
+      shapeshifter_enabled: $("cfg-shapeshifter").checked,
+      confirm_ejects: $("cfg-confirm-ejects").checked,
+      visual_tasks: $("cfg-visual-tasks").checked,
+    };
+  }
+
+  _renderLobby(st) {
+    $("lobby-join-box").classList.add("hidden");
+    $("lobby-room-box").classList.remove("hidden");
+    $("room-code-val").textContent = st.code;
+
+    const isHost = st.host_id === st.you_id;
+    $("btn-start-game").classList.toggle("hidden", !isHost);
+    $("lobby-wait-msg").classList.toggle("hidden", isHost);
+
+    const seats = $("lobby-seats");
+    seats.innerHTML = "";
+    for (const p of st.players || []) {
+      const d = document.createElement("div");
+      d.className = "seat-chip";
+      d.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></span>${p.name}${p.id === st.host_id ? " ★" : ""}${p.id === st.you_id ? " (You)" : ""}`;
+      seats.appendChild(d);
+    }
+    const botFill = Math.max(0, (st.config?.total_players || 8) - (st.players || []).length);
+    if (botFill > 0) {
+      const b = document.createElement("div");
+      b.className = "seat-chip";
+      b.style.borderStyle = "dashed"; b.style.color = "#94a3b8";
+      b.textContent = `+ ${botFill} Smart AI Bots on Launch`;
+      seats.appendChild(b);
+    }
+
+    // Update Who-Is-Impostor dropdown with connected human players too!
+    const pickSel = $("cfg-imp-pick");
+    const curPick = st.config?.impostor_pick || "random";
+    pickSel.innerHTML = `
+      <option value="random">Random (Classic)</option>
+      <option value="host_imp">Force ME as Impostor</option>
+      <option value="host_crew">Force ME as Crewmate</option>
+    `;
+    for (const p of st.players || []) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = `Force ${p.name} as Impostor`;
+      pickSel.appendChild(opt);
+    }
+    pickSel.value = curPick;
+
+    // Sync sliders/selects & lock for non-hosts
+    const c = st.config || {};
+    $("cfg-total-p").value = c.total_players ?? 8; $("lbl-total-p").textContent = c.total_players ?? 8;
+    $("cfg-imp-cnt").value = String(c.impostor_count ?? 1); $("lbl-imp-cnt").textContent = c.impostor_count ?? 1;
+    $("cfg-bot-intel").value = c.bot_intelligence || "smart";
+    $("cfg-kill-cd").value = c.kill_cooldown ?? 22.5; $("lbl-kill-cd").textContent = `${c.kill_cooldown ?? 22.5}s`;
+    $("cfg-kill-dist").value = c.kill_distance || "medium";
+    $("cfg-speed").value = c.player_speed ?? 1.25; $("lbl-speed").textContent = `${c.player_speed ?? 1.25}x`;
+    $("cfg-tasks").value = c.num_tasks ?? 5; $("lbl-tasks").textContent = c.num_tasks ?? 5;
+    $("cfg-sh-dur").value = c.shift_duration ?? 25; $("lbl-sh-dur").textContent = `${c.shift_duration ?? 25}s`;
+    $("cfg-sh-cd").value = c.shift_cooldown ?? 22; $("lbl-sh-cd").textContent = `${c.shift_cooldown ?? 22}s`;
+    $("cfg-disc").value = c.discussion_time ?? 20; $("lbl-disc").textContent = `${c.discussion_time ?? 20}s`;
+    $("cfg-vote").value = c.voting_time ?? 45; $("lbl-vote").textContent = `${c.voting_time ?? 45}s`;
+    $("cfg-shapeshifter").checked = c.shapeshifter_enabled !== false;
+    $("cfg-confirm-ejects").checked = c.confirm_ejects !== false;
+    $("cfg-visual-tasks").checked = c.visual_tasks !== false;
+
+    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
+      $(id).disabled = !isHost;
+    }
+    this._renderColorPicker();
+  }
+
+  _wireUI() {
+    const onGfxChange = (e) => {
+      this.renderer.setQuality(e.target.value);
+      this._syncGfxSelectors();
+      this._toast(`Graphics set to ${GFX_PRESETS[e.target.value].label}`, false, 1.8);
+    };
+    $("sel-gfx-lobby").addEventListener("change", onGfxChange);
+    $("sel-gfx-hud").addEventListener("change", onGfxChange);
+
+    const toggleMute = () => {
+      sfx.muted = !sfx.muted;
+      $("btn-mute-lobby").textContent = sfx.muted ? "🔇 Muted" : "🔊 Sound";
+      $("btn-mute-hud").textContent = sfx.muted ? "🔇" : "🔊";
+    };
+    $("btn-mute-lobby").addEventListener("click", toggleMute);
+    $("btn-mute-hud").addEventListener("click", toggleMute);
+
+    // Live slider labels + sync to server when inside lobby
+    const pushCfg = () => {
+      $("lbl-total-p").textContent = $("cfg-total-p").value;
+      $("lbl-imp-cnt").textContent = $("cfg-imp-cnt").value;
+      $("lbl-kill-cd").textContent = `${$("cfg-kill-cd").value}s`;
+      $("lbl-speed").textContent = `${$("cfg-speed").value}x`;
+      $("lbl-tasks").textContent = $("cfg-tasks").value;
+      $("lbl-sh-dur").textContent = `${$("cfg-sh-dur").value}s`;
+      $("lbl-sh-cd").textContent = `${$("cfg-sh-cd").value}s`;
+      $("lbl-disc").textContent = `${$("cfg-disc").value}s`;
+      $("lbl-vote").textContent = `${$("cfg-vote").value}s`;
+      if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
+        this._send({ action: "configure", ...this._collectConfig() });
+      }
+    };
+    for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-bot-intel", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
+      $(id).addEventListener("input", pushCfg);
+      $(id).addEventListener("change", pushCfg);
+    }
+
+    const myName = () => {
+      const n = $("inp-name").value.trim() || "Wreavo";
+      localStorage.setItem("pk_name", n);
+      return n;
+    };
+
+    $("btn-quick-play").addEventListener("click", () => {
+      this._connect(() => {
+        this._send({ action: "create_room", name: myName(), color: this.myColor, config: this._collectConfig(), auto_start: true });
+      });
+    });
+    $("btn-create-room").addEventListener("click", () => {
+      this._connect(() => {
+        this._send({ action: "create_room", name: myName(), color: this.myColor, config: this._collectConfig() });
+      });
+    });
+    $("btn-join-room").addEventListener("click", () => {
+      const code = $("inp-code").value.trim().toUpperCase();
+      if (!code) return this._toast("Enter a 4-letter Room Code!", true);
+      this._connect(() => this._send({ action: "join_room", code, name: myName(), color: this.myColor }));
+    });
+    $("btn-copy-code").addEventListener("click", async () => {
+      if (!this.state) return;
+      try { await navigator.clipboard.writeText(this.state.code); this._toast("Room Code copied!"); } catch (_) {}
+    });
+    $("btn-start-game").addEventListener("click", () => this._send({ action: "start_match" }));
+    const leaveAll = () => {
+      this._send({ action: "leave_room" });
+      if (this.ws) { try { this.ws.close(); } catch (_) {} this.ws = null; }
+      this.state = null;
+      this._closeAllModals();
+      $("lobby-join-box").classList.remove("hidden");
+      $("lobby-room-box").classList.add("hidden");
+      $("lobby-overlay").classList.remove("hidden");
+      $("game-hud").classList.add("hidden");
+      $("meeting-modal").classList.add("hidden");
+      $("splash-overlay").classList.add("hidden");
+    };
+    $("btn-leave-lobby").addEventListener("click", leaveAll);
+    $("btn-hud-leave").addEventListener("click", leaveAll);
+    $("btn-play-again").addEventListener("click", () => this._send({ action: "return_lobby" }));
+
+    // In-Game Action Buttons
+    $("btn-hud-map").addEventListener("click", () => this._toggleMapModal("map"));
+    $("btn-act-sab").addEventListener("click", () => this._toggleMapModal("sab_map"));
+    $("btn-act-use").addEventListener("click", () => this._triggerUse());
+    $("btn-act-report").addEventListener("click", () => this._send({ action: "report" }));
+    $("btn-act-kill").addEventListener("click", () => this._send({ action: "kill" }));
+    $("btn-act-vent").addEventListener("click", () => this._triggerVent());
+    $("btn-act-shift").addEventListener("click", () => this._triggerShiftButton());
+
+    $("btn-close-task").addEventListener("click", () => this._closeAllModals());
+    $("btn-close-map").addEventListener("click", () => this._closeAllModals());
+    $("btn-close-cams").addEventListener("click", () => this._closeAllModals());
+    $("btn-close-shift").addEventListener("click", () => this._closeAllModals());
+
+    // Meeting Chat & Voting
+    $("chat-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("chat-input");
+      const txt = inp.value.trim();
+      if (!txt) return;
+      this._send({ action: "chat", text: txt });
+      inp.value = "";
+      sfx.chat();
+    });
+    $("quick-chat-bar").querySelectorAll(".qc-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._send({ action: "chat", text: btn.dataset.qc });
+        sfx.chat();
+      });
+    });
+    $("btn-skip-vote").addEventListener("click", () => {
+      this.selectedVote = "skip";
+      this._renderMeeting(this.state);
+    });
+    $("btn-confirm-vote").addEventListener("click", () => {
+      if (!this.selectedVote) return;
+      this._send({ action: "vote", target_id: this.selectedVote });
+      sfx.voteLock();
+    });
+
+    // Click on Canvas when inside a Vent -> click directional vent arrow to travel!
+    this.canvas.addEventListener("click", (e) => {
+      if (this.state?.phase !== "playing" || !this.state.you_in_vent || !this.mapData) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const wx = this.renderer.camX + (e.clientX - rect.left - this.renderer.vw * 0.5) / this.renderer.zoom;
+      const wy = this.renderer.camY + (e.clientY - rect.top - this.renderer.vh * 0.5) / this.renderer.zoom;
+      const curV = this.mapData.vents.find((v) => v.id === this.state.you_in_vent);
+      if (!curV) return;
+      for (const linkId of curV.links) {
+        const dest = this.mapData.vents.find((v) => v.id === linkId);
+        if (!dest) continue;
+        const ang = Math.atan2(dest.y - curV.y, dest.x - curV.x);
+        const ax = curV.x + Math.cos(ang) * 78;
+        const ay = curV.y + Math.sin(ang) * 78;
+        if (Math.hypot(wx - ax, wy - ay) < 48) {
+          this._send({ action: "vent", op: "move", vent_id: dest.id });
+          sfx.vent();
+          return;
+        }
+      }
+    });
+  }
+
+  _wireInput() {
+    window.addEventListener("keydown", (e) => {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+      if (e.code === "Escape" && this.activeModal) { e.preventDefault(); this._closeAllModals(); return; }
+      if (this.state?.phase !== "playing") return;
+
+      if (e.code === "Tab") { e.preventDefault(); this._toggleMapModal("map"); return; }
+      if (e.code === "KeyM" && this.state.you_role === "impostor") { e.preventDefault(); this._toggleMapModal("sab_map"); return; }
+      if (this.activeModal) return;
+
+      this.keys.add(e.code);
+      if (!e.repeat) {
+        if (e.code === "KeyE" || e.code === "Space") { e.preventDefault(); this._triggerUse(); }
+        else if (e.code === "KeyR") { e.preventDefault(); this._send({ action: "report" }); }
+        else if (e.code === "KeyQ" && this.state.you_role === "impostor") { e.preventDefault(); this._send({ action: "kill" }); }
+        else if (e.code === "KeyV" && this.state.you_role === "impostor") { e.preventDefault(); this._triggerVent(); }
+        else if (e.code === "KeyF" && this.state.you_role === "impostor") { e.preventDefault(); this._triggerShiftButton(); }
+      }
+    });
+    window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+    window.addEventListener("blur", () => this.keys.clear());
+  }
+
+  // ==================== INTERACTABLES & MODALS ====================
+  _findNearestUseTarget() {
+    const st = this.state;
+    const m = this.mapData;
+    if (!st || !m || st.you_in_vent) return null;
+    const { x, y } = this.local;
+
+    // 1. Active Sabotage Station (Reactor / O2 / Lights!)
+    if (st.sabotage && st.you_alive) {
+      const stations = m.sabotage_stations[st.sabotage.kind] || [];
+      for (const s of stations) {
+        if ((st.sabotage.fixed_ids || []).includes(s.id)) continue;
+        if (Math.hypot(s.x - x, s.y - y) < 115) {
+          return { kind: "sab_fix", label: `Fix ${st.sabotage.kind.toUpperCase()}`, station: s };
+        }
+      }
+    }
+
+    // 2. Crewmate Task Console (works for living Crewmates AND Ghosts!)
+    if (st.you_role === "crewmate" && st.you_tasks) {
+      for (let i = 0; i < st.you_tasks.length; i++) {
+        const t = st.you_tasks[i];
+        if (t.done) continue;
+        const step = t.steps[t.step_idx];
+        if (step && Math.hypot(step.x - x, step.y - y) < 105) {
+          return { kind: "task", label: t.title, taskIdx: i, step };
+        }
+      }
+    }
+
+    // 3. Security Cameras Console
+    if (st.you_alive && Math.hypot(m.security_console.x - x, m.security_console.y - y) < 105) {
+      return { kind: "cams", label: "Security Cams" };
+    }
+
+    // 4. Admin Live Map Table
+    if (st.you_alive && Math.hypot(m.admin_console.x - x, m.admin_console.y - y) < 115) {
+      return { kind: "admin", label: "Admin Map" };
+    }
+
+    // 5. Emergency Meeting Button in Cafeteria
+    if (st.you_alive && Math.hypot(m.emergency.x - x, m.emergency.y - y) < 130) {
+      return { kind: "emergency", label: "Emergency" };
+    }
+    return null;
+  }
+
+  _triggerUse() {
+    if (this.activeModal) return;
+    const t = this._findNearestUseTarget();
+    if (!t) return;
+    if (t.kind === "emergency") {
+      this._send({ action: "emergency" });
+    } else if (t.kind === "cams") {
+      this._closeAllModals();
+      this.activeModal = "cams";
+      $("cams-modal").classList.remove("hidden");
+      this._send({ action: "set_cams", active: true });
+    } else if (t.kind === "admin") {
+      this._toggleMapModal("admin");
+    } else if (t.kind === "task") {
+      this._closeAllModals();
+      this.activeModal = "task";
+      $("task-modal-title").textContent = t.step.label || t.label;
+      $("task-modal").classList.remove("hidden");
+      this.taskCleanup = mountTaskMiniGame(
+        $("task-modal-body"),
+        t.step,
+        () => {
+          this._send({ action: "complete_task", task_idx: t.taskIdx });
+          this._closeAllModals();
+        },
+        (visKind) => this._send({ action: "visual_task", active: visKind })
+      );
+    } else if (t.kind === "sab_fix") {
+      this._closeAllModals();
+      this.activeModal = "sab_fix";
+      this.activeSabStation = t.station;
+      $("task-modal-title").textContent = t.station.label;
+      $("task-modal").classList.remove("hidden");
+      this.sabPanelCtrl = mountSabotageFixPanel(
+        $("task-modal-body"),
+        this.state.sabotage,
+        t.station,
+        (payload) => this._send(payload),
+        () => this._closeAllModals()
+      );
+    }
+  }
+
+  _triggerVent() {
+    if (!this.state || !this.mapData) return;
+    if (this.state.you_in_vent) {
+      this._send({ action: "vent", op: "exit" });
+    } else {
+      this._send({ action: "vent", op: "enter" });
+    }
+  }
+
+  _triggerShiftButton() {
+    if (!this.state) return;
+    if (this.state.you_shifted_as) {
+      this._send({ action: "shapeshift", target_id: null });
+      return;
+    }
+    if ((this.state.my_shift_cd || 0) > 0) return;
+    this._closeAllModals();
+    this.activeModal = "shift";
+    const wheel = $("shift-wheel");
+    wheel.innerHTML = "";
+    for (const p of this.state.roster || []) {
+      if (!p.alive || p.id === this.state.you_id) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "shift-pick";
+      b.innerHTML = `<span class="vc-avatar" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></span><span>${p.name}</span>`;
+      b.addEventListener("click", () => {
+        this._send({ action: "shapeshift", target_id: p.id });
+        this._closeAllModals();
+      });
+      wheel.appendChild(b);
+    }
+    $("shift-modal").classList.remove("hidden");
+  }
+
+  _toggleMapModal(mode) {
+    if (this.activeModal === mode) { this._closeAllModals(); return; }
+    this._closeAllModals();
+    this.activeModal = mode;
+    $("map-modal").classList.remove("hidden");
+    $("map-modal-title").textContent =
+      mode === "sab_map" ? "⚡ IMPOSTOR SABOTAGE & BLAST DOORS"
+      : mode === "admin" ? "🛰️ ADMIN TABLE — LIVE CREW LOCATIONS"
+      : "🗺️ THE SKELD — SHIP MAP & TASK LOCATIONS";
+
+    const sabBox = $("sabotage-controls");
+    if (mode === "sab_map" && this.state?.you_role === "impostor") {
+      sabBox.classList.remove("hidden");
+      this._renderSabotageButtons();
+    } else {
+      sabBox.classList.add("hidden");
+    }
+    this._drawSkeldMapOverlay();
+  }
+
+  _renderSabotageButtons() {
+    const box = $("sabotage-controls");
+    const st = this.state;
+    const sabDisabled = Boolean(st.sabotage) || (st.sabotage_cd || 0) > 0;
+    const cdTxt = (st.sabotage_cd || 0) > 0 ? ` (${Math.ceil(st.sabotage_cd)}s)` : "";
+    box.innerHTML = "";
+    const addBtn = (lbl, cls, disabled, fn) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = `au-btn sm ${cls}`; b.textContent = lbl; b.disabled = disabled;
+      b.addEventListener("click", fn);
+      box.appendChild(b);
+    };
+    addBtn(`☢️ Reactor Meltdown${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "reactor" }); this._closeAllModals(); });
+    addBtn(`💨 O2 Depleted${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "o2" }); this._closeAllModals(); });
+    addBtn(`💡 Fix Lights${cdTxt}`, "amber", sabDisabled, () => { this._send({ action: "sabotage", kind: "lights" }); this._closeAllModals(); });
+
+    const doorRooms = Object.keys(this.mapData?.door_rooms || {});
+    for (const r of doorRooms) {
+      const dcd = (st.door_cds || {})[r] || 0;
+      addBtn(`🚪 Close ${r}${dcd > 0 ? ` (${Math.ceil(dcd)}s)` : ""}`, "", dcd > 0, () => {
+        this._send({ action: "close_doors", room: r });
+        this._closeAllModals();
+      });
+    }
+  }
+
+  _drawSkeldMapOverlay() {
+    if (!this.mapData || !this.renderer.bakedMap) return;
+    const c = $("skeld-map-canvas");
+    const ctx = c.getContext("2d");
+    const sx = c.width / this.mapData.w;
+    const sy = c.height / this.mapData.h;
+    ctx.drawImage(this.renderer.bakedMap, 0, 0, c.width, c.height);
+
+    // Big crisp Room Names so inexperienced players can read EVERY location instantly!
+    ctx.font = "900 13px 'Plus Jakarta Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const z of this.mapData.zones.slice(0, 14)) {
+      const rx = (z.x + z.w * 0.5) * sx;
+      const ry = (z.y + z.h * 0.5) * sy;
+      ctx.fillStyle = "rgba(5, 8, 16, 0.78)";
+      const tw = ctx.measureText(z.name).width + 12;
+      ctx.fillRect(rx - tw * 0.5, ry - 10, tw, 20);
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(z.name, rx, ry);
+
+      // Admin Map Live Crew Blobs!
+      if (this.activeModal === "admin" && this.state?.admin_counts) {
+        const cnt = this.state.admin_counts[z.room] || 0;
+        if (cnt > 0) {
+          ctx.fillStyle = "#4ade80";
+          ctx.font = "900 13px 'JetBrains Mono', monospace";
+          ctx.fillText(`👤 ×${cnt}`, rx, ry + 18);
+          ctx.font = "900 13px 'Plus Jakarta Sans', sans-serif";
+        }
+      }
+    }
+
+    // Glowing Yellow Task Pins!
+    if (this.state?.you_role === "crewmate") {
+      for (const t of this.state.you_tasks || []) {
+        if (t.done) continue;
+        const step = t.steps[t.step_idx];
+        if (!step) continue;
+        ctx.fillStyle = "#facc15";
+        ctx.strokeStyle = "#090d16";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(step.x * sx, step.y * sy, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
+
+    // Red Sabotage Alert Pins!
+    if (this.state?.sabotage) {
+      for (const s of this.mapData.sabotage_stations[this.state.sabotage.kind] || []) {
+        if ((this.state.sabotage.fixed_ids || []).includes(s.id)) continue;
+        ctx.fillStyle = "#ef4444";
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(s.x * sx, s.y * sy, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
+
+    // Your Live Crewmate Position Dot!
+    ctx.fillStyle = COLOR_HEX[this.myColor] || "#38bdf8";
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(this.local.x * sx, this.local.y * sy, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+
+  _closeAllModals() {
+    if (this.taskCleanup) { try { this.taskCleanup(); } catch (_) {} this.taskCleanup = null; }
+    if (this.activeModal === "cams") this._send({ action: "set_cams", active: false });
+    this.sabPanelCtrl = null;
+    this.activeSabStation = null;
+    this.activeModal = null;
+    $("task-modal").classList.add("hidden");
+    $("map-modal").classList.add("hidden");
+    $("cams-modal").classList.add("hidden");
+    $("shift-modal").classList.add("hidden");
+  }
+
+  // ==================== MEETINGS, ROLE INTRO, EJECTION & VICTORY ====================
+  _renderRoleIntro(st) {
+    const isImp = st.you_role === "impostor";
+    const ssTag = isImp && st.config?.shapeshifter_enabled ? " · SHAPESHIFTER" : "";
+    $("splash-title").textContent = isImp ? `IMPOSTOR${ssTag}` : "CREWMATE";
+    $("splash-title").className = `splash-title ${isImp ? "imp" : "crew"}`;
+    const nImps = st.config?.impostor_count || 1;
+    $("splash-sub").textContent = isImp
+      ? "Sabotage The Skeld, use Vents, Shapeshift to frame Crewmates, and eliminate everyone before tasks finish!"
+      : `There ${nImps > 1 ? `are ${nImps} Impostors` : "is 1 Impostor"} among us. Complete tasks, watch Security Cams & catch liars in chat!`;
+    $("splash-extra").innerHTML = "";
+    $("splash-actions").classList.add("hidden");
+    $("splash-overlay").classList.remove("hidden");
+  }
+
+  _renderMeeting(st) {
+    const m = st.meeting;
+    if (!m) return;
+    $("meeting-title").textContent = m.kind === "body"
+      ? `💀 DEAD BODY REPORTED IN ${(m.body_room || "THE SKELD").toUpperCase()} · ${m.victim_name}`
+      : `🚨 EMERGENCY MEETING CALLED BY ${m.reporter_name.toUpperCase()}`;
+    this._updateMeetingTimer();
+
+    const votedSet = new Set(m.voted_ids || []);
+    const grid = $("vote-grid");
+    grid.innerHTML = "";
+    for (const p of st.roster || []) {
+      const card = document.createElement("div");
+      const isSel = this.selectedVote === p.id || m.my_vote === p.id;
+      card.className = `vote-card${!p.alive ? " dead" : ""}${isSel ? " selected" : ""}`;
+      const isRedName = st.you_role === "impostor" && p.role === "impostor";
+      card.innerHTML = `
+        <div class="vc-left">
+          <div class="vc-avatar" style="background:${COLOR_HEX[p.color] || "#ef4444"}"></div>
+          <div>
+            <div class="vc-name" style="color:${isRedName ? "#f87171" : "#f8fafc"}">${p.name}${p.id === st.you_id ? " (You)" : ""}</div>
+            ${!p.alive ? '<div style="font-size:10px;color:#ef4444;font-weight:800;">DEAD</div>' : ""}
+          </div>
+        </div>
+        <div style="display:flex; gap:4px;">
+          ${p.id === m.reporter_id ? '<span class="vc-tag reporter">📢</span>' : ""}
+          ${votedSet.has(p.id) ? '<span class="vc-tag voted">VOTED</span>' : ""}
+        </div>`;
+      if (p.alive && st.you_alive && m.voting_open && !m.my_vote) {
+        card.addEventListener("click", () => {
+          this.selectedVote = p.id;
+          sfx.click();
+          this._renderMeeting(this.state);
+        });
+      }
+      grid.appendChild(card);
+    }
+
+    const canVote = st.you_alive && m.voting_open && !m.my_vote;
+    $("btn-skip-vote").disabled = !canVote;
+    $("btn-skip-vote").style.outline = this.selectedVote === "skip" ? "3px solid #fff" : "none";
+    $("btn-confirm-vote").classList.toggle("hidden", !canVote || !this.selectedVote);
+    $("chat-input").disabled = !st.you_alive && false;
+
+    // Render Live Bot & Human Chat!
+    const chat = m.chat || [];
+    if (chat.length !== this.lastChatCount) {
+      if (chat.length > this.lastChatCount) sfx.chat();
+      this.lastChatCount = chat.length;
+      const log = $("chat-log");
+      log.innerHTML = "";
+      for (const c of chat) {
+        const div = document.createElement("div");
+        div.className = "chat-msg";
+        div.style.borderLeftColor = COLOR_HEX[c.color] || "#64748b";
+        div.innerHTML = `<div class="cm-name" style="color:${COLOR_HEX[c.color] || "#f8fafc"}">${c.sender_name}${!c.alive ? " (Ghost)" : ""}</div><div>${c.text}</div>`;
+        log.appendChild(div);
+      }
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  _updateMeetingTimer() {
+    const m = this.state?.meeting;
+    if (!m) return;
+    $("meeting-timer").textContent = !m.voting_open
+      ? `DISCUSSION: ${Math.ceil(m.discussion_left || 0)}s`
+      : `VOTING ENDS: ${Math.ceil(m.time_left || 0)}s`;
+  }
+
+  _renderEjection(st) {
+    const ej = st.ejection || {};
+    $("splash-title").textContent = ej.ejected_name ? `${ej.ejected_name} EJECTED` : "NO ONE EJECTED";
+    $("splash-title").className = `splash-title ${ej.was_impostor ? "imp" : "crew"}`;
+    $("splash-sub").textContent = ej.text || "No one was ejected.";
+    $("splash-extra").innerHTML = "";
+    $("splash-actions").classList.add("hidden");
+    $("splash-overlay").classList.remove("hidden");
+  }
+
+  _renderGameOver(st) {
+    const crewWin = st.winner === "crewmates";
+    $("splash-title").textContent = crewWin ? "CREWMATES WIN!" : "IMPOSTORS WIN!";
+    $("splash-title").className = `splash-title ${crewWin ? "crew" : "imp"}`;
+    $("splash-sub").textContent = st.win_reason || "";
+    const extra = $("splash-extra");
+    extra.innerHTML = "";
+    for (const p of st.roster || []) {
+      const chip = document.createElement("div");
+      chip.className = "seat-chip";
+      chip.style.borderColor = p.role === "impostor" ? "#ef4444" : "#38bdf8";
+      chip.innerHTML = `<span class="seat-dot" style="background:${COLOR_HEX[p.color]}"></span>${p.name} · <b style="color:${p.role === "impostor" ? "#f87171" : "#38bdf8"}">${p.role.toUpperCase()}</b>`;
+      extra.appendChild(chip);
+    }
+    $("splash-actions").classList.remove("hidden");
+    $("splash-overlay").classList.remove("hidden");
+  }
+
+  // ==================== HUD & MOVEMENT LOOP ====================
+  _renderTaskChecklist(st) {
+    const list = $("hud-task-list");
+    list.innerHTML = "";
+    if (st.you_role === "impostor") {
+      const hdr = document.createElement("div");
+      hdr.className = "task-item imp-fake";
+      hdr.textContent = "🔪 Fake Tasks (Blend In & Sabotage!):";
+      list.appendChild(hdr);
+    }
+    for (const t of st.you_tasks || []) {
+      const stp = t.steps[Math.min(t.step_idx, t.steps.length - 1)];
+      const div = document.createElement("div");
+      div.className = `task-item${t.done ? " done" : ""}`;
+      div.textContent = t.done
+        ? `✅ ${t.title}`
+        : `▸ ${stp.label}`;
+      list.appendChild(div);
+    }
+  }
+
+  _isWalkableLocal(x, y) {
+    if (!this.mapData) return true;
+    if (!this.state?.you_alive) return x > 120 && x < 2690 && y > 100 && y < 1520;
+    const r = 11.5;
+    const pts = [[x, y], [x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
+    const closed = this.state?.closed_doors || {};
+    for (const [px, py] of pts) {
+      let inside = false;
+      for (const z of this.mapData.zones) {
+        if (px >= z.x && px <= z.x + z.w && py >= z.y && py <= z.y + z.h) { inside = true; break; }
+      }
+      if (!inside) return false;
+      for (const ob of this.mapData.obstacles) {
+        if (px >= ob.x && px <= ob.x + ob.w && py >= ob.y && py <= ob.y + ob.h) return false;
+      }
+      for (const d of this.mapData.doors) {
+        if (closed[d.room] && px >= d.x && px <= d.x + d.w && py >= d.y && py <= d.y + d.h) return false;
+      }
+    }
+    return true;
+  }
+
+  _getCurrentRoomName() {
+    if (!this.mapData) return "THE SKELD";
+    for (const z of this.mapData.zones) {
+      if (this.local.x >= z.x && this.local.x <= z.x + z.w && this.local.y >= z.y && this.local.y <= z.y + z.h) {
+        return z.room;
+      }
+    }
+    return "CORRIDOR";
+  }
+
+  _updateHUD(now) {
+    const st = this.state;
+    if (!st) return;
+
+    const pct = Math.round(((st.task_done || 0) / Math.max(1, st.task_total || 1)) * 100);
+    $("hud-task-pct").textContent = `${pct}%`;
+    $("hud-task-fill").style.width = `${pct}%`;
+    $("hud-room-pill").textContent = this._getCurrentRoomName();
+
+    const sabEl = $("hud-sab-banner");
+    if (st.sabotage) {
+      sabEl.classList.remove("hidden");
+      if (st.sabotage.kind === "reactor") sabEl.textContent = `☢️ REACTOR MELTDOWN IN ${Math.ceil(st.sabotage.time_left)}s (${st.sabotage.held_count}/2 SCANNERS)`;
+      else if (st.sabotage.kind === "o2") sabEl.textContent = `💨 O2 DEPLETED IN ${Math.ceil(st.sabotage.time_left)}s (${(st.sabotage.fixed_ids || []).length}/2 FIXED)`;
+      else sabEl.textContent = "💡 LIGHTS SABOTAGED — FIX BREAKERS IN ELECTRICAL!";
+    } else {
+      sabEl.classList.add("hidden");
+    }
+
+    const chip = $("hud-role-chip");
+    if (!st.you_alive) {
+      chip.className = "role-chip ghost";
+      chip.textContent = st.you_role === "impostor" ? "👻 GHOST IMPOSTOR" : "👻 GHOST — FINISH TASKS!";
+    } else if (st.you_role === "impostor") {
+      chip.className = "role-chip imp";
+      chip.textContent = st.you_shifted_as ? `🧬 SHAPESHIFTED (${Math.ceil(st.my_shift_left || 0)}s)` : "🔪 IMPOSTOR";
+    } else {
+      chip.className = "role-chip crew";
+      chip.textContent = "🧑‍🚀 CREWMATE";
+    }
+
+    // Action button availability!
+    const useT = this._findNearestUseTarget();
+    $("btn-act-use").disabled = !useT;
+    $("lbl-act-use").textContent = useT ? useT.label.slice(0, 12) : "Use";
+
+    const canReport = st.you_alive && !st.you_in_vent && (st.bodies || []).some((b) => Math.hypot(b.x - this.local.x, b.y - this.local.y) < 175);
+    $("btn-act-report").disabled = !canReport;
+
+    const isImp = st.you_role === "impostor" && st.you_alive;
+    $("btn-act-kill").classList.toggle("hidden", !isImp);
+    $("btn-act-vent").classList.toggle("hidden", !isImp);
+    $("btn-act-sab").classList.toggle("hidden", !isImp);
+    $("btn-act-shift").classList.toggle("hidden", !(isImp && st.config?.shapeshifter_enabled));
+
+    if (isImp) {
+      const kcd = st.my_kill_cd || 0;
+      const killR = { short: 115, medium: 150, long: 190 }[st.config?.kill_distance || "medium"] || 150;
+      const hasPrey = !st.you_in_vent && (st.players || []).some((p) => p.alive && p.role !== "impostor" && Math.hypot(p.x - this.local.x, p.y - this.local.y) <= killR);
+      $("btn-act-kill").disabled = kcd > 0 || !hasPrey;
+      $("cd-act-kill").classList.toggle("hidden", kcd <= 0);
+      $("cd-act-kill").textContent = String(Math.ceil(kcd));
+
+      const nearVent = (this.mapData?.vents || []).some((v) => Math.hypot(v.x - this.local.x, v.y - this.local.y) < 105);
+      $("btn-act-vent").disabled = !st.you_in_vent && !nearVent;
+      $("lbl-act-vent").textContent = st.you_in_vent ? "Exit Vent" : "Vent";
+
+      const scd = st.my_shift_cd || 0;
+      $("lbl-act-shift").textContent = st.you_shifted_as ? "Unshift" : "Shift";
+      $("btn-act-shift").disabled = !st.you_shifted_as && (scd > 0 || Boolean(st.you_in_vent));
+      $("cd-act-shift").classList.toggle("hidden", scd <= 0 || Boolean(st.you_shifted_as));
+      $("cd-act-shift").textContent = String(Math.ceil(scd));
+    }
+
+    if (this.toastUntil > 0 && now > this.toastUntil) {
+      $("hud-toast").classList.add("hidden");
+      this.toastUntil = 0;
+    }
+  }
+
+  _toast(text, warn = false, secs = 2.6) {
+    const el = $("hud-toast");
+    el.textContent = text;
+    el.className = `hud-toast${warn ? " warn" : ""}`;
+    el.classList.remove("hidden");
+    this.toastUntil = performance.now() + secs * 1000;
+  }
+
+  _loop(now) {
+    requestAnimationFrame((t) => this._loop(t));
+    const dt = Math.min(0.05, (now - this.prevTime) / 1000);
+    this.prevTime = now;
+    const timeSec = now * 0.001;
+
+    if (this.state?.phase === "playing" && this.mapData) {
+      // Smooth local movement (blocked when modal open or inside vent!)
+      let dx = 0, dy = 0;
+      if (!this.activeModal && !this.state.you_in_vent) {
+        if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) dy -= 1;
+        if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) dy += 1;
+        if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) dx -= 1;
+        if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) dx += 1;
+      }
+      const mag = Math.hypot(dx, dy);
+      this.local.moving = mag > 0.1;
+      if (mag > 0.1) {
+        dx /= mag; dy /= mag;
+        if (Math.abs(dx) > 0.05) this.local.facing = dx > 0 ? 1 : -1;
+        const spd = 250 * (this.state.config?.player_speed || 1.25);
+        const nx = this.local.x + dx * spd * dt;
+        const ny = this.local.y + dy * spd * dt;
+        if (this._isWalkableLocal(nx, this.local.y)) this.local.x = nx;
+        if (this._isWalkableLocal(this.local.x, ny)) this.local.y = ny;
+        if (this.state.you_alive && now - this.lastStepSfx > 290) {
+          this.lastStepSfx = now;
+          sfx.step();
+        }
+      }
+
+      if (now - this.lastSendTs > (this.local.moving ? 90 : 320)) {
+        this.lastSendTs = now;
+        this._send({
+          action: "move",
+          x: Math.round(this.local.x * 10) / 10,
+          y: Math.round(this.local.y * 10) / 10,
+          facing: this.local.facing,
+        });
+      }
+
+      this._updateHUD(now);
+      this.renderer.render(this.state, this.local, dt, timeSec);
+
+      if (this.activeModal === "cams") {
+        this.renderer.renderSecurityCams($("cams-canvas"), this.state, timeSec);
+      } else if (this.activeModal === "map" || this.activeModal === "admin" || this.activeModal === "sab_map") {
+        this._drawSkeldMapOverlay();
+      }
+    }
+  }
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  window.__amongUs = new AmongUsApp();
+});

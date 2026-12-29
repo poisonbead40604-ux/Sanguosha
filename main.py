@@ -21,6 +21,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from server import db
 from server.duel_engine import DuelRoom, gen_duel_code
 from server.kitchen_engine import KitchenRoom, gen_kitchen_code
+from server.amongus_engine import AmongUsRoom, gen_amongus_code
 from server.engine import Room, gen_room_code
 from server.manhunt_engine import ManhuntRoom, gen_manhunt_code
 from server.roster import ROSTER_BY_ID
@@ -41,6 +42,8 @@ DUEL_ROOMS: dict[str, DuelRoom] = {}
 DUEL_CONNS: dict[str, dict[str, WebSocket]] = {}
 KITCHEN_ROOMS: dict[str, KitchenRoom] = {}
 KITCHEN_CONNS: dict[str, dict[str, WebSocket]] = {}
+AMONGUS_ROOMS: dict[str, AmongUsRoom] = {}
+AMONGUS_CONNS: dict[str, dict[str, WebSocket]] = {}
 PHOTO_CACHE: dict[str, str | None] = {}
 ONLINE_USERS: dict[int, set[WebSocket]] = {}
 
@@ -304,6 +307,10 @@ async def bladeball_app(request):
 
 async def kitchen_app(request):
     return FileResponse(STATIC_DIR / "kitchen.html")
+
+
+async def amongus_app(request):
+    return FileResponse(STATIC_DIR / "amongus.html")
 
 
 async def server_info(request):
@@ -1376,10 +1383,248 @@ async def ws_kitchen_endpoint(ws: WebSocket):
                 await broadcast_kitchen(room)
 
 
+# ================= AMONG US · THE SKELD (1:1 EDITION + SMART AI BOTS) =================
+
+async def broadcast_amongus(room: AmongUsRoom, include_map: bool = False):
+    conns = AMONGUS_CONNS.get(room.code, {})
+    for pid, ws in list(conns.items()):
+        sender = _get_manhunt_sender(ws)
+        if sender.closed or ws.client_state != WebSocketState.CONNECTED:
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            _stop_manhunt_sender(ws)
+            continue
+        sender.send_reliable(json.dumps(room.snapshot_for(pid, include_map=include_map)))
+
+
+async def broadcast_amongus_pos(room: AmongUsRoom):
+    conns = AMONGUS_CONNS.get(room.code, {})
+    for pid, ws in list(conns.items()):
+        sender = _get_manhunt_sender(ws)
+        if sender.closed or ws.client_state != WebSocketState.CONNECTED:
+            if conns.get(pid) is ws:
+                conns.pop(pid, None)
+            _stop_manhunt_sender(ws)
+            continue
+        sender.send_pos(json.dumps(room.pos_snapshot_for(pid)))
+
+
+def _ensure_amongus_loop(room: AmongUsRoom):
+    if room._loop_task and not room._loop_task.done() and not getattr(room._loop_task, "cancelling", lambda: 0)():
+        return
+
+    async def _loop():
+        last_t = time.time()
+        try:
+            while room.phase in ("intro", "playing", "meeting", "ejecting") and room.code in AMONGUS_ROOMS:
+                await asyncio.sleep(0.10)  # Silky 10 Hz tick for smooth bots, vision & meetings!
+                try:
+                    now = time.time()
+                    dt = min(0.25, max(0.0, now - last_t))
+                    last_t = now
+                    major = room.tick(dt)
+                    if major or room.phase in ("gameover", "lobby"):
+                        await broadcast_amongus(room)
+                    else:
+                        await broadcast_amongus_pos(room)
+                except Exception as exc:
+                    print(f"[amongus loop error in {room.code}]: {exc}")
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if room._loop_task is asyncio.current_task():
+                room._loop_task = None
+
+    room._loop_task = asyncio.create_task(_loop())
+
+
+async def ws_amongus_endpoint(ws: WebSocket):
+    await ws.accept()
+    sender = _get_manhunt_sender(ws)
+    room: AmongUsRoom | None = None
+    player_id: str | None = None
+
+    def send_err(msg: str):
+        sender.send_reliable(json.dumps({"type": "error", "message": msg}))
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            data = json.loads(raw)
+            action = data.get("action")
+
+            if action == "ping":
+                if room and room.phase in ("intro", "playing", "meeting", "ejecting"):
+                    _ensure_amongus_loop(room)
+                sender.send_reliable(json.dumps({"type": "pong"}))
+                continue
+
+            if action == "sync_state":
+                if room and player_id:
+                    sender.send_reliable(json.dumps(room.snapshot_for(player_id, include_map=False)))
+                continue
+
+            if action == "rejoin_room":
+                code = str(data.get("code", "")).strip().upper()
+                pid = str(data.get("player_id", "")).strip()
+                target = AMONGUS_ROOMS.get(code)
+                if not target or not target.get_player(pid):
+                    send_err("Room expired.")
+                    continue
+                room = target
+                player_id = pid
+                old_ws = AMONGUS_CONNS.setdefault(code, {}).get(player_id)
+                if old_ws and old_ws is not ws:
+                    _stop_manhunt_sender(old_ws)
+                AMONGUS_CONNS[code][player_id] = ws
+                if room.phase in ("intro", "playing", "meeting", "ejecting"):
+                    _ensure_amongus_loop(room)
+                sender.send_reliable(json.dumps(room.snapshot_for(player_id, include_map=True)))
+                continue
+
+            if action == "create_room":
+                code = gen_amongus_code(set(AMONGUS_ROOMS.keys()))
+                room = AmongUsRoom(code=code, host_id="")
+                if isinstance(data.get("config"), dict):
+                    room.configure(data["config"])
+                p = room.add_player(str(data.get("name", "Wreavo")), color=data.get("color"))
+                player_id = p.id
+                AMONGUS_ROOMS[code] = room
+                AMONGUS_CONNS[code] = {player_id: ws}
+                if data.get("auto_start"):
+                    err = room.start_match()
+                    if err:
+                        send_err(err)
+                    else:
+                        _ensure_amongus_loop(room)
+                await broadcast_amongus(room, include_map=True)
+                continue
+
+            if action == "join_room":
+                code = str(data.get("code", "")).strip().upper()
+                target = AMONGUS_ROOMS.get(code)
+                if not target:
+                    send_err(f"Room '{code}' not found.")
+                    continue
+                if target.phase != "lobby":
+                    send_err("Match already in progress.")
+                    continue
+                p = target.add_player(str(data.get("name", "Crewmate")), color=data.get("color"))
+                if not p:
+                    send_err("Room is full (max 10 players).")
+                    continue
+                room = target
+                player_id = p.id
+                AMONGUS_CONNS.setdefault(code, {})[player_id] = ws
+                sender.send_reliable(json.dumps(room.snapshot_for(player_id, include_map=True)))
+                await broadcast_amongus(room)
+                continue
+
+            if not room or not player_id:
+                send_err("Create or join a room first.")
+                continue
+
+            if action == "move":
+                if room.phase in ("intro", "playing", "meeting", "ejecting"):
+                    _ensure_amongus_loop(room)
+                room.handle_human_move(player_id, data)
+                continue
+
+            if action == "leave_room":
+                conns = AMONGUS_CONNS.get(room.code, {})
+                if conns.get(player_id) is ws:
+                    conns.pop(player_id, None)
+                room.remove_player(player_id)
+                player_id = None
+                if not conns:
+                    if room._loop_task and not room._loop_task.done():
+                        room._loop_task.cancel()
+                    AMONGUS_ROOMS.pop(room.code, None)
+                    AMONGUS_CONNS.pop(room.code, None)
+                else:
+                    await broadcast_amongus(room)
+                room = None
+                continue
+
+            err = None
+            me = room.get_player(player_id)
+            if action == "configure":
+                if player_id != room.host_id:
+                    err = "Only host can change match settings."
+                else:
+                    err = room.configure(data)
+            elif action == "set_color":
+                err = room.set_color(player_id, str(data.get("color", "")))
+            elif action == "start_match":
+                if player_id != room.host_id:
+                    err = "Only host can launch The Skeld."
+                else:
+                    err = room.start_match()
+                    if not err:
+                        _ensure_amongus_loop(room)
+            elif action == "return_lobby":
+                if room._loop_task and not room._loop_task.done():
+                    room._loop_task.cancel()
+                room._loop_task = None
+                room.return_to_lobby()
+            elif action == "complete_task":
+                err = room.complete_task_step(player_id, int(data.get("task_idx", -1)))
+            elif action == "visual_task":
+                room.set_visual_task(player_id, data.get("active"))
+            elif action == "set_cams":
+                if me:
+                    me.watching_cams = bool(data.get("active")) and me.alive
+            elif action == "kill":
+                err = room.attempt_kill(player_id, data.get("target_id"))
+            elif action == "vent":
+                err = room.handle_vent(player_id, str(data.get("op", "")), data.get("vent_id"))
+            elif action == "shapeshift":
+                if me:
+                    err = room.trigger_shapeshift(me, data.get("target_id"), room.now())
+            elif action == "sabotage":
+                if me:
+                    err = room.trigger_sabotage(me, str(data.get("kind", "")), room.now())
+            elif action == "close_doors":
+                if me:
+                    err = room.trigger_close_doors(me, str(data.get("room", "")), room.now())
+            elif action == "fix_sabotage":
+                if me:
+                    err = room.fix_sabotage_station(me, str(data.get("station_id", "")), data)
+            elif action == "report":
+                err = room.attempt_report_or_emergency(player_id, emergency=False)
+            elif action == "emergency":
+                err = room.attempt_report_or_emergency(player_id, emergency=True)
+            elif action == "chat":
+                if me:
+                    err = room.post_chat(me, str(data.get("text", "")))
+            elif action == "vote":
+                if me:
+                    err = room.cast_vote(me, str(data.get("target_id", "skip")))
+
+            if err:
+                send_err(err)
+            else:
+                await broadcast_amongus(room)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        print(f"[ws_amongus error]: {exc}")
+    finally:
+        _stop_manhunt_sender(ws)
+        MANHUNT_WS_LOCKS.pop(id(ws), None)
+        if room and player_id:
+            conns = AMONGUS_CONNS.get(room.code, {})
+            if conns.get(player_id) is ws:
+                conns.pop(player_id, None)
+                if not conns and room.phase == "lobby":
+                    AMONGUS_ROOMS.pop(room.code, None)
+                    AMONGUS_CONNS.pop(room.code, None)
+
+
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball", "/kitchen") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball", "/kitchen", "/amongus") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -1396,6 +1641,7 @@ app = Starlette(
         Route("/duel", duel_app),
         Route("/bladeball", bladeball_app),
         Route("/kitchen", kitchen_app),
+        Route("/amongus", amongus_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),
@@ -1413,6 +1659,7 @@ app = Starlette(
         WebSocketRoute("/ws/manhunt", ws_manhunt_endpoint),
         WebSocketRoute("/ws/duel", ws_duel_endpoint),
         WebSocketRoute("/ws/kitchen", ws_kitchen_endpoint),
+        WebSocketRoute("/ws/amongus", ws_amongus_endpoint),
         Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
 )
