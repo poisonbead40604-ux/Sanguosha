@@ -123,6 +123,7 @@ class BotBrain:
     buddy_time: dict[str, list[Any]] = field(default_factory=dict)  # perceived_id -> [accum_sec, room, last_ts]
     hard_cleared: set[str] = field(default_factory=set)             # perceived_ids seen doing visual tasks
     suspicion: dict[str, float] = field(default_factory=dict)       # player_id -> score (-100..+150)
+    career_sus: dict[str, float] = field(default_factory=dict)      # persistent cross-meeting suspicion memory!
 
     # Meeting state
     spoke_count: int = 0
@@ -424,10 +425,14 @@ def tick_bot_gameplay(room_obj: Any, bot: Any, dt: float, now: float):
             b.goal_kind = "idle"
         elif b.goal_kind == "task":
             b.goal_data["doing"] = True
-            b.pause_until = now + random.uniform(2.6, 5.0)
+            b.pause_until = now + random.uniform(1.9, 3.4)
+        elif b.goal_kind == "buddy":
+            # Stay near buddy briefly, then follow them or go do a task!
+            b.pause_until = now + random.uniform(1.1, 2.2)
+            b.goal_kind = "idle"
         elif b.goal_kind == "cams":
             bot.watching_cams = True
-            b.watching_cams_until = now + random.uniform(6.0, 11.0)
+            b.watching_cams_until = now + random.uniform(6.5, 11.5)
         elif b.goal_kind == "sabotage":
             st = b.goal_data.get("station")
             if st and sab:
@@ -449,6 +454,35 @@ def _choose_next_bot_goal(room_obj: Any, bot: Any, now: float):
     b.next_replan_at = now + 4.0
 
     if bot.role == "crewmate":
+        living_imps = sum(1 for p in room_obj.players if p.alive and p.role == "impostor")
+        living_total = sum(1 for p in room_obj.players if p.alive)
+        high_alert = living_imps >= 2 or living_total <= 5
+
+        # 0. In 2-Impostor / endgame alert: Crewmates buddy up AND proactively watch Security Cams!
+        if high_alert and random.random() < 0.34:
+            # Prefer shadowing a hard-cleared or trusted player so Impostors can't get effortless solo kills!
+            peers = [
+                p for p in room_obj.players
+                if p.alive and p.id != bot.id and not p.in_vent and b.career_sus.get(p.id, 0.0) < 20.0
+            ]
+            if peers:
+                peers.sort(key=lambda o: (0 if o.id in b.hard_cleared else 1, math.hypot(o.x - bot.x, o.y - bot.y)))
+                bud = peers[0]
+                if math.hypot(bud.x - bot.x, bud.y - bot.y) > 95.0:
+                    b.goal_kind = "buddy"
+                    b.goal_room = get_room_at(bud.x, bud.y)
+                    b.goal_data = {"buddy_id": bud.id, "label": f"grouping with {bud.name}"}
+                    b.path = find_path(bot.x, bot.y, bud.x, bud.y)
+                    b.next_replan_at = now + 3.0
+                    return
+
+        if high_alert and not room_obj.any_cam_active() and random.random() < 0.20:
+            b.goal_kind = "cams"
+            b.goal_room = "Security"
+            b.goal_data = {"label": "Security Cameras"}
+            b.path = find_path(bot.x, bot.y, SECURITY_CONSOLE["x"], SECURITY_CONSOLE["y"] + 45)
+            return
+
         # 1. Pick next unfinished real task!
         unfinished = [(idx, t) for idx, t in enumerate(bot.tasks) if not t["done"]]
         if unfinished:
@@ -643,7 +677,11 @@ def init_bots_for_meeting(room_obj: Any, now: float):
         b.defended_this_meeting = False
         b.ss_suspected = False
         b.pending_replies = []
-        b.suspicion = {p.id: 0.0 for p in living if p.id != bot.id}
+        # Carry over 32% of solid prior-round suspicion so repeat suspects don't get infinite free passes!
+        b.suspicion = {
+            p.id: round(max(-35.0, min(35.0, b.career_sus.get(p.id, 0.0) * 0.32)), 1)
+            for p in living if p.id != bot.id
+        }
 
         real_room = b.own_history[-1][0] if b.own_history else get_room_at(bot.x, bot.y)
         b.claimed_alibi_room = real_room
@@ -656,29 +694,34 @@ def init_bots_for_meeting(room_obj: Any, now: float):
             if pid in b.suspicion:
                 b.suspicion[pid] = -95.0
 
-        # Fair human-like suspicion weights (being near a room sparks questions, NOT blind instant ejection!)
+        # Sharper human-like suspicion weights (real pressure on careless Impostors, especially in 2-Imp mode!)
         for s in b.sightings:
             if s.perceived_id == bot.id or s.perceived_id not in b.suspicion:
                 continue
             age = now - s.ts
             if s.kind == "kill" and age < 90.0:
-                b.suspicion[s.perceived_id] += 105.0
+                b.suspicion[s.perceived_id] += 110.0
             elif s.kind == "vent" and age < 90.0:
-                b.suspicion[s.perceived_id] += 95.0
+                b.suspicion[s.perceived_id] += 100.0
             elif s.kind == "shift" and age < 90.0:
-                b.suspicion[s.perceived_id] += 105.0
-            elif body_room and age < 24.0:
+                b.suspicion[s.perceived_id] += 110.0
+            elif body_room and age < 26.0:
                 if s.room == body_room:
-                    b.suspicion[s.perceived_id] += 26.0 if s.perceived_id != reporter_id else 6.0
+                    b.suspicion[s.perceived_id] += 36.0 if s.perceived_id != reporter_id else 8.0
                 elif s.room in ROOM_NEIGHBORS.get(body_room, set()):
-                    b.suspicion[s.perceived_id] += 14.0
+                    b.suspicion[s.perceived_id] += 18.0
                 elif age < 14.0:
-                    b.suspicion[s.perceived_id] -= 24.0
+                    b.suspicion[s.perceived_id] -= 22.0
 
         for pid, (sec_tog, broom, bts) in b.buddy_time.items():
-            if pid in b.suspicion and sec_tog >= 4.0 and (now - bts) < 18.0:
+            if pid in b.suspicion and sec_tog >= 3.5 and (now - bts) < 20.0:
                 if body_room and broom != body_room and broom not in ROOM_NEIGHBORS.get(body_room, set()):
-                    b.suspicion[pid] -= 42.0
+                    b.suspicion[pid] -= 44.0
+
+        # Save solid positive suspicion into career_sus for next round memory
+        for pid, sc in b.suspicion.items():
+            if sc > 18.0:
+                b.career_sus[pid] = max(b.career_sus.get(pid, 0.0), sc)
 
         if bot.role == "impostor":
             for other in living:
@@ -1337,8 +1380,16 @@ def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
     top_id, top_sc = scored[0]
     second_sc = scored[1][1] if len(scored) > 1 else -50.0
 
-    # Fair voting discipline: requires real evidence (>=54) or Shapeshifter-proof certainty (>=68)!
-    threshold = 68.0 if b.ss_suspected else 54.0
-    if top_sc >= threshold and (top_sc - second_sc >= 14.0 or top_sc >= 88.0):
+    # Sharper voting discipline:
+    # - Normal rounds: needs real evidence (>=44, or >=58 if Shapeshifter suspected)
+    # - Critical endgame (e.g. 2v2 / 2v3 / 1v2): Crewmates MUST vote on their top suspect instead of passively losing!
+    living_imps = sum(1 for p in room_obj.players if p.alive and p.role == "impostor")
+    living_crew = sum(1 for p in room_obj.players if p.alive and p.role == "crewmate")
+    critical_vote = living_crew <= living_imps + 1
+    if critical_vote:
+        threshold = 22.0
+    else:
+        threshold = 58.0 if b.ss_suspected else 44.0
+    if top_sc >= threshold and (top_sc - second_sc >= 11.0 or top_sc >= 82.0 or critical_vote):
         return top_id
     return "skip"

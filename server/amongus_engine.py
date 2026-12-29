@@ -604,7 +604,10 @@ class AmongUsRoom:
         # Lunge impostor cleanly onto victim's spot (classic Among Us kill snap!)
         imp.x = prey.x
         imp.y = prey.y
-        imp.kill_cd_until = now + float(self.config["kill_cooldown"])
+        living_imps = sum(1 for p in self.players if p.alive and p.role == "impostor")
+        # In 2-Impostor mode (while both live), add +5s kill CD balance so 2 Imps can't steamroll effortlessly!
+        two_imp_tax = 5.0 if living_imps >= 2 else 0.0
+        imp.kill_cd_until = now + float(self.config["kill_cooldown"]) + two_imp_tax
 
         body = {
             "id": f"body_{self._uid()}",
@@ -969,24 +972,33 @@ class AmongUsRoom:
         living_crew = [p for p in self.players if p.alive and p.role == "crewmate"]
         done, total = self.task_progress()
 
+        zh = self.config.get("lang") == "zh"
         if len(living_imps) == 0:
             self.phase = "gameover"
             self.winner = "crewmates"
-            self.win_reason = "All Impostors were ejected!"
+            self.win_reason = "所有内鬼已被放逐！" if zh else "All Impostors were ejected!"
             self._push_event("gameover", winner="crewmates")
             return True
         if done >= total and total > 0:
             self.phase = "gameover"
             self.winner = "crewmates"
-            self.win_reason = "Crewmates completed every single task on The Skeld!"
+            self.win_reason = "船员完成了骷髅飞船的所有任务！" if zh else "Crewmates completed every single task on The Skeld!"
             self._push_event("gameover", winner="crewmates")
             return True
-        # 2. Fair win check: if an impostor was ejected or crewmates finished tasks, check immediately.
-        # Crewmates only lose by numbers when living_imps >= living_crew (AND never unfairly on 0 kills in a tiny lobby!)
-        if len(living_imps) >= len(living_crew):
+        # Strict Majority / Last Man Standing win rule:
+        #   - 2v2 does NOT end the game! Impostors must reach 2v1 (2 > 1).
+        #   - 1v1 is Last Man Standing! Impostor must eliminate the final Crewmate (1 > 0).
+        if len(living_imps) > len(living_crew):
             self.phase = "gameover"
             self.winner = "impostors"
-            self.win_reason = f"Impostors matched the remaining Crewmates ({len(living_imps)} vs {len(living_crew)})!"
+            if len(living_crew) == 0:
+                self.win_reason = "最后一名船员倒下 — 内鬼赢得最终胜利！" if zh else "Last man standing — Impostors eliminated the final Crewmate!"
+            else:
+                self.win_reason = (
+                    f"内鬼人数压倒了剩余船员 ({len(living_imps)} 比 {len(living_crew)})！"
+                    if zh else
+                    f"Impostors outnumbered the remaining Crewmates ({len(living_imps)} vs {len(living_crew)})!"
+                )
             self._push_event("gameover", winner="impostors")
             return True
         return False
@@ -1013,13 +1025,15 @@ class AmongUsRoom:
                     self.ejection = None
                     self.emergency_cd_until = now + 18.0
                     self.sabotage_cd_until = now + 12.0
+                    living_imps = sum(1 for p in self.players if p.alive and p.role == "impostor")
+                    two_imp_tax = 5.0 if living_imps >= 2 else 0.0
                     imp_bot_idx = 0
                     for p in self.players:
                         if p.role == "impostor":
                             bot_stagger = (5.0 + imp_bot_idx * 9.0) if p.is_bot else 0.0
                             if p.is_bot:
                                 imp_bot_idx += 1
-                            p.kill_cd_until = now + float(self.config["kill_cooldown"]) + bot_stagger
+                            p.kill_cd_until = now + float(self.config["kill_cooldown"]) + two_imp_tax + bot_stagger
                             p.shift_cd_until = now + 12.0 + bot_stagger * 0.5
                 major = True
             return major
