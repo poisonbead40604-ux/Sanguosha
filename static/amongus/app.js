@@ -1,7 +1,7 @@
 // =========================================================================
 // AMONG US · THE SKELD — CLIENT APPLICATION (1:1 EDITION + SMART AI BOTS)
 // =========================================================================
-import { SkeldRenderer, GFX_PRESETS } from "./renderer.js";
+import { SkeldRenderer, GFX_PRESETS, getVentArrowLayout } from "./renderer.js";
 import { mountTaskMiniGame, mountSabotageFixPanel } from "./tasks.js";
 import { sfx } from "./sfx.js";
 import {
@@ -636,13 +636,8 @@ class AmongUsApp {
       const wy = this.renderer.camY + (e.clientY - rect.top - this.renderer.vh * 0.5) / this.renderer.zoom;
       const curV = this.mapData.vents.find((v) => v.id === this.state.you_in_vent);
       if (!curV) return;
-      for (const linkId of curV.links) {
-        const dest = this.mapData.vents.find((v) => v.id === linkId);
-        if (!dest) continue;
-        const ang = Math.atan2(dest.y - curV.y, dest.x - curV.x);
-        const ax = curV.x + Math.cos(ang) * 78;
-        const ay = curV.y + Math.sin(ang) * 78;
-        if (Math.hypot(wx - ax, wy - ay) < 48) {
+      for (const { dest, ax, ay } of getVentArrowLayout(curV, this.mapData.vents)) {
+        if (Math.hypot(wx - ax, wy - ay) < 44) {
           this._send({ action: "vent", op: "move", vent_id: dest.id });
           sfx.vent();
           return;

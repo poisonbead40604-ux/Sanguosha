@@ -232,34 +232,37 @@ ROOM_ROAM_SPOTS: dict[str, tuple[float, float]] = {
 }
 
 # =========================================================================
-# EXACT 1:1 Skeld 14-Vent Layout & Canonical Disconnected Loops!
+# Rich 22-Vent Local Skeld Network (NO Crossmap Teleports!)
+# Every edge vent has 2-3 local options; every central hub vent has 3-4 options!
 # =========================================================================
 VENTS: list[dict[str, Any]] = [
-    # Loop A: The Famous Triangle (Electrical <-> MedBay <-> Security)
-    {"id": "v_elec",   "room": "Electrical",   "x": 1560, "y": 1535, "links": ["v_medbay", "v_sec"]},
-    {"id": "v_medbay", "room": "MedBay",       "x": 1575, "y": 1125, "links": ["v_elec", "v_sec"]},
-    {"id": "v_sec",    "room": "Security",     "x": 1095, "y": 1465, "links": ["v_elec", "v_medbay"]},
+    # --- WEST WING ---
+    {"id": "v_ueng",   "room": "Upper Engine",   "x": 1080, "y": 295,  "links": ["v_ureac", "v_whall", "v_medbay"]},
+    {"id": "v_ureac",  "room": "Reactor",        "x": 490,  "y": 1020, "links": ["v_ueng", "v_lreac", "v_whall"]},
+    {"id": "v_lreac",  "room": "Reactor",        "x": 490,  "y": 1615, "links": ["v_ureac", "v_whall", "v_leng"]},
+    {"id": "v_whall",  "room": "West Hall",      "x": 860,  "y": 1140, "links": ["v_ueng", "v_ureac", "v_lreac", "v_sec"]},
+    {"id": "v_leng",   "room": "Lower Engine",   "x": 1080, "y": 2305, "links": ["v_lreac", "v_sec", "v_lhall"]},
+    {"id": "v_sec",    "room": "Security",       "x": 1095, "y": 1465, "links": ["v_medbay", "v_elec", "v_whall", "v_leng"]},
 
-    # Loop B: Cafeteria <-> Admin <-> East Hallway
-    {"id": "v_cafe",   "room": "Cafeteria",    "x": 2865, "y": 790,  "links": ["v_admin", "v_ehall"]},
-    {"id": "v_admin",  "room": "Admin",        "x": 2825, "y": 1675, "links": ["v_cafe", "v_ehall"]},
-    {"id": "v_ehall",  "room": "East Hall",    "x": 3650, "y": 1350, "links": ["v_cafe", "v_admin"]},
+    # --- CENTRAL HUBS (3-4 Local Options Each!) ---
+    {"id": "v_medbay", "room": "MedBay",         "x": 1575, "y": 1125, "links": ["v_sec", "v_elec", "v_ueng", "v_cafe_w"]},
+    {"id": "v_elec",   "room": "Electrical",     "x": 1560, "y": 1535, "links": ["v_medbay", "v_sec", "v_lhall", "v_sto_n"]},
+    {"id": "v_lhall",  "room": "Lower Hall",     "x": 1560, "y": 2195, "links": ["v_leng", "v_elec", "v_sto_s"]},
+    {"id": "v_cafe_w", "room": "Cafeteria",      "x": 2090, "y": 560,  "links": ["v_medbay", "v_cafe_e", "v_chall"]},
+    {"id": "v_cafe_e", "room": "Cafeteria",      "x": 2865, "y": 790,  "links": ["v_cafe_w", "v_chall", "v_admin", "v_weap"]},
+    {"id": "v_chall",  "room": "Central Hall",   "x": 2480, "y": 1190, "links": ["v_cafe_w", "v_cafe_e", "v_admin", "v_sto_n"]},
+    {"id": "v_admin",  "room": "Admin",          "x": 2825, "y": 1675, "links": ["v_cafe_e", "v_chall", "v_sto_n", "v_o2"]},
+    {"id": "v_sto_n",  "room": "Storage",        "x": 2575, "y": 1735, "links": ["v_chall", "v_admin", "v_elec", "v_sto_s"]},
+    {"id": "v_sto_s",  "room": "Storage",        "x": 2490, "y": 2345, "links": ["v_sto_n", "v_lhall", "v_comms"]},
 
-    # Loop C: Upper Engine <-> Upper Reactor
-    {"id": "v_ueng",   "room": "Upper Engine", "x": 1080, "y": 295,  "links": ["v_ureac"]},
-    {"id": "v_ureac",  "room": "Reactor",      "x": 490,  "y": 1020, "links": ["v_ueng"]},
-
-    # Loop D: Lower Engine <-> Lower Reactor
-    {"id": "v_leng",   "room": "Lower Engine", "x": 1080, "y": 2305, "links": ["v_lreac"]},
-    {"id": "v_lreac",  "room": "Reactor",      "x": 490,  "y": 1615, "links": ["v_leng"]},
-
-    # Loop E: Weapons <-> Upper Navigation
-    {"id": "v_weap",   "room": "Weapons",      "x": 3350, "y": 285,  "links": ["v_unav"]},
-    {"id": "v_unav",   "room": "Navigation",   "x": 4065, "y": 950,  "links": ["v_weap"]},
-
-    # Loop F: Shields <-> Lower Navigation
-    {"id": "v_shld",   "room": "Shields",      "x": 3475, "y": 2145, "links": ["v_lnav"]},
-    {"id": "v_lnav",   "room": "Navigation",   "x": 4065, "y": 1355, "links": ["v_shld"]},
+    # --- EAST WING ---
+    {"id": "v_weap",   "room": "Weapons",        "x": 3350, "y": 285,  "links": ["v_cafe_e", "v_o2", "v_unav"]},
+    {"id": "v_o2",     "room": "O2",             "x": 3355, "y": 875,  "links": ["v_weap", "v_admin", "v_ehall", "v_unav"]},
+    {"id": "v_ehall",  "room": "East Hall",      "x": 3650, "y": 1350, "links": ["v_o2", "v_unav", "v_lnav", "v_shld"]},
+    {"id": "v_unav",   "room": "Navigation",     "x": 4065, "y": 950,  "links": ["v_weap", "v_o2", "v_ehall", "v_lnav"]},
+    {"id": "v_lnav",   "room": "Navigation",     "x": 4065, "y": 1355, "links": ["v_unav", "v_ehall", "v_shld"]},
+    {"id": "v_shld",   "room": "Shields",        "x": 3475, "y": 2145, "links": ["v_ehall", "v_lnav", "v_comms"]},
+    {"id": "v_comms",  "room": "Communications", "x": 2865, "y": 2195, "links": ["v_sto_s", "v_shld"]},
 ]
 VENT_BY_ID = {v["id"]: v for v in VENTS}
 

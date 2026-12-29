@@ -13,6 +13,38 @@
 
 import { tRoom, tCam } from "./i18n.js";
 
+export function getVentArrowLayout(curV, allVents) {
+  if (!curV || !curV.links) return [];
+  const items = [];
+  for (const linkId of curV.links) {
+    const dest = allVents.find((v) => v.id === linkId);
+    if (!dest) continue;
+    items.push({ dest, ang: Math.atan2(dest.y - curV.y, dest.x - curV.x) });
+  }
+  items.sort((a, b) => a.ang - b.ang);
+  const minGap = 0.62;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i];
+      const b = items[(i + 1) % items.length];
+      let diff = b.ang - a.ang;
+      if (i === items.length - 1) diff += Math.PI * 2;
+      if (diff < minGap && items.length > 1) {
+        const push = (minGap - diff) * 0.52;
+        a.ang -= push;
+        b.ang += push;
+      }
+    }
+  }
+  const rad = 80;
+  return items.map((it) => ({
+    dest: it.dest,
+    ang: it.ang,
+    ax: curV.x + Math.cos(it.ang) * rad,
+    ay: curV.y + Math.sin(it.ang) * rad,
+  }));
+}
+
 export const GFX_PRESETS = {
   // Even Potato uses 56 fast rays so walls are NEVER see-through on any preset!
   potato:  { label: "🥔 Potato",  dprCap: 0.72, rays: 56,  glow: false, dust: false, grain: false, cracks: false, vignette: false },
@@ -1341,28 +1373,25 @@ export class SkeldRenderer {
 
     if (state.you_in_vent) {
       const curV = this.mapData.vents.find((v) => v.id === state.you_in_vent);
-      if (curV) {
-        for (const linkId of curV.links) {
-          const dest = this.mapData.vents.find((v) => v.id === linkId);
-          if (!dest) continue;
-          const ang = Math.atan2(dest.y - curV.y, dest.x - curV.x);
-          const ax = curV.x + Math.cos(ang) * 72;
-          const ay = curV.y + Math.sin(ang) * 72;
-          ctx.save();
-          ctx.translate(ax, ay);
-          ctx.rotate(ang);
-          ctx.fillStyle = "#facc15";
-          ctx.strokeStyle = "#18181b";
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.moveTo(19, 0); ctx.lineTo(-9, -12); ctx.lineTo(-4, 0); ctx.lineTo(-9, 12);
-          ctx.closePath(); ctx.fill(); ctx.stroke();
-          ctx.restore();
-          ctx.fillStyle = "#fef08a";
-          ctx.font = "800 10px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
-          ctx.textAlign = "center";
-          ctx.fillText(tRoom(dest.room), ax, ay + 20);
-        }
+      for (const { dest, ang, ax, ay } of getVentArrowLayout(curV, this.mapData.vents)) {
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = "#facc15";
+        ctx.strokeStyle = "#18181b";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(19, 0); ctx.lineTo(-9, -12); ctx.lineTo(-4, 0); ctx.lineTo(-9, 12);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.restore();
+        const lbl = tRoom(dest.room);
+        ctx.font = "800 10px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
+        ctx.textAlign = "center";
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(5, 7, 14, 0.92)";
+        ctx.strokeText(lbl, ax, ay + 22);
+        ctx.fillStyle = "#fef08a";
+        ctx.fillText(lbl, ax, ay + 22);
       }
     }
     this._drawNavigationArrows(ctx, state, localPlayer, timeSec);

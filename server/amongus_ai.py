@@ -770,11 +770,11 @@ def init_bots_for_meeting(room_obj: Any, now: float):
                     b.suspicion[other.id] = -120.0
 
         if bot.id == reporter_id:
-            b.next_speak_at = now + random.uniform(0.8, 1.5)
+            b.next_speak_at = now + random.uniform(0.7, 1.3)
         else:
-            b.next_speak_at = now + random.uniform(2.4, 9.5) + idx * 0.45
+            b.next_speak_at = now + random.uniform(1.5, 5.8) + idx * 0.38
 
-        vote_delay = random.uniform(3.0, min(14.0, room_obj.config.get("voting_time", 45) * 0.42))
+        vote_delay = random.uniform(3.5, min(15.0, room_obj.config.get("voting_time", 45) * 0.44))
         b.vote_at = m["voting_starts_at"] + vote_delay
 
 
@@ -791,21 +791,22 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
         if b.pending_replies:
             ready = [item for item in b.pending_replies if now >= item[0]]
             if ready:
-                b.pending_replies = [item for item in b.pending_replies if now < item[0]]
-                _, msg_txt = ready[0]
+                # Pop ONLY the first ready reply (keep any queued follow-up for next beat!)
+                first_ts, msg_txt = ready[0]
+                b.pending_replies.remove((first_ts, msg_txt))
                 room_obj.post_chat(bot, msg_txt, from_ai=True)
-                b.spoke_count += 1
-                b.next_speak_at = max(b.next_speak_at, now + random.uniform(5.0, 9.0))
+                # Direct replies to humans do NOT burn up spontaneous remarks!
+                b.next_speak_at = max(b.next_speak_at, now + random.uniform(4.5, 8.0))
                 changed = True
                 continue
 
-        if b.spoke_count < 2 and now >= b.next_speak_at and now < m["ends_at"] - 3.0:
+        if b.spoke_count < 3 and now >= b.next_speak_at and now < m["ends_at"] - 2.5:
             line = _compose_bot_remark(room_obj, bot, now)
             if line:
                 room_obj.post_chat(bot, line, from_ai=True)
                 changed = True
             b.spoke_count += 1
-            b.next_speak_at = now + random.uniform(9.5, 16.5)
+            b.next_speak_at = now + random.uniform(7.5, 13.5)
 
         if not b.voted and now >= m["voting_starts_at"] and now >= b.vote_at:
             target = choose_bot_vote(room_obj, bot, now)
@@ -1066,10 +1067,10 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
 # STRUCTURED EVIDENCE PARSER & CORRELATED MULTI-BOT RESPONSE ENGINE!
 # =========================================================================
 
-def _extract_mentioned_players(room_obj: Any, text_low: str) -> list[Any]:
+def _extract_mentioned_players(room_obj: Any, text_low: str, include_dead: bool = False) -> list[Any]:
     found = []
     for p in room_obj.players:
-        if not p.alive:
+        if not include_dead and not p.alive:
             continue
         nm = p.name.lower()
         col = p.color.lower()
@@ -1097,32 +1098,54 @@ def _extract_mentioned_room(text_low: str) -> str | None:
 def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]:
     low = text.lower().strip()
     zh = room_obj.config.get("lang") == "zh" or any(ord(ch) > 127 for ch in text)
-    mentioned = _extract_mentioned_players(room_obj, low)
-    targets = [p for p in mentioned if p.id != speaker.id]
+    mentioned_all = _extract_mentioned_players(room_obj, low, include_dead=True)
+    targets = [p for p in mentioned_all if p.alive and p.id != speaker.id]
+    dead_targets = [p for p in mentioned_all if not p.alive and p.id != speaker.id]
     room = _extract_mentioned_room(low)
+
+    # Detect SARCASM / JOKING tone ("yeah sure totally me lol", "obviously i vented /s", "jk", "haha sure buddy")
+    is_sarcastic = any(w in low for w in (
+        "/s", "jk", "joking", "kidding", "sarcasm", "sarcastic", "yeah sure", "oh sure", "sure buddy",
+        "sure bro", "yeah right", "totally me", "definitely me", "obviously me", "totally killed",
+        "totally vented", "haha", "lmao", "lmfao", "lol", "bro thinks", "nice try", "keep dreaming",
+        "开玩笑", "骗你的", "哈哈", "对对对", "当然是我啦",
+    ))
+
+    # Detect SELF-CONFESSION ("im the imposter", "i am imp", "yeah i killed him", "it was me", "vote me im imp")
+    is_self_confess = bool(
+        re.search(r"\b(i\s*am|im|i'm)\s+(the\s+)?(imp|impostor|imposter|killer)\b", low)
+        or any(w in low for w in (
+            "i killed", "i did it", "it was me", "yeah it was me", "ok fine it was me", "fine it was me",
+            "i vented", "i shapeshifted", "i shifted", "vote me out", "just vote me", "i give up",
+            "admit it", "im guilty", "i'm guilty", "catch me", "you caught me", "u caught me",
+            "我是内鬼", "我是狼", "就是我刀的", "是我杀的", "投我吧", "我承认", "我钻的管道",
+        ))
+    ) and not any(w in low for w in ("not me", "wasnt me", "wasn't me", "im not", "i'm not", "i didnt", "i didn't", "不是我", "我不是"))
 
     ev_kill = any(w in low for w in ("killed", "kill", "murder", "stabbed", "knifed", "self report", "selfed", "刀", "杀", "自刀"))
     ev_vent = any(w in low for w in ("vent", "vented", "venting", "hopped in", "jumped in", "管道", "钻管道", "跳管"))
-    ev_shift = any(w in low for w in ("shapeshift", "shifted", "morphed", "disguise", " ss", "ss ", "变形", "伪装"))
+    ev_shift = bool(
+        re.search(r"\bss\b", low)
+        or any(w in low for w in ("shapeshift", "shifted", "morphed", "disguise", "trick everyone", "tricked", "framed", "pretend", "变形", "伪装", "假扮"))
+    )
     ev_cams = any(w in low for w in ("on cams", "cameras", "security cam", "watched cams", "监控"))
     ev_fake = any(w in low for w in ("faked", "fake task", "task bar", "didnt go up", "didn't go up", "假任务", "进度条"))
     ev_fled = any(w in low for w in ("ran from", "ran out", "left the body", "standing over", "walked away from", "came out of", "跑出", "刚从", "站在尸体"))
     ev_chase = any(w in low for w in ("chased", "chasing", "following me", "followed me", "追我", "跟着我"))
     ev_5050 = any(w in low for w in ("vote me next", "if not ", "if its not", "if it's not", "50/50", "50 50", "trust me vote", "不是投我", "错了投我", "下轮投我"))
-    ev_lying = any(w in low for w in ("lying", "liar", "wasnt in", "wasn't in", "not in ", "cap", "capping", "never saw", "说谎", "撒谎", "没在", "骗人"))
+    ev_lying = any(w in low for w in ("lying", "liar", "wasnt in", "wasn't in", "not in ", "cap", "capping", "never saw", "trick", "tricking", "说谎", "撒谎", "没在", "骗人"))
 
     is_visual_clear = any(w in low for w in ("scanned", "medbay scan", "medscan", "asteroids", "did shields", "visual", "扫描", "打陨石", "开护盾", "可视化"))
     is_vouch = is_visual_clear or any(w in low for w in ("safe", "clear", "vouch", "innocent", "hard clear", "with me", "w me", "was with", "good", "好人", "清白", "保", "和我一起"))
     is_self_alibi = any(w in low for w in ("i was", "i'm in", "im in", "been in", "doing ", "my task", "not me", "im crew", "i'm crew", "我在", "我刚在", "不是我", "我是好人", "我是船员"))
-    is_accuse = bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
-        w in low for w in ("sus", "vote ", "eject", "impostor", "imp", "did it", "its ", "it's ", "可疑", "投", "内鬼", "狼")
+    is_accuse = (not is_self_confess) and bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
+        w in low for w in ("sus", "vote ", "eject", "impostor", "imposter", "imp", "did it", "its ", "it's ", "可疑", "投", "内鬼", "狼")
     ))
     is_why = any(w in low for w in ("why", "proof", "evidence", "how do u know", "how do you know", "explain", "为什么", "证据", "实锤", "凭什么"))
     is_ask_room = bool(room and any(w in low for w in ("who was in", "anyone in", "anybody in", "was anyone", "who went", "谁在", "有人在", "去过")))
     is_ask_where = any(w in low for w in ("where", "what room", "u see", "anyone see", "did u see", "did you see", "在哪", "哪里", "去哪", "看到"))
     is_skip = any(w in low for w in ("skip", "no proof", "dont vote", "don't vote", "跳过", "先过", "过吧", "不投"))
 
-    # Specific evidence label so bots can echo & correlate directly!
     ev_type = None
     if ev_kill: ev_type = "kill"
     elif ev_vent: ev_type = "vent"
@@ -1135,7 +1158,8 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
     elif ev_5050: ev_type = "5050"
 
     return {
-        "low": low, "zh": zh, "targets": targets, "room": room,
+        "low": low, "zh": zh, "targets": targets, "dead_targets": dead_targets, "room": room,
+        "is_sarcastic": is_sarcastic, "is_self_confess": is_self_confess,
         "ev_type": ev_type, "ev_5050": ev_5050, "ev_cams": ev_cams, "ev_shift": ev_shift,
         "is_visual_clear": is_visual_clear, "is_vouch": is_vouch, "is_self_alibi": is_self_alibi,
         "is_accuse": is_accuse, "is_why": is_why, "is_ask_room": is_ask_room,
@@ -1143,9 +1167,9 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
     }
 
 
-def _queue_reply(bot: Any, now: float, text: str, delay_min: float = 0.75, delay_max: float = 1.65):
+def _queue_reply(bot: Any, now: float, text: str, delay_min: float = 0.65, delay_max: float = 1.45):
     b: BotBrain = bot.brain
-    if len(b.pending_replies) < 2 and text:
+    if len(b.pending_replies) < 4 and text:
         b.pending_replies.append((now + random.uniform(delay_min, delay_max), text))
 
 
@@ -1188,11 +1212,107 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                         b.suspicion[t.id] -= 32.0 if info["is_visual_clear"] else 18.0
         return
 
-    # ================= HUMAN SPOKE -> LISTEN CAREFULLY & ROUTE TO THE EXACT RELEVANT BOT(S)! =================
+    # ================= HUMAN SPOKE -> LISTEN CAREFULLY & ALWAYS RESPOND TO THE PLAYER! =================
     random.shuffle(living_bots)
+    if not living_bots:
+        return
     replies_sent = 0
+    dead_targets = info["dead_targets"]
 
-    # --- 1. HUMAN GAVE HARD EVIDENCE / ACCUSATION AGAINST SPECIFIC TARGET(S)! ---
+    # --- 0a. SELF-CONFESSION & SARCASM ("im the imposter", "yeah totally me lol", "vote me i killed him") ---
+    if info["is_self_confess"]:
+        if info["is_sarcastic"]:
+            # Bots GET THE SARCASM and banter right back like real humans!
+            b1 = living_bots[0]
+            r1 = (
+                _pick_fresh(m, [
+                    f"哈哈行行行{sp_nm}别阴阳怪气了，说正经的你刚才在哪？",
+                    f"笑死，{sp_nm}这反话说的，不过你还没报位置呢",
+                    f"别搞笑啦{sp_nm}，认真点你觉得谁可疑？",
+                ])
+                if zh else
+                _pick_fresh(m, [
+                    f"lmao ok chill {sp_nm} we get the sarcasm, seriously tho where were u?",
+                    f"haha ok comedian {sp_nm}, nice sarcasm but u still didnt give an alibi",
+                    f"lol sure bro very funny, who do u actually think did it {sp_nm}?",
+                    f"lmao {sp_nm} being sarcastic doesnt clear u tho, drop ur real room",
+                ])
+            )
+            _queue_reply(b1, now, r1, 0.65, 1.35)
+            if len(living_bots) >= 2:
+                b2 = living_bots[1]
+                r2 = (
+                    _pick_fresh(m, ["哈哈真的，别带偏了抓紧找内鬼", "虽然是开玩笑但莫名有点可疑哈哈"])
+                    if zh else
+                    _pick_fresh(m, ["fr haha watch him actually be imposter joking like that", "lol careful joking like that ur gonna get voted out"])
+                )
+                _queue_reply(b2, now, r2, 1.25, 2.15)
+            return
+
+        # Serious confession ("im the imposter", "yeah i killed him vote me")!
+        cleared_witness = next((b for b in living_bots if b.role == "crewmate" and speaker.id in b.brain.hard_cleared), None)
+        if cleared_witness:
+            rep = (
+                f"别闹了{sp_nm}，我亲眼看你做完可视化任务你是铁好人"
+                if zh else
+                f"bro stop trolling {sp_nm} i literally watched u do a visual task earlier u cant be imp"
+            )
+            _queue_reply(cleared_witness, now, rep, 0.65, 1.35)
+            return
+
+        imp_partner = next((b for b in living_bots if b.role == "impostor" and speaker.role == "impostor"), None)
+        crew_bots = [b for b in living_bots if b.role == "crewmate"]
+        for bot in crew_bots:
+            if speaker.id in bot.brain.suspicion:
+                bot.brain.suspicion[speaker.id] += 92.0
+                bot.brain.sus_reasons[speaker.id] = "自己承认是内鬼了" if zh else "u literally admitted to being imposter in chat"
+        if crew_bots:
+            c1 = crew_bots[0]
+            r1 = (
+                _pick_fresh(m, [
+                    f"等等{sp_nm}你直接自爆了？？行那我直接投{sp_nm}",
+                    f"啊？{sp_nm}自己承认是内鬼了，这把最轻松的一票",
+                    f"不管是不是开玩笑，自爆直接投{sp_nm}吧",
+                ])
+                if zh else
+                _pick_fresh(m, [
+                    f"wait WHAT did {sp_nm} just confess in chat?? easiest vote ever",
+                    f"bro {sp_nm} literally just admitted it lmao ok voting {sp_nm}",
+                    f"wait is {sp_nm} giving up or trolling? either way im voting {sp_nm}",
+                    f"ok bet if {sp_nm} is literally saying theyre imp im locking in {sp_nm}",
+                ])
+            )
+            _queue_reply(c1, now, r1, 0.6, 1.25)
+        if imp_partner:
+            rp = (
+                _pick_fresh(m, [f"别瞎开玩笑啊{sp_nm}，大家别信他在搞节目效果", f"哈哈{sp_nm}明显在开玩笑吧，别浪费票"])
+                if zh else
+                _pick_fresh(m, [f"bro {sp_nm} stop trolling ur gonna get voted out for nothing lol", f"wait guys {sp_nm} is obviously joking dont waste a vote"])
+            )
+            _queue_reply(imp_partner, now, rp, 1.15, 1.95)
+        elif len(crew_bots) >= 2:
+            r2 = (
+                _pick_fresh(m, [f"行那我也投{sp_nm}，谢谢自爆", f"好家伙直接自首，投{sp_nm}"])
+                if zh else
+                _pick_fresh(m, [f"yeah im not taking chances voting {sp_nm}", f"alright thanks for the free win {sp_nm} lmao"])
+            )
+            _queue_reply(crew_bots[1], now, r2, 1.25, 2.1)
+        return
+
+    # --- 0b. HUMAN NAMED SOMEONE WHO IS ALREADY DEAD ("luna where were u" when Luna is dead) ---
+    if not targets and dead_targets:
+        dt = dead_targets[0]
+        dn = dt.name if zh else dt.name.lower()
+        b1 = living_bots[0]
+        rep = (
+            f"兄弟，{dn}已经阵亡了啊哈哈"
+            if zh else
+            _pick_fresh(m, [f"bro {dn} is literally dead lol", f"uh {sp_nm} {dn} is already dead..."])
+        )
+        _queue_reply(b1, now, rep, 0.65, 1.35)
+        return
+
+    # --- 1. HUMAN GAVE HARD EVIDENCE / ACCUSATION / DIRECT TRICK QUESTION AGAINST SPECIFIC TARGET(S)! ---
     if info["is_accuse"] and targets:
         target = targets[0]
         tn = target.name if zh else target.name.lower()
@@ -1207,14 +1327,22 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                 if speaker.id in tb.suspicion:
                     tb.suspicion[speaker.id] += 35.0
                 if zh:
-                    if ev_type == "vent":
+                    if ev_type == "shift":
+                        rep = _pick_fresh(m, [f"笑死我哪会变形啊，我一直在{my_r}{my_t}，{sp_nm}别乱甩锅", f"不是我变的！我全程在{my_r}，{sp_nm}你是不是自己在嫁祸我"])
+                    elif ev_type == "vent":
                         rep = _pick_fresh(m, [f"啥？？我根本没去过{rm_lbl}，一直在{my_r}{my_t}，{sp_nm}别乱污蔑人", f"怎么可能钻管道，我一直在{my_r}，要么变形者要么{sp_nm}在带节奏"])
                     elif ev_type == "kill":
                         rep = _pick_fresh(m, [f"别胡说{sp_nm}！我全程在{my_r}{my_t}，是不是有变形者变我了", f"纯属污蔑，我根本没去{rm_lbl}，反而感觉{sp_nm}在自导自演"])
                     else:
                         rep = _pick_fresh(m, [f"不是我啊，我刚一直在{my_r}{my_t}，{sp_nm}别瞎推", f"我真在{my_r}做任务，{sp_nm}你这么急着推我才可疑吧"])
                 else:
-                    if ev_type == "vent":
+                    if ev_type == "shift":
+                        rep = _pick_fresh(m, [
+                            f"lmao what no?? why would i ss to trick anyone i was literally in {my_r} doing {my_t}",
+                            f"bro i didnt shapeshift at all, been in {my_r} the whole time — nice try pinning it on me {sp_nm}",
+                            f"nah {sp_nm} thats cap i cant even ss, i was knocking out {my_t} in {my_r}",
+                        ])
+                    elif ev_type == "vent":
                         rep = _pick_fresh(m, [
                             f"yo what?? i wasnt even near {rm_lbl}, i was literally in {my_r} doing {my_t}",
                             f"bro i didnt vent in {rm_lbl} i was in {my_r} the whole time, {sp_nm} is making stuff up",
@@ -1240,17 +1368,24 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                             f"nah thats cap i wasnt even near {rm_lbl}, been in {my_r} the whole time",
                             f"bro stop throwing i was doing {my_t} in {my_r}, check if its ss",
                         ])
-                _queue_reply(target, now, rep, 0.7, 1.4)
+                _queue_reply(target, now, rep, 0.65, 1.35)
             else:
                 # Innocent crewmate bot defends using REAL witness or exact alibi!
                 wit = next((s for s in reversed(tb.sightings) if s.perceived_id != speaker.id and (now - s.ts) < 32.0), None)
                 if zh:
-                    if wit:
+                    if ev_type == "shift":
+                        rep = _pick_fresh(m, [f"我是船员根本没变形技能啊{sp_nm}！我一直在{my_r}{my_t}", f"真不是我变形的，我全程在{my_r}，肯定是内鬼变我的样子骗人"])
+                    elif wit:
                         rep = _pick_fresh(m, [f"真不是我！我一直在{my_r}{my_t}，{wit.perceived_name}可以作证", f"别投错好人啊，刚在{my_r}碰到{wit.perceived_name}了，小心是变形者"])
                     else:
                         rep = _pick_fresh(m, [f"我是真船员，刚一直在{my_r}{my_t}，别投错了", f"真不是我{sp_nm}，会不会是变形者变成我的样子？"])
                 else:
-                    if wit:
+                    if ev_type == "shift":
+                        rep = _pick_fresh(m, [
+                            f"bro i cant even shapeshift im literally crewmate lol, i was in {my_r} doing {my_t}",
+                            f"nah {sp_nm} i didnt ss to trick anyone, been doing {my_t} in {my_r} — someone else is framing me",
+                        ])
+                    elif wit:
                         wn = wit.perceived_name.lower()
                         rep = _pick_fresh(m, [
                             f"yo im literally crewmate i was in {my_r} doing {my_t}, ask {wn} they saw me",
@@ -1261,7 +1396,7 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                             f"bro im actually crewmate i was stuck doing {my_t} in {my_r}, has to be ss if u saw me",
                             f"nah dont throw the round im innocent, been in {my_r} doing {my_t}",
                         ])
-                _queue_reply(target, now, rep, 0.7, 1.4)
+                _queue_reply(target, now, rep, 0.65, 1.35)
             replies_sent += 1
 
         # 1b. EVERY OTHER BOT ACTUALLY LISTENS TO YOUR EVIDENCE & UPDATES SUSPICION / VOTES!
@@ -1580,12 +1715,34 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             _queue_reply(living_bots[0], now, rep, 0.75, 1.5)
         return
 
-    # --- 8. GENERAL "WHERE?" / "WHO SUS?" / CASUAL CHAT ---
+    # --- 8. GENERAL "WHERE?" / "WHO SUS?" / DIRECT MENTION / CASUAL BANTER (NEVER SILENT!) ---
     if info["is_ask_where"] and body_room and living_bots:
         bot = living_bots[0]
         my_loc = _zh_room(bot.brain.fake_alibi_room if bot.role == "impostor" else bot.brain.claimed_alibi_room) if zh else _short_room(bot.brain.fake_alibi_room if bot.role == "impostor" else bot.brain.claimed_alibi_room)
         rep = f"尸体在{br}，我刚才在{my_loc}" if zh else f"body was in {br}, i was over in {my_loc}"
-        _queue_reply(bot, now, rep, 0.7, 1.3)
+        _queue_reply(bot, now, rep, 0.65, 1.25)
+        return
+
+    # Direct mention of a living bot in casual chat ("yo luna", "nice try orbit", "luna what do u think?")
+    if targets and targets[0].is_bot:
+        tbot = targets[0]
+        tb: BotBrain = tbot.brain
+        if info["is_sarcastic"]:
+            rep = (
+                _pick_fresh(m, [f"哈哈别阴阳我啊{sp_nm}，我真是清白的", f"笑死{sp_nm}你这语气，我真没干啥啊"])
+                if zh else
+                _pick_fresh(m, [f"lmao chill {sp_nm} why u coming at me like that", f"haha alright {sp_nm} very funny, im literally innocent tho"])
+            )
+        else:
+            top_id, top_sc = _top_suspect(tb)
+            if top_id and top_sc >= 24.0:
+                tobj = room_obj.get_player(top_id)
+                tn2 = tobj.name if zh else tobj.name.lower()
+                rep = f"嗯我在听，目前觉得{tn2}最可疑，{sp_nm}你怎么看？" if zh else f"yeah whats up {sp_nm}? rn im kinda eyeing {tn2} tbh, what do u think?"
+            else:
+                my_r = _zh_room(tb.fake_alibi_room if tbot.role == "impostor" else tb.claimed_alibi_room) if zh else _short_room(tb.fake_alibi_room if tbot.role == "impostor" else tb.claimed_alibi_room)
+                rep = f"咋了{sp_nm}？我刚一直在{my_r}，你有什么线索吗？" if zh else f"yo whats up {sp_nm}? i was over in {my_r}, u got anything on someone?"
+        _queue_reply(tbot, now, rep, 0.65, 1.35)
         return
 
     if ("who" in info["low"] or "谁" in info["low"] or "?" in info["low"] or "？" in info["low"]) and living_bots:
@@ -1601,7 +1758,50 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                 rep = f"eyeing {tn} rn — {rsn}" if rsn else f"kinda sus of {tn} rn tbh"
         else:
             rep = "暂时没啥铁证，大家再报下位置？" if zh else "nobody stands out yet tbh, everyone drop where u were"
-        _queue_reply(best_bot, now, rep, 0.8, 1.5)
+        _queue_reply(best_bot, now, rep, 0.7, 1.4)
+        return
+
+    # --- 9. GUARANTEED CONTEXTUAL RESPONSE TO ANY CASUAL / SARCASTIC / FREEFORM MESSAGE! ---
+    b1 = living_bots[0]
+    tid, tsc = _top_suspect(b1.brain)
+    top_obj = room_obj.get_player(tid) if (tid and tsc >= 22.0) else None
+    if info["is_sarcastic"]:
+        rep = (
+            _pick_fresh(m, [f"哈哈{sp_nm}别开玩笑了，快说你刚才在哪", f"笑死，不过认真点这轮到底投谁啊"])
+            if zh else
+            _pick_fresh(m, [
+                f"lmao {sp_nm} quit playing around, who do u actually sus?",
+                f"haha alright {sp_nm}, sarcasm aside where were u when the body dropped?",
+                f"lol bro this lobby is cooked, seriously tho skip or vote?",
+            ])
+        )
+    elif top_obj and top_obj.alive:
+        tn = top_obj.name if zh else top_obj.name.lower()
+        rep = (
+            _pick_fresh(m, [f"确实，不过我还在盯着{tn}，{sp_nm}你觉得投他还是过？", f"嗯嗯，话说{sp_nm}你刚才有没有碰到{tn}？"])
+            if zh else
+            _pick_fresh(m, [
+                f"fr tho, {sp_nm} what do u think about {tn}?",
+                f"yeah idk this round is wild, im still kinda watching {tn} ngl",
+                f"true {sp_nm}, u voting {tn} or skipping?",
+            ])
+        )
+    else:
+        rep = (
+            _pick_fresh(m, [
+                f"确实哈哈，话说{sp_nm}你刚才在哪个房间？",
+                f"这局太乱了，{sp_nm}你觉得先过还是有人可疑？",
+                f"有道理，下轮大家别落单了",
+            ])
+            if zh else
+            _pick_fresh(m, [
+                f"fr this round is chaotic, {sp_nm} where were u btw?",
+                f"yeah idk man someone in here is lying hard, who u leaning {sp_nm}?",
+                f"true, feels like nobody saw anything near {br} — skip or u got a read?",
+                f"lowkey {sp_nm} u got any leads or should we just skip and group up?",
+            ])
+        )
+    _queue_reply(b1, now, rep, 0.7, 1.45)
 
 
 def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
