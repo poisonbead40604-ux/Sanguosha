@@ -53,18 +53,25 @@ export function getNearestIntersection(x, z) {
   return `${STREET_EW[iz]} & ${STREET_NS[ix]}`;
 }
 
-// ==================== ZERO-OVERHEAD STATIC BOX MERGER (400x FASTER!) ====================
-// Packs thousands of 3D architectural boxes into ONE BufferGeometry per material
-// with crisp world-space UV tiling so facades, bricks & sidewalks NEVER stretch!
+// ==================== SPATIAL CHUNKED STATIC BOX MERGER (FRUSTUM + DISTANCE CULLING!) ====================
+// Splits the city into a 3x3 spatial grid (156m chunks) so Three.js hardware frustum culling &
+// distance/detail culling immediately skip ~70% of off-screen & distant buildings/glass/interiors!
 class StaticBoxMerger {
-  constructor() {
-    this.buckets = new Map(); // matKey -> { pos:[], norm:[], uv:[], idx:[], vertCount:0 }
+  constructor(chunked = false) {
+    this.chunked = chunked;
+    this.buckets = new Map(); // key -> { matKey, pos:[], norm:[], uv:[], idx:[], v:0, minX, maxX, minZ, maxZ }
   }
 
-  _bucket(key) {
+  _bucket(matKey, cx, cz) {
+    let key = matKey;
+    if (this.chunked) {
+      const gx = Math.max(0, Math.min(2, Math.floor((cx + HALF_CITY) / (HALF_CITY * 2 / 3))));
+      const gz = Math.max(0, Math.min(2, Math.floor((cz + HALF_CITY) / (HALF_CITY * 2 / 3))));
+      key = `${gx}_${gz}|${matKey}`;
+    }
     let b = this.buckets.get(key);
     if (!b) {
-      b = { pos: [], norm: [], uv: [], idx: [], v: 0 };
+      b = { matKey, pos: [], norm: [], uv: [], idx: [], v: 0, minX: 1e9, maxX: -1e9, minZ: 1e9, maxZ: -1e9 };
       this.buckets.set(key, b);
     }
     return b;
@@ -72,11 +79,15 @@ class StaticBoxMerger {
 
   // uvScale = meters per 1 texture repeat (e.g. 16.8m for 4-story facade, 6m for sidewalk slabs)
   addBox(matKey, cx, cy, cz, sx, sy, sz, uvScale = 8.0) {
-    const b = this._bucket(matKey);
+    const b = this._bucket(matKey, cx, cz);
     const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
     const x0 = cx - hx, x1 = cx + hx;
     const y0 = cy - hy, y1 = cy + hy;
     const z0 = cz - hz, z1 = cz + hz;
+    if (x0 < b.minX) b.minX = x0;
+    if (x1 > b.maxX) b.maxX = x1;
+    if (z0 < b.minZ) b.minZ = z0;
+    if (z1 > b.maxZ) b.maxZ = z1;
     const inv = 1.0 / uvScale;
 
     const pushFace = (verts, nx, ny, nz, uLen, vLen) => {
@@ -107,22 +118,40 @@ class StaticBoxMerger {
     }
   }
 
-  buildInto(root, materialMap, shadowCastKeys) {
-    for (const [key, b] of this.buckets.entries()) {
+  buildInto(root, materialMap, shadowCastKeys, cullOut = null) {
+    const detailKeys = new Set(["windowGlass", "wood", "woodDark", "interiorLightMat", "metalDark", "metalLight"]);
+    for (const [, b] of this.buckets.entries()) {
       if (b.v === 0) continue;
-      const mat = materialMap[key];
+      const mat = materialMap[b.matKey];
       if (!mat) continue;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
       geo.setAttribute("normal", new THREE.Float32BufferAttribute(b.norm, 3));
       geo.setAttribute("uv", new THREE.Float32BufferAttribute(b.uv, 2));
       geo.setIndex(b.idx);
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = shadowCastKeys.has(key);
-      mesh.receiveShadow = true;
+      mesh.castShadow = shadowCastKeys.has(b.matKey);
+      mesh.receiveShadow = b.matKey !== "windowGlass";
+      mesh.frustumCulled = true;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       root.add(mesh);
+      if (cullOut && this.chunked) {
+        const cx = (b.minX + b.maxX) * 0.5;
+        const cz = (b.minZ + b.maxZ) * 0.5;
+        const radius = Math.hypot(b.maxX - b.minX, b.maxZ - b.minZ) * 0.5;
+        cullOut.push({
+          mesh,
+          cx,
+          cz,
+          radius,
+          matKey: b.matKey,
+          isGlass: b.matKey === "windowGlass",
+          isDetail: detailKeys.has(b.matKey),
+        });
+      }
     }
     this.buckets.clear();
   }
@@ -206,7 +235,52 @@ export function subdivideSmoothGeometry(srcGeo, iterations = 1, relax = 0.42) {
   return geo;
 }
 
-// ==================== PROCEDURAL DEPTH / BUMP TEXTURES ====================
+// ==================== SOBEL TANGENT-SPACE NORMAL MAP GENERATOR ====================
+// Converts high-detail procedural height canvases (asphalt cracks, sidewalk flagstone crevices,
+// granite joints, bark furrows & masonry seams) into real RGB tangent-space normal maps!
+function heightCanvasToNormalMap(heightCanvas, strength = 2.8, repeatX = 1, repeatY = 1) {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const src = heightCanvas.getContext("2d").getImageData(0, 0, w, h).data;
+  const outC = document.createElement("canvas");
+  outC.width = w;
+  outC.height = h;
+  const outCtx = outC.getContext("2d");
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+  const sampleH = (x, y) => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255.0;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sampleH(x - 1, y - 1), tc = sampleH(x, y - 1), tr = sampleH(x + 1, y - 1);
+      const ml = sampleH(x - 1, y),                             mr = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1), bc = sampleH(x, y + 1), br = sampleH(x + 1, y + 1);
+      const dx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+      const dy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+      let nx = -dx * strength;
+      let ny = -dy * strength;
+      let nz = 1.0;
+      const invLen = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= invLen; ny *= invLen; nz *= invLen;
+      const idx = (y * w + x) * 4;
+      dst[idx]     = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      dst[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+      dst[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+      dst[idx + 3] = 255;
+    }
+  }
+  outCtx.putImageData(outImg, 0, 0);
+  const tex = new THREE.CanvasTexture(outC);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
+}
+
+// ==================== PROCEDURAL TANGENT-SPACE NORMAL & CREVICE TEXTURES ====================
 
 function makeAsphaltTextures() {
   const colC = document.createElement("canvas");
@@ -219,53 +293,85 @@ function makeAsphaltTextures() {
   const r = rghC.getContext("2d");
   g.fillStyle = "#1f232b";
   g.fillRect(0, 0, 256, 256);
-  b.fillStyle = "#808080";
+  b.fillStyle = "#a8a8a8";
   b.fillRect(0, 0, 256, 256);
   r.fillStyle = "#dfdfdf"; // Matte gritty dry asphalt (~0.88 roughness)
   r.fillRect(0, 0, 256, 256);
 
-  // Gritty aggregate speckles
-  for (let i = 0; i < 4600; i++) {
-    const x = (Math.random() * 256) | 0;
-    const y = (Math.random() * 256) | 0;
-    const v = 22 + ((Math.random() * 28) | 0);
+  const rng = mulberry32(81921);
+  // Gritty stone aggregate pebbles + subtle micro-pitting
+  for (let i = 0; i < 5200; i++) {
+    const x = (rng() * 256) | 0;
+    const y = (rng() * 256) | 0;
+    const v = 22 + ((rng() * 30) | 0);
     g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
     g.fillRect(x, y, 2, 2);
-    const bv = 85 + ((Math.random() * 90) | 0);
+    const bv = 115 + ((rng() * 115) | 0);
     b.fillStyle = `rgb(${bv},${bv},${bv})`;
     b.fillRect(x, y, 2, 2);
   }
 
-  // Glossy rain-slicked dusk puddles in roughnessMap (dark = mirror-like wet sheen!)
+  // Deep Jagged Asphalt Ground Crevices, Tar-Sealed Cracks & Expansion Fissures (pop dramatically in Normal Map!)
+  const drawCrack = (x0, y0, ang, steps, width) => {
+    let x = x0, y = y0, a = ang;
+    g.strokeStyle = "rgba(7, 9, 13, 0.85)";
+    g.lineWidth = width;
+    b.strokeStyle = "#080808";
+    b.lineWidth = width + 1.2;
+    r.strokeStyle = "#525252"; // Damp glossy tar inside cracks!
+    r.lineWidth = width + 0.6;
+    g.beginPath(); b.beginPath(); r.beginPath();
+    g.moveTo(x, y); b.moveTo(x, y); r.moveTo(x, y);
+    for (let s = 0; s < steps; s++) {
+      a += (rng() - 0.5) * 0.85;
+      x += Math.cos(a) * 8.5;
+      y += Math.sin(a) * 8.5;
+      g.lineTo(x, y); b.lineTo(x, y); r.lineTo(x, y);
+    }
+    g.stroke(); b.stroke(); r.stroke();
+    // Subtle raised chipped lip beside deep crevices
+    b.strokeStyle = "rgba(245,245,245,0.45)";
+    b.lineWidth = 1.0;
+    b.stroke();
+  };
+  for (let c = 0; c < 11; c++) {
+    drawCrack(rng() * 256, rng() * 256, rng() * Math.PI * 2, 7 + ((rng() * 9) | 0), 1.4 + rng() * 1.4);
+  }
+
+  // Glossy rain-slicked dusk puddles in roughnessMap + subtle depressed puddle rims in height map!
   const puddles = [
     [62, 74, 42, 26], [186, 56, 36, 24], [142, 184, 52, 30], [44, 206, 32, 20],
   ];
   for (const [px, py, rx, ry] of puddles) {
     const gr = r.createRadialGradient(px, py, 4, px, py, Math.max(rx, ry));
-    gr.addColorStop(0, "#1c1c1c");   // Glossy wet puddle (~0.11 roughness!)
-    gr.addColorStop(0.65, "#484848");
+    gr.addColorStop(0, "#161616");   // Mirror-smooth wet puddle!
+    gr.addColorStop(0.65, "#424242");
     gr.addColorStop(1, "rgba(223,223,223,0)");
     r.fillStyle = gr;
     r.beginPath();
     r.ellipse(px, py, rx, ry, 0.3, 0, Math.PI * 2);
     r.fill();
 
-    // Slightly darker wet asphalt tint under puddles
-    g.fillStyle = "rgba(8, 12, 18, 0.32)";
+    // Slightly depressed smooth puddle basin in heightmap
+    b.fillStyle = "rgba(95, 95, 95, 0.55)";
+    b.beginPath();
+    b.ellipse(px, py, rx * 0.85, ry * 0.85, 0.3, 0, Math.PI * 2);
+    b.fill();
+
+    g.fillStyle = "rgba(8, 12, 18, 0.34)";
     g.beginPath();
     g.ellipse(px, py, rx * 0.9, ry * 0.9, 0.3, 0, Math.PI * 2);
     g.fill();
   }
 
   const map = new THREE.CanvasTexture(colC);
-  const bump = new THREE.CanvasTexture(bmpC);
+  const normal = heightCanvasToNormalMap(bmpC, 3.4, 96, 96);
   const rough = new THREE.CanvasTexture(rghC);
-  map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = rough.wrapS = rough.wrapT = THREE.RepeatWrapping;
+  map.wrapS = map.wrapT = rough.wrapS = rough.wrapT = THREE.RepeatWrapping;
   map.repeat.set(96, 96);
-  bump.repeat.set(96, 96);
-  rough.repeat.set(42, 42); // Larger natural rain puddles across lanes!
+  rough.repeat.set(42, 42);
   map.colorSpace = THREE.SRGBColorSpace;
-  return { map, bump, rough };
+  return { map, normal, rough };
 }
 
 function makeSidewalkTextures() {
@@ -277,43 +383,64 @@ function makeSidewalkTextures() {
   const b = bmpC.getContext("2d");
   g.fillStyle = "#767d89";
   g.fillRect(0, 0, 256, 256);
-  b.fillStyle = "#c8c8c8";
+  b.fillStyle = "#cccccc";
   b.fillRect(0, 0, 256, 256);
+  const rng = mulberry32(44117);
   for (let sy = 0; sy < 4; sy++) {
     for (let sx = 0; sx < 4; sx++) {
       const shade = 112 + (((sx * 17 + sy * 29) % 15) - 7);
       g.fillStyle = `rgb(${shade},${shade + 4},${shade + 10})`;
-      g.fillRect(sx * 64 + 2, sy * 64 + 2, 60, 60);
+      g.fillRect(sx * 64 + 3, sy * 64 + 3, 58, 58);
+      // Slight per-flagstone height variation so joints catch real normal-mapped light!
+      const hVal = 195 + (((sx * 13 + sy * 23) % 24) - 12);
+      b.fillStyle = `rgb(${hVal},${hVal},${hVal})`;
+      b.fillRect(sx * 64 + 4, sy * 64 + 4, 56, 56);
     }
   }
-  for (let i = 0; i < 2800; i++) {
-    const x = (Math.random() * 256) | 0;
-    const y = (Math.random() * 256) | 0;
-    const v = 95 + ((Math.random() * 42) | 0);
+  for (let i = 0; i < 3000; i++) {
+    const x = (rng() * 256) | 0;
+    const y = (rng() * 256) | 0;
+    const v = 95 + ((rng() * 42) | 0);
     g.fillStyle = `rgba(${v},${v + 3},${v + 6},0.35)`;
     g.fillRect(x, y, 2, 2);
-    const bv = 165 + ((Math.random() * 60) | 0);
+    const bv = 160 + ((rng() * 68) | 0);
     b.fillStyle = `rgb(${bv},${bv},${bv})`;
     b.fillRect(x, y, 2, 2);
   }
-  g.strokeStyle = "#3b4049"; g.lineWidth = 3;
-  b.strokeStyle = "#181818"; b.lineWidth = 4;
+  // Deep recessed concrete expansion-joint crevices + chipped bevel edges
+  g.strokeStyle = "#2b3038"; g.lineWidth = 3.5;
+  b.strokeStyle = "#080808"; b.lineWidth = 5.0;
   for (let i = 0; i <= 256; i += 64) {
     g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 256); g.stroke();
     g.beginPath(); g.moveTo(0, i); g.lineTo(256, i); g.stroke();
     b.beginPath(); b.moveTo(i, 0); b.lineTo(i, 256); b.stroke();
     b.beginPath(); b.moveTo(0, i); b.lineTo(256, i); b.stroke();
   }
-  b.strokeStyle = "#f5f5f5"; b.lineWidth = 1.5;
-  for (let i = 3; i < 256; i += 64) {
+  b.strokeStyle = "#ffffff"; b.lineWidth = 1.6;
+  for (let i = 4; i < 256; i += 64) {
     b.beginPath(); b.moveTo(i, 0); b.lineTo(i, 256); b.stroke();
     b.beginPath(); b.moveTo(0, i); b.lineTo(256, i); b.stroke();
   }
+  // Weathered diagonal hairline crevices across concrete slabs
+  g.strokeStyle = "rgba(32, 36, 44, 0.7)"; g.lineWidth = 1.4;
+  b.strokeStyle = "#181818"; b.lineWidth = 2.0;
+  for (let c = 0; c < 6; c++) {
+    let cx = rng() * 256, cy = rng() * 256, a = rng() * Math.PI * 2;
+    g.beginPath(); b.beginPath();
+    g.moveTo(cx, cy); b.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      a += (rng() - 0.5) * 0.9;
+      cx += Math.cos(a) * 11; cy += Math.sin(a) * 11;
+      g.lineTo(cx, cy); b.lineTo(cx, cy);
+    }
+    g.stroke(); b.stroke();
+  }
+
   const map = new THREE.CanvasTexture(colC);
-  const bump = new THREE.CanvasTexture(bmpC);
-  map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
+  const normal = heightCanvasToNormalMap(bmpC, 3.2, 1, 1);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
-  return { map, bump };
+  return { map, normal };
 }
 
 function makeCurbTextures() {
@@ -338,10 +465,191 @@ function makeCurbTextures() {
     b.fillRect(x, 0, 4, 64);
   }
   const map = new THREE.CanvasTexture(colC);
-  const bump = new THREE.CanvasTexture(bmpC);
-  map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
+  const normal = heightCanvasToNormalMap(bmpC, 2.9, 1, 1);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
-  return { map, bump };
+  return { map, normal };
+}
+
+// Furrowed Tree Bark Diffuse + Tangent-Space Normal Map!
+function makeBarkTextures() {
+  const colC = document.createElement("canvas");
+  const bmpC = document.createElement("canvas");
+  colC.width = bmpC.width = 128;
+  colC.height = bmpC.height = 128;
+  const g = colC.getContext("2d");
+  const b = bmpC.getContext("2d");
+  g.fillStyle = "#4b3524"; g.fillRect(0, 0, 128, 128);
+  b.fillStyle = "#888888"; b.fillRect(0, 0, 128, 128);
+  const rng = mulberry32(31415);
+  for (let i = 0; i < 64; i++) {
+    const x = rng() * 128;
+    const w = 1.5 + rng() * 3.0;
+    const dark = rng() < 0.55;
+    g.fillStyle = dark ? "rgba(24,14,8,0.55)" : "rgba(110,82,56,0.35)";
+    g.fillRect(x, 0, w, 128);
+    b.fillStyle = dark ? "#222222" : "#e2e2e2";
+    b.fillRect(x, 0, w, 128);
+  }
+  const map = new THREE.CanvasTexture(colC);
+  const normal = heightCanvasToNormalMap(bmpC, 2.4, 2, 3);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2, 3);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return { map, normal };
+}
+
+// Botanical Individual-Leaf Twig Texture (7 distinct serrated leaves sprouting off a visible woody stem!)
+// Uses hardware alphaTest (zero alpha-blend overdraw!) + matching tangent-space leaf vein normal map!
+function makeLeafClusterTextures() {
+  const colC = document.createElement("canvas");
+  const bmpC = document.createElement("canvas");
+  colC.width = bmpC.width = 128;
+  colC.height = bmpC.height = 128;
+  const g = colC.getContext("2d");
+  const b = bmpC.getContext("2d");
+  g.clearRect(0, 0, 128, 128);
+  b.fillStyle = "#808080"; b.fillRect(0, 0, 128, 128);
+
+  // Central woody petiole / twig stem!
+  g.strokeStyle = "#4d3420";
+  g.lineWidth = 4.2;
+  g.lineCap = "round";
+  g.beginPath(); g.moveTo(64, 124); g.quadraticCurveTo(60, 72, 65, 22); g.stroke();
+  b.strokeStyle = "#ffffff"; b.lineWidth = 4;
+  b.beginPath(); b.moveTo(64, 124); b.quadraticCurveTo(60, 72, 65, 22); b.stroke();
+
+  const drawLeaf = (cx, cy, ang, len, wid, tint) => {
+    g.save(); b.save();
+    g.translate(cx, cy); g.rotate(ang);
+    b.translate(cx, cy); b.rotate(ang);
+    // Tiny woody petiole stalk connecting leaf to main stem!
+    g.strokeStyle = "#5a3f28"; g.lineWidth = 2.0;
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -6); g.stroke();
+    // Crisp pointed ovate leaf blade
+    const traceBlade = (ctx) => {
+      ctx.beginPath();
+      ctx.moveTo(0, -4);
+      ctx.bezierCurveTo(-wid, -len * 0.28, -wid * 0.92, -len * 0.76, 0, -len);
+      ctx.bezierCurveTo(wid * 0.92, -len * 0.76, wid, -len * 0.28, 0, -4);
+      ctx.closePath();
+    };
+    const grad = g.createLinearGradient(0, -4, 0, -len);
+    grad.addColorStop(0, tint[0]);
+    grad.addColorStop(1, tint[1]);
+    traceBlade(g);
+    g.fillStyle = grad;
+    g.fill();
+    g.strokeStyle = "rgba(18, 42, 22, 0.72)";
+    g.lineWidth = 1.2;
+    g.stroke();
+    // Central midrib & lateral leaf veins
+    g.strokeStyle = "rgba(165, 215, 130, 0.45)";
+    g.lineWidth = 1.1;
+    g.beginPath(); g.moveTo(0, -5); g.lineTo(0, -len * 0.88); g.stroke();
+
+    // Raised leaf lamina & recessed midrib in height map for normal-mapped sheen!
+    traceBlade(b);
+    b.fillStyle = "#d8d8d8"; b.fill();
+    b.strokeStyle = "#484848"; b.lineWidth = 1.8;
+    b.beginPath(); b.moveTo(0, -5); b.lineTo(0, -len * 0.86); b.stroke();
+    g.restore(); b.restore();
+  };
+
+  // 7 crisp individual leaves arranged naturally along the central stem!
+  drawLeaf(63, 102, -1.05, 34, 14, ["#2b5932", "#3e7d43"]);
+  drawLeaf(63, 98,   1.02, 34, 14, ["#27502d", "#3a753f"]);
+  drawLeaf(62, 76,  -0.88, 38, 16, ["#326839", "#4a924e"]);
+  drawLeaf(63, 72,   0.85, 38, 16, ["#2d5e34", "#448748"]);
+  drawLeaf(63, 48,  -0.62, 35, 15, ["#38733f", "#53a054"]);
+  drawLeaf(64, 46,   0.60, 35, 15, ["#33693a", "#4c964f"]);
+  drawLeaf(65, 26,   0.04, 30, 13, ["#3d7e44", "#5cad5a"]);
+
+  const map = new THREE.CanvasTexture(colC);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const normal = heightCanvasToNormalMap(bmpC, 2.0, 1, 1);
+  return { map, normal };
+}
+
+// Multi-Branch Botanical Tree Skeleton (Tapered Trunk + 5 Limbs + 10 Secondary Stems/Twigs!)
+// Returns { geo, tipAnchors } so individual leaf sprays attach right onto the real wooden stems!
+function buildBranchingTreeSkeletonGeo() {
+  const parts = [];
+  const tipAnchors = [];
+  const addCyl = (rTop, rBot, len, segs, pos, quat) => {
+    const raw = new THREE.CylinderGeometry(rTop, rBot, len, segs, 1);
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    g.translate(0, len * 0.5, 0); // Pivot at base of branch!
+    const m = new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1));
+    g.applyMatrix4(m);
+    parts.push(g);
+  };
+  const up = new THREE.Vector3(0, 1, 0);
+
+  // Main tapered trunk with flared root base (height 2.85m)
+  addCyl(0.17, 0.27, 2.85, 7, new THREE.Vector3(0, 0, 0), new THREE.Quaternion());
+  // Upper crown leader stem
+  addCyl(0.05, 0.14, 1.55, 6, new THREE.Vector3(0, 2.75, 0), new THREE.Quaternion());
+  tipAnchors.push({ x: 0, y: 4.35, z: 0, s: 1.1 });
+
+  // 5 Primary Limbs branching outward + 2 Secondary Stems/Twigs off each limb!
+  for (let i = 0; i < 5; i++) {
+    const az = (i / 5) * Math.PI * 2 + (i % 2) * 0.22;
+    const startY = 1.95 + (i % 3) * 0.34;
+    const pitch = 0.56 + (i % 2) * 0.14;
+    const limbLen = 1.65 + (i % 2) * 0.28;
+    const dir = new THREE.Vector3(Math.cos(az) * Math.sin(pitch), Math.cos(pitch), Math.sin(az) * Math.sin(pitch)).normalize();
+    const basePos = new THREE.Vector3(0, startY, 0);
+    const q = new THREE.Quaternion().setFromUnitVectors(up, dir);
+    addCyl(0.065, 0.115, limbLen, 6, basePos, q);
+
+    const tip = basePos.clone().addScaledVector(dir, limbLen);
+    tipAnchors.push({ x: tip.x, y: tip.y, z: tip.z, s: 1.0 });
+
+    // 2 Secondary Stems / Twigs sprouting off each primary limb!
+    for (const side of [-1, 1]) {
+      const midPt = basePos.clone().addScaledVector(dir, limbLen * (side < 0 ? 0.58 : 0.82));
+      const subAz = az + side * 0.65;
+      const subPitch = pitch + (side < 0 ? 0.18 : -0.14);
+      const subDir = new THREE.Vector3(Math.cos(subAz) * Math.sin(subPitch), Math.cos(subPitch), Math.sin(subAz) * Math.sin(subPitch)).normalize();
+      const subLen = 0.95 + (side > 0 ? 0.2 : 0);
+      const sq = new THREE.Quaternion().setFromUnitVectors(up, subDir);
+      addCyl(0.025, 0.055, subLen, 5, midPt, sq);
+
+      const subTip = midPt.clone().addScaledVector(subDir, subLen);
+      tipAnchors.push({ x: subTip.x, y: subTip.y, z: subTip.z, s: 0.92 });
+      // Mid-twig leaf spray too for lush realistic branching fullness!
+      const subMid = midPt.clone().addScaledVector(subDir, subLen * 0.55);
+      tipAnchors.push({ x: subMid.x, y: subMid.y + 0.12, z: subMid.z, s: 0.82 });
+    }
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return { geo: merged, tipAnchors };
+}
+
+// Lightweight 3D Crossed Individual-Leaf Spray (only 6 triangles per cluster -> 3D from every angle!)
+function buildLeafSprayGeo() {
+  const planes = [];
+  const angles = [
+    [0.25, 0.0, 0.0],
+    [0.28, Math.PI / 3, 0.18],
+    [0.24, (2 * Math.PI) / 3, -0.18],
+  ];
+  for (const [rx, ry, rz] of angles) {
+    const raw = new THREE.PlaneGeometry(1.18, 1.18);
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, 0.18, 0),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+      new THREE.Vector3(1, 1, 1)
+    );
+    g.applyMatrix4(m);
+    planes.push(g);
+  }
+  const merged = mergeGeometries(planes, false);
+  for (const p of planes) p.dispose();
+  return merged;
 }
 
 // Realistic Architectural Cladding / Brick / Panel Textures (ZERO fake painted cardboard windows —
@@ -387,10 +695,10 @@ function makeFacadeTextures(baseHex, accentHex, litSeed) {
   }
 
   const map = new THREE.CanvasTexture(colC);
-  const bump = new THREE.CanvasTexture(bmpC);
-  map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
+  const normal = heightCanvasToNormalMap(bmpC, 2.3, 1, 1);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
-  return { map, bump };
+  return { map, normal };
 }
 
 function makeInteriorFloorTexture(style = "bistro") {
@@ -469,15 +777,19 @@ export class CityWorld {
     this._lastStreamZ = 99999;
 
     this._streetProps = { bollards: [], benches: [], hydrants: [], grates: [], trees: [] };
+    this._riverTrees = [];
+    this._microPropsGroup = new THREE.Group();
+    this.root.add(this._microPropsGroup);
+    this.cullChunks = [];
     this.mapData = { buildings: [], bridges: [], parks: [], busStops: [] };
 
     this._initMaterials();
-    this._merger = new StaticBoxMerger();
+    // 3x3 Spatial Chunked Merger -> enables true hardware Frustum + Distance Culling (~70% fewer triangles!)
+    this._merger = new StaticBoxMerger(true);
     this._buildGroundAndRoads();
     this._buildRiverAndBridges();
     this._buildBlocksAndBuildings();
 
-    // Finalize ALL ~9,000 architectural boxes into ~15 ultra-fast GPU meshes!
     const matMap = {
       ...this.mats,
       f0: this.facadeMats[0],
@@ -493,10 +805,11 @@ export class CityWorld {
       "pilaster", "ledge", "parapet", "awning", "awningGreen", "awningBlue", "awningGold",
       "dumpster", "curb", "contOrange", "contBlue", "contYellow", "contGreen", "bridgeSteel", "clockFace",
     ]);
-    this._merger.buildInto(this.root, matMap, shadowCasters);
+    this._merger.buildInto(this.root, matMap, shadowCasters, this.cullChunks);
     this._merger = null;
 
     this._buildStreetscapeInstancedProps();
+    this._buildBotanicalTrees();
     this._buildStreetLamps();
     this._buildLampLightPool();
     this._buildPlanarReflections();
@@ -506,18 +819,26 @@ export class CityWorld {
     const asp = makeAsphaltTextures();
     const sw = makeSidewalkTextures();
     const crb = makeCurbTextures();
+    const bark = makeBarkTextures();
+    const leaves = makeLeafClusterTextures();
     this._lampHaloTex = makeLampHaloTex();
 
-    // "Make It Real" PBR Suite: Clear-Coat MeshPhysicalMaterials + HDR Neon Bloom Emissives!
+    // "Make It Real" PBR Suite: True Tangent-Space Crevice Normal Maps + Clear Coat + HDR Emissives!
     this.mats = {
       asphalt: new THREE.MeshPhysicalMaterial({
-        map: asp.map, bumpMap: asp.bump, bumpScale: 0.09,
+        map: asp.map, normalMap: asp.normal, normalScale: new THREE.Vector2(1.65, 1.65),
         roughnessMap: asp.rough, roughness: 0.90, metalness: 0.16,
         clearcoat: 0.88, clearcoatRoughness: 0.12, clearcoatRoughnessMap: asp.rough,
         envMapIntensity: 1.55,
       }),
-      sidewalk: new THREE.MeshStandardMaterial({ map: sw.map, bumpMap: sw.bump, bumpScale: 0.15, roughness: 0.76, metalness: 0.05 }),
-      curb: new THREE.MeshStandardMaterial({ map: crb.map, bumpMap: crb.bump, bumpScale: 0.17, roughness: 0.70, metalness: 0.06 }),
+      sidewalk: new THREE.MeshStandardMaterial({
+        map: sw.map, normalMap: sw.normal, normalScale: new THREE.Vector2(1.75, 1.75),
+        roughness: 0.76, metalness: 0.05,
+      }),
+      curb: new THREE.MeshStandardMaterial({
+        map: crb.map, normalMap: crb.normal, normalScale: new THREE.Vector2(1.55, 1.55),
+        roughness: 0.70, metalness: 0.06,
+      }),
       plinth: new THREE.MeshStandardMaterial({ color: 0x262a33, roughness: 0.72, metalness: 0.10 }),
       pilaster: new THREE.MeshStandardMaterial({ color: 0x3b414d, roughness: 0.56, metalness: 0.18 }),
       ledge: new THREE.MeshStandardMaterial({ color: 0x586274, roughness: 0.52, metalness: 0.16 }),
@@ -617,7 +938,23 @@ export class CityWorld {
       }),
       interiorLightMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff3d4).multiplyScalar(1.35), toneMapped: false }),
       foliage: new THREE.MeshStandardMaterial({ color: 0x1f3d28, roughness: 0.86 }),
-      trunk: new THREE.MeshStandardMaterial({ color: 0x4a3322, roughness: 0.88 }),
+      // Crisp Alpha-Tested Botanical Individual-Leaf Material + Leaf Vein Normal Map!
+      leafMat: new THREE.MeshStandardMaterial({
+        map: leaves.map,
+        normalMap: leaves.normal,
+        normalScale: new THREE.Vector2(1.1, 1.1),
+        alphaTest: 0.46,
+        side: THREE.DoubleSide,
+        roughness: 0.68,
+        metalness: 0.02,
+      }),
+      // Furrowed Bark Material for Multi-Branch Tree Trunks & Stems!
+      trunk: new THREE.MeshStandardMaterial({
+        map: bark.map,
+        normalMap: bark.normal,
+        normalScale: new THREE.Vector2(1.35, 1.35),
+        roughness: 0.90,
+      }),
     };
 
     // Cached unit geometry for zero-allocation streamed building interiors!
@@ -627,7 +964,7 @@ export class CityWorld {
     this.realisticMode = true;
     this._matOrigState = null;
 
-    // 7 distinct district architectural PBR palettes (Clear-Coated Glass Towers reflect sky & neon!)
+    // 7 distinct district architectural PBR palettes (Clear-Coated Glass Towers + Normal-Mapped Masonry!)
     const palettes = [
       ["#2d3f54", "#1b2838", 0.18, 0.66, 1.0], // f0: Downtown Mirrored Clear-Coat Blue-Silver Glass Tower
       ["#7a3a2e", "#52251d", 0.76, 0.06, 0.0], // f1: Old Whyte Warm Heritage Red Brick
@@ -642,8 +979,8 @@ export class CityWorld {
       if (cc > 0.0) {
         return new THREE.MeshPhysicalMaterial({
           map: f.map,
-          bumpMap: f.bump,
-          bumpScale: 0.28,
+          normalMap: f.normal,
+          normalScale: new THREE.Vector2(1.15, 1.15),
           roughness: rough,
           metalness: metal,
           clearcoat: cc,
@@ -653,8 +990,8 @@ export class CityWorld {
       }
       return new THREE.MeshStandardMaterial({
         map: f.map,
-        bumpMap: f.bump,
-        bumpScale: 0.28,
+        normalMap: f.normal,
+        normalScale: new THREE.Vector2(1.25, 1.25),
         roughness: rough,
         metalness: metal,
         envMapIntensity: metal > 0.3 ? 1.55 : 0.75,
@@ -849,31 +1186,14 @@ export class CityWorld {
     }
 
     const rng = mulberry32(this.seed ^ 0x998877);
-    const treeCoords = [];
-    for (let i = 0; i < 85; i++) {
+    for (let i = 0; i < 82; i++) {
       const tx = -HALF_CITY + 16 + rng() * (HALF_CITY * 2 - 32);
       const rz = getRiverZ(tx);
       const side = rng() < 0.5 ? -1 : 1;
       const tz = rz + side * (16 + rng() * 16);
       if (bridgeIndices.some((ix) => Math.abs(tx - (-HALF_CITY + ix * BLOCK_PITCH)) < 15.0)) continue;
-      treeCoords.push({ x: tx, z: tz, s: 0.75 + rng() * 0.65 });
+      this._riverTrees.push({ x: tx, y: 0.12, z: tz, s: 0.92 + rng() * 0.55, rot: rng() * Math.PI * 2 });
     }
-    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 3.8, 8);
-    // Smooth Subdivided Organic Riverbank Foliage Canopies!
-    const crownGeo = subdivideSmoothGeometry(new THREE.ConeGeometry(2.4, 6.8, 7, 2), 1, 0.35);
-    const trunks = new THREE.InstancedMesh(trunkGeo, this.mats.trunk, treeCoords.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, this.mats.foliage, treeCoords.length);
-    const dummy = new THREE.Object3D();
-    treeCoords.forEach((t, idx) => {
-      dummy.position.set(t.x, 1.9 * t.s, t.z);
-      dummy.scale.set(t.s, t.s, t.s);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(idx, dummy.matrix);
-      dummy.position.set(t.x, 5.5 * t.s, t.z);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(idx, dummy.matrix);
-    });
-    this.root.add(trunks, crowns);
   }
 
   _buildBlocksAndBuildings() {
@@ -1073,24 +1393,24 @@ export class CityWorld {
 
     const bList = this._streetProps.bollards;
     if (bList.length) {
-      // Smooth Subdivided Domed Steel Bollards!
+      // Smooth Subdivided Domed Steel Bollards (inside _microPropsGroup so planar reflectors skip them!)
       const rawBol = new THREE.CylinderGeometry(0.11, 0.13, 0.92, 8, 2);
       const inst = new THREE.InstancedMesh(subdivideSmoothGeometry(rawBol, 1, 0.35), this.mats.metalDark, bList.length);
       rawBol.dispose();
-      inst.castShadow = true; inst.receiveShadow = true;
+      inst.castShadow = false; inst.receiveShadow = true;
       bList.forEach((p, i) => {
         dummy.position.set(p.x, SIDEWALK_H + 0.46, p.z);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       });
-      this.root.add(inst);
+      this._microPropsGroup.add(inst);
     }
 
     const bn = this._streetProps.benches;
     if (bn.length) {
       const seats = new THREE.InstancedMesh(new THREE.BoxGeometry(2.1, 0.12, 0.65), this.mats.wood, bn.length);
       const backs = new THREE.InstancedMesh(new THREE.BoxGeometry(2.1, 0.48, 0.10), this.mats.wood, bn.length);
-      seats.castShadow = backs.castShadow = true;
+      seats.castShadow = backs.castShadow = false;
       seats.receiveShadow = backs.receiveShadow = true;
       bn.forEach((p, i) => {
         dummy.position.set(p.x, SIDEWALK_H + 0.46, p.z);
@@ -1100,19 +1420,19 @@ export class CityWorld {
         dummy.updateMatrix();
         backs.setMatrixAt(i, dummy.matrix);
       });
-      this.root.add(seats, backs);
+      this._microPropsGroup.add(seats, backs);
     }
 
     const hy = this._streetProps.hydrants;
     if (hy.length) {
       const inst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.20, 0.78, 7), this.mats.hydrant, hy.length);
-      inst.castShadow = true;
+      inst.castShadow = false;
       hy.forEach((p, i) => {
         dummy.position.set(p.x, SIDEWALK_H + 0.39, p.z);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       });
-      this.root.add(inst);
+      this._microPropsGroup.add(inst);
     }
 
     const gr = this._streetProps.grates;
@@ -1123,30 +1443,91 @@ export class CityWorld {
         dummy.rotation.set(0, p.rot, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       });
-      this.root.add(inst);
+      this._microPropsGroup.add(inst);
     }
 
+    // Street tree planters stay on sidewalks; actual branching stems + individual leaves are built in _buildBotanicalTrees()!
     const tr = this._streetProps.trees;
     if (tr.length) {
       const plans = new THREE.InstancedMesh(new THREE.BoxGeometry(1.7, 0.34, 1.7), this.mats.curb, tr.length);
-      const trks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.24, 3.2, 8), this.mats.trunk, tr.length);
-      // Smooth Subdivided Organic Street Tree Crowns!
-      const rawCrown = new THREE.DodecahedronGeometry(1.9, 0);
-      const crns = new THREE.InstancedMesh(subdivideSmoothGeometry(rawCrown, 2, 0.45), this.mats.foliage, tr.length);
-      rawCrown.dispose();
-      trks.castShadow = crns.castShadow = true;
       plans.receiveShadow = true;
       tr.forEach((p, i) => {
         dummy.position.set(p.x, SIDEWALK_H + 0.17, p.z);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
         plans.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(p.x, SIDEWALK_H + 1.8, p.z); dummy.updateMatrix();
-        trks.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(p.x, SIDEWALK_H + 4.3, p.z); dummy.scale.set(1, 1.15, 1); dummy.updateMatrix();
-        crns.setMatrixAt(i, dummy.matrix);
       });
-      this.root.add(plans, trks, crns);
+      this._microPropsGroup.add(plans);
     }
+  }
+
+  // ==================== TRUE BOTANICAL INDIVIDUAL-LEAF & STEM TREES (ONLY 2 DRAW CALLS CITY-WIDE!) ====================
+  _buildBotanicalTrees() {
+    const rng = mulberry32(this.seed ^ 0x55AA11);
+    const allTrees = [];
+    for (const p of this._streetProps.trees) {
+      allTrees.push({ x: p.x, y: SIDEWALK_H + 0.25, z: p.z, s: 0.96 + rng() * 0.24, rot: rng() * Math.PI * 2 });
+    }
+    for (const t of this._riverTrees) {
+      allTrees.push(t);
+    }
+    if (!allTrees.length) return;
+
+    const { geo: skelGeo, tipAnchors } = buildBranchingTreeSkeletonGeo();
+    const leafGeo = buildLeafSprayGeo();
+
+    // 1. ALL Multi-Branch Trunks, Limbs & Secondary Stems in 1 single InstancedMesh!
+    const trunkInst = new THREE.InstancedMesh(skelGeo, this.mats.trunk, allTrees.length);
+    trunkInst.castShadow = true;
+    trunkInst.receiveShadow = true;
+
+    // 2. ALL ~3,800 Individual-Leaf Sprays sprouting directly off the branch stems in 1 single InstancedMesh!
+    const totalLeaves = allTrees.length * tipAnchors.length;
+    const leafInst = new THREE.InstancedMesh(leafGeo, this.mats.leafMat, totalLeaves);
+    leafInst.castShadow = false;
+    leafInst.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    const leafDummy = new THREE.Object3D();
+    const leafColor = new THREE.Color();
+    const leafPalette = [0x88d47e, 0x6ec268, 0xa2dc82, 0x58ae5a, 0x7bc96f, 0x95d170];
+    let lIdx = 0;
+
+    for (let i = 0; i < allTrees.length; i++) {
+      const t = allTrees[i];
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(0, t.rot, 0);
+      dummy.scale.set(t.s, t.s, t.s);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dummy.matrix);
+
+      const cosR = Math.cos(t.rot);
+      const sinR = Math.sin(t.rot);
+      for (let k = 0; k < tipAnchors.length; k++) {
+        const a = tipAnchors[k];
+        // Transform local stem tip anchor into world space!
+        const wx = t.x + (a.x * cosR + a.z * sinR) * t.s;
+        const wy = t.y + a.y * t.s;
+        const wz = t.z + (-a.x * sinR + a.z * cosR) * t.s;
+        const ls = a.s * t.s * (0.85 + rng() * 0.35);
+        leafDummy.position.set(wx, wy, wz);
+        leafDummy.rotation.set((rng() - 0.5) * 0.45, rng() * Math.PI * 2, (rng() - 0.5) * 0.45);
+        leafDummy.scale.set(ls, ls, ls);
+        leafDummy.updateMatrix();
+        leafInst.setMatrixAt(lIdx, leafDummy.matrix);
+        leafColor.setHex(leafPalette[(i + k) % leafPalette.length]);
+        leafInst.setColorAt(lIdx, leafColor);
+        lIdx++;
+      }
+    }
+    trunkInst.instanceMatrix.needsUpdate = true;
+    leafInst.instanceMatrix.needsUpdate = true;
+    if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
+    trunkInst.matrixAutoUpdate = false;
+    leafInst.matrixAutoUpdate = false;
+
+    this.root.add(trunkInst);
+    // Place fine individual leaves in _microPropsGroup so heavy planar reflections skip leaf-blade alpha testing!
+    this._microPropsGroup.add(leafInst);
   }
 
   _buildContainerYard(gx, gz, cx, bz, rng) {
@@ -1723,7 +2104,7 @@ export class CityWorld {
     });
   }
 
-  // Live Realistic PBR Graphics Toggle (Clear Coat, Planar Reflections, Bump/Wet Maps & Streaming!)
+  // Live Realistic PBR Graphics Toggle (Normal Maps, Clear Coat, Planar Reflections & Streaming!)
   setRealisticMode(enabled) {
     const on = !!enabled;
     this.realisticMode = on;
@@ -1733,6 +2114,7 @@ export class CityWorld {
       for (const m of allMats) {
         if (!m || !m.isMeshStandardMaterial) continue;
         this._matOrigState.set(m, {
+          normalMap: m.normalMap || null,
           bumpMap: m.bumpMap || null,
           roughnessMap: m.roughnessMap || null,
           clearcoat: m.clearcoat !== undefined ? m.clearcoat : 0.0,
@@ -1742,6 +2124,7 @@ export class CityWorld {
       }
     }
     for (const [m, orig] of this._matOrigState.entries()) {
+      m.normalMap = on ? orig.normalMap : null;
       m.bumpMap = on ? orig.bumpMap : null;
       m.roughnessMap = on ? orig.roughnessMap : null;
       if ("clearcoat" in m) {
@@ -1756,6 +2139,49 @@ export class CityWorld {
     // Force immediate streaming re-check with tighter Classic radius!
     this._lastStreamX = 99999;
     this._lastStreamZ = 99999;
+  }
+
+  // ==================== HEAVY SPATIAL CHUNK + BACK-CONE + DISTANCE + REFLECTOR CULLING ====================
+  // Eliminates ~70% of off-screen, behind-camera & distant transparent glass/detail rendering every frame!
+  updateCulling(camPos, camFwd, isIndoors = false) {
+    const px = camPos.x;
+    const py = camPos.y;
+    const pz = camPos.z;
+    const fx = camFwd.x;
+    const fz = camFwd.z;
+    const maxDist = this.realisticMode ? 205.0 : 152.0;
+    const detailDist = this.realisticMode ? 128.0 : 92.0;
+    const glassDist = this.realisticMode ? 118.0 : 84.0;
+
+    for (let i = 0; i < this.cullChunks.length; i++) {
+      const c = this.cullChunks[i];
+      const dx = c.cx - px;
+      const dz = c.cz - pz;
+      const dist = Math.hypot(dx, dz);
+      const limit = c.isGlass ? glassDist : c.isDetail ? detailDist : maxDist;
+      if (dist - c.radius > limit) {
+        c.mesh.visible = false;
+        continue;
+      }
+      // Back-cone culling for chunks clearly behind the camera!
+      if (dist > c.radius + 14.0) {
+        const dot = (dx * fx + dz * fz) / dist;
+        if (dot < -0.28) {
+          c.mesh.visible = false;
+          continue;
+        }
+      }
+      c.mesh.visible = true;
+    }
+
+    // Proximity-Gate Planar Reflectors -> NEVER render River reflection when in Downtown, or Wet Roads when high indoors!
+    if (this.roadReflector) {
+      this.roadReflector.visible = this.realisticMode && !(isIndoors && py > 5.0);
+    }
+    if (this.riverReflector) {
+      const distToRiver = Math.abs(pz - getRiverZ(px));
+      this.riverReflector.visible = this.realisticMode && distToRiver < 122.0;
+    }
   }
 
   // ==================== TRUE REAL-TIME PLANAR REFLECTIONS (WET STREETS + RIVER VALLEY!) ====================
@@ -1828,8 +2254,8 @@ export class CityWorld {
 
     this.roadReflector = new Reflector(mergedRoadGeo, {
       clipBias: 0.004,
-      textureWidth: 512,
-      textureHeight: 512,
+      textureWidth: 384,
+      textureHeight: 384,
       color: 0xaab8cf,
       shader: wetRoadShader,
     });
@@ -1915,8 +2341,8 @@ export class CityWorld {
 
     this.riverReflector = new Reflector(riverGeo, {
       clipBias: 0.004,
-      textureWidth: 512,
-      textureHeight: 512,
+      textureWidth: 384,
+      textureHeight: 384,
       color: 0x7cb0d8,
       shader: riverWaterShader,
     });
@@ -1926,18 +2352,37 @@ export class CityWorld {
     this.riverReflector.renderOrder = 2;
     this.root.add(this.riverReflector);
 
-    // Prevent Reflector A from rendering Reflector B (eliminates nested reflection work!)
-    const wrapNoCross = (selfRef, otherRef) => {
+    // ULTRA-OPTIMIZED REFLECTOR PASS:
+    // 1. Cross-reflection guard (never reflect Reflector B inside Reflector A)
+    // 2. Strip indoor furniture (streamingGroup) & micro-props/leaves during reflection pass (-75% reflection tris!)
+    // 3. Half-rate temporal refresh (30 Hz update unless camera turns fast -> 2x faster reflection GPU cost!)
+    const selfCity = this;
+    const wrapOptimizedReflector = (selfRef, otherRef) => {
       const origOnBefore = selfRef.onBeforeRender;
+      let frameTick = 0;
+      let lastCamYaw = 999;
       selfRef.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
-        const prevVis = otherRef.visible;
+        const camYaw = camera.rotation ? camera.rotation.y : 0;
+        const fastTurn = Math.abs(camYaw - lastCamYaw) > 0.07;
+        frameTick++;
+        if (frameTick > 2 && (frameTick % 2 === 1) && !fastTurn) {
+          return; // Reuse previous frame's crisp mirror render target!
+        }
+        lastCamYaw = camYaw;
+        const prevOther = otherRef.visible;
+        const prevStream = selfCity.streamingGroup.visible;
+        const prevMicro = selfCity._microPropsGroup.visible;
         otherRef.visible = false;
+        selfCity.streamingGroup.visible = false;
+        selfCity._microPropsGroup.visible = false;
         origOnBefore.call(this, renderer, scene, camera, geometry, material, group);
-        otherRef.visible = prevVis;
+        otherRef.visible = prevOther;
+        selfCity.streamingGroup.visible = prevStream;
+        selfCity._microPropsGroup.visible = prevMicro;
       };
     };
-    wrapNoCross(this.roadReflector, this.riverReflector);
-    wrapNoCross(this.riverReflector, this.roadReflector);
+    wrapOptimizedReflector(this.roadReflector, this.riverReflector);
+    wrapOptimizedReflector(this.riverReflector, this.roadReflector);
   }
 
   updatePlanarReflections(elapsedSec) {

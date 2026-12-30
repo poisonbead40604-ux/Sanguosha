@@ -106,6 +106,7 @@ class ManhuntApp {
     this.renderer = new THREE.WebGLRenderer({
       canvas: $("game-canvas"),
       antialias: true,
+      stencil: false,
       powerPreference: "high-performance",
     });
     this.renderer.shadowMap.autoUpdate = false;
@@ -121,6 +122,7 @@ class ManhuntApp {
     this._lastPowerupSig = "";
     this._scratchVecA = new THREE.Vector3();
     this._scratchVecB = new THREE.Vector3();
+    this._camFwd = new THREE.Vector3(0, 0, -1);
     this._lastShadowX = 99999;
     this._lastShadowZ = 99999;
     this._lastLobbyRenderTs = 0;
@@ -525,8 +527,8 @@ class ManhuntApp {
       this.rtPass.uniforms.uRtStrength.value = q === "high" ? 1.0 : 0.72;
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
-      this.bloomPass.strength = q === "high" ? 0.56 : 0.46;
+      this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.40)), Math.max(1, Math.floor(h * 0.40)));
+      this.bloomPass.strength = q === "high" ? 0.52 : 0.44;
     }
 
     const targetFar = realistic ? 255 : 195;
@@ -2182,11 +2184,17 @@ class ManhuntApp {
         this._playerIndoors = !!this.city.updateStreetLampLights(this.physics.x, this.physics.z, nightP, this.physics.y);
       }
       this.atmosphere.update(dt, nightP, this.flashlightOn, this.batteryPct, this.reloadingTimer > 0, this.physics.x, this.physics.z, !!this._playerIndoors);
-      // Only re-rasterize directional shadow map when player moves >6m (cuts shadow rasterization spikes in half!)
-      if (this.renderer.shadowMap.enabled && Math.hypot(this.physics.x - this._lastShadowX, this.physics.z - this._lastShadowZ) > 6.0) {
+      // Only re-rasterize directional shadow map when player moves >8.5m (cuts shadow rasterization spikes!)
+      if (this.renderer.shadowMap.enabled && Math.hypot(this.physics.x - this._lastShadowX, this.physics.z - this._lastShadowZ) > 8.5) {
         this._lastShadowX = this.physics.x;
         this._lastShadowZ = this.physics.z;
         this.renderer.shadowMap.needsUpdate = true;
+      }
+
+      // Spatial 3x3 Chunk Frustum + Back-Cone + Distance + Reflector Proximity Culling!
+      if (typeof this.city.updateCulling === "function") {
+        this._camFwd.set(-Math.sin(this.physics.yaw), 0, -Math.cos(this.physics.yaw));
+        this.city.updateCulling(this.camera.position, this._camFwd, !!this._playerIndoors);
       }
 
       // Smooth local flashlight battery drain (matches server 1.25%/s so HUD bar drains smoothly in real time!)
