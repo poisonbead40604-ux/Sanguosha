@@ -1,0 +1,297 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070b12;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #f1f5f9;
+}
+
+#bus-canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  cursor: grab;
+}
+#bus-canvas:active { cursor: grabbing; }
+
+/* Top Transit HUD Bar */
+.bus-topbar {
+  position: fixed;
+  top: 12px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 20;
+}
+.tb-left, .tb-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  flex-wrap: wrap;
+}
+
+.tb-badge {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(9, 14, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  padding: 6px 12px 6px 8px;
+  border-radius: 8px;
+}
+.line-num {
+  background: #f4ba14;
+  color: #111827;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 800;
+  font-size: 16px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  letter-spacing: 0.5px;
+}
+.line-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #f8fafc;
+}
+.line-sub {
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+.line-sub strong { color: #fde047; }
+.line-sub span {
+  font-family: 'JetBrains Mono', monospace;
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.tb-pill, .tb-select {
+  background: rgba(9, 14, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  color: #e2e8f0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 11px;
+  border-radius: 7px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+.tb-pill:hover, .tb-select:hover {
+  background: rgba(24, 36, 56, 0.9);
+  border-color: rgba(244, 186, 20, 0.65);
+}
+.tb-pill.accent {
+  background: rgba(244, 186, 20, 0.18);
+  border-color: rgba(244, 186, 20, 0.55);
+  color: #fef08a;
+}
+.tb-select option {
+  background: #0f172a;
+  color: #f8fafc;
+}
+.tb-fps {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #4ade80;
+  background: rgba(9, 14, 24, 0.74);
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  padding: 6px 9px;
+  border-radius: 7px;
+}
+
+/* Status Toast */
+.hud-hint {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(11, 18, 30, 0.88);
+  border: 1px solid rgba(244, 186, 20, 0.6);
+  color: #fef08a;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 8px 18px;
+  border-radius: 999px;
+  backdrop-filter: blur(10px);
+  z-index: 25;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.hidden { display: none !important; }
+
+/* Controls Card */
+.controls-panel {
+  position: fixed;
+  top: 66px;
+  right: 14px;
+  width: 340px;
+  background: rgba(9, 14, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(14px);
+  border-radius: 10px;
+  padding: 14px 16px;
+  z-index: 24;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.cp-title {
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.9px;
+  color: #f4ba14;
+  margin-bottom: 10px;
+}
+.cp-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 7px 12px;
+  font-size: 12px;
+  color: #cbd5e1;
+  align-items: center;
+}
+.cp-grid kbd {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #f8fafc;
+}
+
+/* Bottom Telemetry & Cockpit Switch Deck */
+.bus-bottom {
+  position: fixed;
+  bottom: 14px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.speed-pod {
+  pointer-events: auto;
+  background: rgba(9, 14, 24, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(12px);
+  border-radius: 10px;
+  padding: 10px 14px;
+  min-width: 148px;
+}
+.speed-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.speed-val {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffffff;
+}
+.speed-unit-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.speed-unit {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #94a3b8;
+}
+.gear-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 800;
+  background: #16a34a;
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.rpm-bar {
+  margin-top: 8px;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.rpm-fill {
+  height: 100%;
+  width: 24%;
+  background: linear-gradient(90deg, #38bdf8, #f4ba14, #ef4444);
+  transition: width 0.06s linear;
+}
+
+.switch-deck {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  background: rgba(9, 14, 24, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  padding: 7px 9px;
+  border-radius: 10px;
+}
+.sw-sep {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 2px;
+}
+.sw-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 6px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.sw-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+.sw-btn.active {
+  background: rgba(244, 186, 20, 0.25);
+  border-color: #f4ba14;
+  color: #fef08a;
+  box-shadow: 0 0 12px rgba(244, 186, 20, 0.28);
+}
+.sw-btn.warn.active {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: #ef4444;
+  color: #fecaca;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.32);
+}

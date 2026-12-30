@@ -309,6 +309,10 @@ async def kitchen_app(request):
     return FileResponse(STATIC_DIR / "kitchen.html")
 
 
+async def bus_app(request):
+    return FileResponse(STATIC_DIR / "bus.html")
+
+
 async def amongus_app(request):
     return FileResponse(STATIC_DIR / "amongus.html")
 
@@ -1673,7 +1677,7 @@ async def ws_amongus_endpoint(ws: WebSocket):
 class NoCacheMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball", "/kitchen", "/amongus") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
+        if request.url.path in ("/", "/sanguosha", "/manhunt", "/soccer", "/soccer/", "/duel", "/bladeball", "/kitchen", "/amongus", "/bus") or (request.url.path.startswith("/static/") and not request.url.path.endswith(".jpg")):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
@@ -1691,6 +1695,7 @@ app = Starlette(
         Route("/bladeball", bladeball_app),
         Route("/kitchen", kitchen_app),
         Route("/amongus", amongus_app),
+        Route("/bus", bus_app),
         Route("/api/server-info", server_info),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>THE BUS · Realistic City Transit Simulator — Wreavo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/bus.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="bus-canvas"></canvas>
+
+  <!-- Minimalist Top Bar (The Bus / Transit Sim Style) -->
+  <header class="bus-topbar">
+    <div class="tb-left">
+      <a href="/" class="tb-pill">← Home</a>
+      <div class="tb-badge">
+        <span class="line-num">100</span>
+        <div class="line-meta">
+          <div class="line-title">THE BUS · BERLIN</div>
+          <div class="line-sub">NEXT: <strong id="hud-stop-name">Unter den Linden</strong> · <span id="hud-stop-dist">320 m</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tb-right">
+      <span id="hud-fps" class="tb-fps">60 FPS</span>
+      <select id="select-weather" class="tb-select" title="Time of Day & Weather">
+        <option value="rain_dusk" selected>🌧️ Rainy Dusk</option>
+        <option value="midnight">🌙 Midnight Wet Neon</option>
+        <option value="golden">🌇 Golden Hour</option>
+        <option value="overcast">☁️ Berlin Overcast</option>
+      </select>
+      <button id="btn-cam" class="tb-pill accent" type="button">🎥 Driver Cockpit</button>
+      <button id="btn-quality" class="tb-pill" type="button">GFX: ULTRA</button>
+      <button id="btn-mute" class="tb-pill" type="button">🔊 Audio</button>
+      <button id="btn-help" class="tb-pill" type="button">⌨️ Keys</button>
+    </div>
+  </header>
+
+  <!-- Subtle Status Toast (Safety Interlocks, Camera Switches, Systems) -->
+  <div id="hud-hint" class="hud-hint hidden"></div>
+
+  <!-- Collapsible Controls Reference Card -->
+  <aside id="controls-panel" class="controls-panel hidden">
+    <div class="cp-title">Cockpit &amp; Driving Controls</div>
+    <div class="cp-grid">
+      <span><kbd>W</kbd> / <kbd>S</kbd></span><span>Throttle / Brake &amp; Reverse</span>
+      <span><kbd>A</kbd> / <kbd>D</kbd></span><span>Steer (6m Wheelbase)</span>
+      <span><kbd>Space</kbd> / <kbd>P</kbd></span><span>Brake / Parking Brake</span>
+      <span><kbd>C</kbd> or <kbd>V</kbd></span><span>Cycle Camera (Cockpit / Chase / Curb / 360°)</span>
+      <span><kbd>Drag</kbd> / <kbd>Q</kbd><kbd>E</kbd></span><span>Look Around / Check Mirrors</span>
+      <span><kbd>Click Dash</kbd></span><span>Press 3D Cockpit Switches Directly!</span>
+      <span><kbd>1</kbd> / <kbd>2</kbd></span><span>Front / Rear Pneumatic Doors</span>
+      <span><kbd>K</kbd></span><span>Kneel Bus Air-Suspension</span>
+      <span><kbd>L</kbd> / <kbd>I</kbd></span><span>Headlights / Cabin LEDs</span>
+      <span><kbd>R</kbd> / <kbd>H</kbd></span><span>Windshield Wipers / Air Horn</span>
+      <span><kbd>Z</kbd> / <kbd>B</kbd> / <kbd>X</kbd></span><span>Left / Right Blinker / Hazards</span>
+    </div>
+  </aside>
+
+  <!-- Clean Bottom Telemetry & Quick Switch Bar -->
+  <footer class="bus-bottom">
+    <div class="speed-pod">
+      <div class="speed-top">
+        <span id="hud-speed" class="speed-val">0</span>
+        <div class="speed-unit-col">
+          <span class="speed-unit">KM/H</span>
+          <span id="hud-gear" class="gear-pill">D1</span>
+        </div>
+      </div>
+      <div class="rpm-bar"><div id="hud-rpm-fill" class="rpm-fill"></div></div>
+    </div>
+
+    <div class="switch-deck">
+      <button class="sw-btn" data-sys="blinkL" title="Left Indicator [Z]">◀ [Z]</button>
+      <button class="sw-btn" data-sys="hazards" title="Hazard Lights [X]">⚠ [X]</button>
+      <button class="sw-btn" data-sys="blinkR" title="Right Indicator [B]">▶ [B]</button>
+      <div class="sw-sep"></div>
+      <button class="sw-btn" data-sys="doorF" title="Front Door [1]">🚪 F [1]</button>
+      <button class="sw-btn" data-sys="doorR" title="Rear Door [2]">🚪 R [2]</button>
+      <button class="sw-btn" data-sys="kneel" title="Kneel Suspension [K]">⬇ Kneel [K]</button>
+      <div class="sw-sep"></div>
+      <button class="sw-btn" data-sys="lights" title="Headlights [L]">💡 Beam [L]</button>
+      <button class="sw-btn" data-sys="cabin" title="Cabin LEDs [I]">🔆 Cabin [I]</button>
+      <button class="sw-btn" data-sys="wipers" title="Wipers [R]">🌧 Wiper [R]</button>
+      <button class="sw-btn warn" data-sys="park" title="Parking Brake [P]">🅿 Park [P]</button>
+    </div>
+  </footer>
+
+  <script type="module" src="/static/bus/app.js"></script>
+</body>
+</html>
