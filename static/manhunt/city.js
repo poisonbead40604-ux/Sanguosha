@@ -1817,11 +1817,11 @@ export class CityWorld {
           float p1 = sin(vWorldPos.x * 0.09 + sin(vWorldPos.z * 0.07)) * cos(vWorldPos.z * 0.11);
           float p2 = sin(vWorldPos.x * 0.23 - vWorldPos.z * 0.19) * 0.5;
           float puddle = smoothstep(-0.22, 0.45, p1 + p2);
-          // Physical Fresnel boost at street-level grazing angles!
-          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          // Physical Fresnel boost at street-level grazing angles (NaN-safe)!
+          vec3 viewDir = normalize(cameraPosition - vWorldPos + vec3(0.0, 0.0001, 0.0));
           float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 2.0);
           float alpha = clamp(mix(0.11, 0.42, puddle) + fresnel * 0.24, 0.08, 0.58);
-          gl_FragColor = vec4( base.rgb * color, alpha );
+          gl_FragColor = vec4( clamp(base.rgb * color, vec3(0.0), vec3(8.0)), alpha );
         }
       `,
     };
@@ -1905,10 +1905,10 @@ export class CityWorld {
           uv.x += rip * 0.018 * uv.w;
           uv.y += cos(vWorldPos.z * 0.42 + uTime * 1.8) * 0.014 * uv.w;
           vec4 base = texture2DProj( tDiffuse, uv );
-          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          vec3 viewDir = normalize(cameraPosition - vWorldPos + vec3(0.0, 0.0001, 0.0));
           float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 1.6);
           float alpha = clamp(0.46 + fresnel * 0.38, 0.44, 0.84);
-          gl_FragColor = vec4( base.rgb * color, alpha );
+          gl_FragColor = vec4( clamp(base.rgb * color, vec3(0.0), vec3(8.0)), alpha );
         }
       `,
     };

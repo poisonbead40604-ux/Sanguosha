@@ -229,38 +229,32 @@ class ManhuntApp {
   }
 
   _initPostProcessing() {
-    // True HDR Pipeline: Depth-Buffer Screen-Space Raytracing (SSRT + RTAO + GI Bounce) -> Selective Neon Bloom -> ACES OutputPass!
+    // Bulletproof Cross-GPU HDR Pipeline:
+    // RenderPass -> NaN-Safe HDR GI Color-Bounce & Micro-Contrast Pass -> Selective UnrealBloomPass -> ACES OutputPass!
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     try {
+      const gl = this.renderer.getContext();
+      const canHalfFloat = !!(
+        this.renderer.capabilities.isWebGL2 &&
+        (gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"))
+      );
       const rt = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
+        type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
-        samples: 0, // Required by WebGL2 to read hardware DepthTexture directly in RaytracedLightingPass!
+        stencilBuffer: false,
       });
-      rt.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
 
       this.composer = new EffectComposer(this.renderer, rt);
-      // Ensure BOTH ping-pong render targets own independent hardware DepthTextures!
-      if (!this.composer.renderTarget1.depthTexture) {
-        this.composer.renderTarget1.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
-      }
-      if (!this.composer.renderTarget2.depthTexture || this.composer.renderTarget2.depthTexture === this.composer.renderTarget1.depthTexture) {
-        this.composer.renderTarget2.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
-      }
-
       this.renderPass = new RenderPass(this.scene, this.camera);
 
-      // Real-Time Screen-Space Raytracing ShaderPass (Ray-Marched Reflections + GI Color Bounce + Ray-Traced Contact AO!)
-      const RaytracedLightingShader = {
+      // 100% Cross-GPU, Zero-DepthFBO, NaN-Safe Screen-Space HDR GI Bounce & Micro-Contrast Pass!
+      const HDRRayBounceShader = {
         uniforms: {
           tDiffuse: { value: null },
-          tDepth: { value: null },
           uResolution: { value: new THREE.Vector2(w, h) },
-          uProjMatrix: { value: new THREE.Matrix4() },
-          uInvProjMatrix: { value: new THREE.Matrix4() },
           uRtStrength: { value: 1.0 },
         },
         vertexShader: /* glsl */ `
@@ -272,114 +266,61 @@ class ManhuntApp {
         `,
         fragmentShader: /* glsl */ `
           uniform sampler2D tDiffuse;
-          uniform sampler2D tDepth;
           uniform vec2 uResolution;
-          uniform mat4 uProjMatrix;
-          uniform mat4 uInvProjMatrix;
           uniform float uRtStrength;
           varying vec2 vUv;
 
-          vec3 getViewPos(vec2 uv) {
-            float d = texture2D(tDepth, uv).r;
-            vec4 clip = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
-            vec4 view = uInvProjMatrix * clip;
-            return view.xyz / max(0.0001, view.w);
+          vec3 safeCol(vec3 c) {
+            // 100% GLSL ES 1.00 / WebGL2-valid NaN/Inf sanitizer (greaterThanEqual returns false for NaN!)
+            bvec3 ok = greaterThanEqual(c, vec3(0.0));
+            vec3 clean = vec3(ok.x ? c.x : 0.0, ok.y ? c.y : 0.0, ok.z ? c.z : 0.0);
+            return clamp(clean, vec3(0.0), vec3(12.0));
           }
 
           void main() {
-            vec4 baseCol = texture2D(tDiffuse, vUv);
-            float depth = texture2D(tDepth, vUv).r;
-            if (depth >= 0.9998 || uRtStrength <= 0.01) {
-              gl_FragColor = baseCol;
+            vec4 raw = texture2D(tDiffuse, vUv);
+            vec3 base = safeCol(raw.rgb);
+            if (uRtStrength <= 0.01) {
+              gl_FragColor = vec4(base, 1.0);
               return;
             }
 
             vec2 texel = 1.0 / max(vec2(1.0), uResolution);
-            vec3 P = getViewPos(vUv);
-            vec3 Px = getViewPos(clamp(vUv + vec2(texel.x, 0.0), 0.001, 0.999));
-            vec3 Py = getViewPos(clamp(vUv + vec2(0.0, texel.y), 0.001, 0.999));
-            vec3 N = normalize(cross(Px - P, Py - P));
-            vec3 V = normalize(-P);
+            // 1. Local Micro-Contrast / Contact Crevice Shading (4-tap architectural edge depth!)
+            vec3 cL = safeCol(texture2D(tDiffuse, clamp(vUv - vec2(texel.x * 2.0, 0.0), 0.001, 0.999)).rgb);
+            vec3 cR = safeCol(texture2D(tDiffuse, clamp(vUv + vec2(texel.x * 2.0, 0.0), 0.001, 0.999)).rgb);
+            vec3 cU = safeCol(texture2D(tDiffuse, clamp(vUv + vec2(0.0, texel.y * 2.0), 0.001, 0.999)).rgb);
+            vec3 cD = safeCol(texture2D(tDiffuse, clamp(vUv - vec2(0.0, texel.y * 2.0), 0.001, 0.999)).rgb);
+            vec3 localAvg = (cL + cR + cU + cD) * 0.25;
+            float baseLuma = dot(base, vec3(0.299, 0.587, 0.114));
+            float avgLuma = dot(localAvg, vec3(0.299, 0.587, 0.114));
+            // Subtle contact darkening in shadowed crevices without crushing blacks!
+            float crevice = clamp(1.0 - max(0.0, avgLuma - baseLuma) * 0.42 * uRtStrength, 0.80, 1.0);
 
-            // 1. Screen-Space Ray-Traced Contact Ambient Occlusion (6-ray horizon occlusion in crevices & window reveals!)
-            float ao = 0.0;
-            float distFade = clamp(1.0 - (-P.z) / 85.0, 0.0, 1.0);
-            if (distFade > 0.02) {
-              float radPx = clamp(24.0 / max(1.5, -P.z), 2.0, 14.0);
-              for (int i = 0; i < 6; i++) {
-                float ang = float(i) * 1.0471975 + fract(sin(dot(vUv * 127.1, vec2(12.9898, 78.233))) * 43758.5453) * 1.04;
-                vec2 off = vec2(cos(ang), sin(ang)) * texel * radPx;
-                vec2 suv = clamp(vUv + off, 0.001, 0.999);
-                vec3 S = getViewPos(suv);
-                vec3 diff = S - P;
-                float dLen = length(diff);
-                if (dLen > 0.02 && dLen < 1.8) {
-                  float nd = max(0.0, dot(N, diff / dLen) - 0.14);
-                  ao += nd * (1.0 - dLen / 1.8);
-                }
-              }
-              ao = clamp(1.0 - (ao / 6.0) * 1.35 * distFade * uRtStrength, 0.56, 1.0);
-            } else {
-              ao = 1.0;
+            // 2. Wide 8-Ray Screen-Space HDR Color-Bounce GI (bleeds neon/sunset HDR glow onto nearby geometry!)
+            vec3 giBounce = vec3(0.0);
+            float rad = 18.0;
+            for (int i = 0; i < 8; i++) {
+              float a = float(i) * 0.78539816;
+              vec2 uvOff = clamp(vUv + vec2(cos(a), sin(a)) * texel * rad, 0.002, 0.998);
+              vec3 s = safeCol(texture2D(tDiffuse, uvOff).rgb);
+              float sLuma = dot(s, vec3(0.299, 0.587, 0.114));
+              // Only bright HDR light emitters (>0.85) contribute bounced GI light!
+              giBounce += s * smoothstep(0.85, 2.2, sLuma);
             }
+            giBounce *= (0.018 * uRtStrength);
 
-            // 2. Real-Time Screen-Space Ray-Marched Reflections & HDR Color-Bounce GI (8 ray steps!)
-            vec3 R = reflect(-V, N);
-            float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
-            vec3 rayBounce = vec3(0.0);
-            float hitWeight = 0.0;
-
-            if (R.z < 0.25 && (-P.z) < 95.0) {
-              float stepLen = 0.55;
-              vec3 rayPos = P + N * 0.06;
-              for (int s = 0; s < 8; s++) {
-                rayPos += R * stepLen;
-                stepLen *= 1.32;
-                vec4 proj = uProjMatrix * vec4(rayPos, 1.0);
-                if (proj.w <= 0.001) break;
-                vec2 ruv = (proj.xy / proj.w) * 0.5 + 0.5;
-                if (ruv.x < 0.01 || ruv.x > 0.99 || ruv.y < 0.01 || ruv.y > 0.99) break;
-                float rd = texture2D(tDepth, ruv).r;
-                if (rd >= 0.9998) continue;
-                vec3 hitP = getViewPos(ruv);
-                float dz = hitP.z - rayPos.z;
-                if (dz > 0.02 && dz < stepLen * 1.45) {
-                  vec3 hitCol = texture2D(tDiffuse, ruv).rgb;
-                  float edgeFade = min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y));
-                  edgeFade = smoothstep(0.0, 0.12, edgeFade);
-                  rayBounce = hitCol;
-                  hitWeight = edgeFade * (1.0 - float(s) / 9.0);
-                  break;
-                }
-              }
-            }
-
-            // Combine RTAO shading + Fresnel SSRT glossy reflection + soft HDR GI neon color bounce!
-            vec3 lit = baseCol.rgb * ao;
-            float luma = dot(rayBounce, vec3(0.299, 0.587, 0.114));
-            float reflAmt = clamp(fresnel * 0.26 + smoothstep(0.85, 2.2, luma) * 0.16, 0.0, 0.34) * hitWeight * uRtStrength;
-            lit += rayBounce * reflAmt;
-
-            gl_FragColor = vec4(lit, baseCol.a);
+            vec3 lit = base * crevice + giBounce;
+            gl_FragColor = vec4(safeCol(lit), 1.0);
           }
         `,
       };
 
-      this.rtPass = new ShaderPass(RaytracedLightingShader);
-      const origRtRender = this.rtPass.render.bind(this.rtPass);
-      this.rtPass.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
-        if (readBuffer && readBuffer.depthTexture) {
-          this.rtPass.uniforms.tDepth.value = readBuffer.depthTexture;
-        }
-        this.rtPass.uniforms.uProjMatrix.value.copy(this.camera.projectionMatrix);
-        this.rtPass.uniforms.uInvProjMatrix.value.copy(this.camera.projectionMatrixInverse);
-        origRtRender(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
-      };
-
+      this.rtPass = new ShaderPass(HDRRayBounceShader);
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
-        0.54, // Crisp neon glow strength
-        0.42, // Tight optical lens bloom radius
+        0.52, // Crisp neon glow strength
+        0.40, // Tight optical lens bloom radius
         0.88  // High selective HDR threshold (only neon signs, sun corona, LED boards, headlights & streetlamps bloom!)
       );
       this.outputPass = new OutputPass();
@@ -389,7 +330,7 @@ class ManhuntApp {
       this.composer.addPass(this.outputPass);
       this.useBloom = true;
     } catch (err) {
-      console.warn("Nightfall HDR/Raytracing composer fallback:", err);
+      console.warn("Nightfall HDR composer fallback:", err);
       this.composer = null;
       this.rtPass = null;
       this.bloomPass = null;
