@@ -295,11 +295,12 @@ export class HandheldPhone {
     ctx.font = "700 9px Plus Jakarta Sans, sans-serif";
     ctx.textAlign = "center";
     const districts = [
+      ["SUPERMARKET (4 BLK)", 0, -195],
       ["DOWNTOWN", 0, -95],
       ["CIVIC PLAZA", -117, -39],
       ["RIVER VALLEY", 0, 42],
       ["OLD WHYTE", 0, 155],
-      ["WESTMOUNT", -155, -155],
+      ["WESTMOUNT", -195, -155],
       ["RAIL YARD", 155, -95],
     ];
     for (const [label, dx, dz] of districts) {

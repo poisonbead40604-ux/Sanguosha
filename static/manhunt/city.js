@@ -34,6 +34,7 @@ export function getRiverZ(x) {
 }
 
 export function getDistrictName(x, z) {
+  if (Math.abs(x) <= 149.0 && z <= -160.0) return "Supermarket";
   const rz = getRiverZ(x);
   if (Math.abs(z - rz) < 34.0) return "River Valley";
   if (z > rz + 34.0) {
@@ -742,6 +743,156 @@ function makeInteriorFloorTexture(style = "bistro") {
   return tex;
 }
 
+// High-Gloss Polished Terrazzo Supermarket Floor + Tangent-Space Tile Grout Normal Map!
+function makeSupermarketFloorTextures() {
+  const colC = document.createElement("canvas");
+  const bmpC = document.createElement("canvas");
+  colC.width = bmpC.width = 256;
+  colC.height = bmpC.height = 256;
+  const g = colC.getContext("2d");
+  const b = bmpC.getContext("2d");
+  g.fillStyle = "#c9d1dc"; g.fillRect(0, 0, 256, 256);
+  b.fillStyle = "#e4e4e4"; b.fillRect(0, 0, 256, 256);
+  const rng = mulberry32(99123);
+  for (let ty = 0; ty < 4; ty++) {
+    for (let tx = 0; tx < 4; tx++) {
+      const dark = (tx + ty) % 2 === 1;
+      g.fillStyle = dark ? "#aeb8c6" : "#d8dee8";
+      g.fillRect(tx * 64 + 2, ty * 64 + 2, 60, 60);
+      // Fine marble terrazzo mineral flecks
+      for (let f = 0; f < 45; f++) {
+        g.fillStyle = rng() < 0.5 ? "rgba(255,255,255,0.28)" : "rgba(45,58,76,0.22)";
+        g.fillRect(tx * 64 + 3 + rng() * 58, ty * 64 + 3 + rng() * 58, 2, 2);
+      }
+    }
+  }
+  // Recessed tile grout seams (pop sharply under overhead LEDs & planar floor reflection!)
+  g.strokeStyle = "#6c7686"; g.lineWidth = 2.5;
+  b.strokeStyle = "#181818"; b.lineWidth = 3.5;
+  for (let i = 0; i <= 256; i += 64) {
+    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 256); g.stroke();
+    g.beginPath(); g.moveTo(0, i); g.lineTo(256, i); g.stroke();
+    b.beginPath(); b.moveTo(i, 0); b.lineTo(i, 256); b.stroke();
+    b.beginPath(); b.moveTo(0, i); b.lineTo(256, i); b.stroke();
+  }
+  const map = new THREE.CanvasTexture(colC);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  const normal = heightCanvasToNormalMap(bmpC, 2.6, 1, 1);
+  return { map, normal };
+}
+
+// Detailed Printed Supermarket Product Box Packaging + Embossed Label Normal Map!
+function makeProductBoxTextures() {
+  const colC = document.createElement("canvas");
+  const bmpC = document.createElement("canvas");
+  colC.width = bmpC.width = 128;
+  colC.height = bmpC.height = 128;
+  const g = colC.getContext("2d");
+  const b = bmpC.getContext("2d");
+  g.fillStyle = "#e8edf4"; g.fillRect(0, 0, 128, 128);
+  b.fillStyle = "#c8c8c8"; b.fillRect(0, 0, 128, 128);
+  // Top header band, center graphic badge, nutrition lines & carton folds
+  g.fillStyle = "#ffffff"; g.fillRect(8, 10, 112, 26);
+  g.fillStyle = "#1e293b"; g.fillRect(14, 18, 84, 10);
+  g.fillStyle = "#f8fafc"; g.fillRect(12, 46, 104, 48);
+  g.fillStyle = "#cbd5e1"; g.fillRect(18, 54, 44, 32);
+  g.fillStyle = "#94a3b8"; g.fillRect(68, 56, 40, 6); g.fillRect(68, 68, 34, 5); g.fillRect(68, 78, 38, 5);
+  g.fillStyle = "#334155"; g.fillRect(10, 104, 108, 14);
+  b.strokeStyle = "#303030"; b.lineWidth = 3; b.strokeRect(4, 4, 120, 120);
+  b.fillStyle = "#f5f5f5"; b.fillRect(12, 46, 104, 48);
+  const map = new THREE.CanvasTexture(colC);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const normal = heightCanvasToNormalMap(bmpC, 1.8, 1, 1);
+  return { map, normal };
+}
+
+// High-Detail Glowing Desktop Monitor Screen (IDE Code / Financial Dashboard / UI!)
+function makeComputerScreenTex() {
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 144;
+  const g = c.getContext("2d");
+  g.fillStyle = "#081224"; g.fillRect(0, 0, 256, 144);
+  // Top OS bar & sidebar
+  g.fillStyle = "#0f2342"; g.fillRect(0, 0, 256, 18);
+  g.fillStyle = "#38bdf8"; g.fillRect(8, 6, 32, 6);
+  g.fillStyle = "#22c55e"; g.fillRect(228, 6, 18, 6);
+  g.fillStyle = "#0d1b33"; g.fillRect(0, 18, 48, 126);
+  for (let y = 26; y < 120; y += 12) {
+    g.fillStyle = y === 38 ? "#38bdf8" : "#334e78";
+    g.fillRect(8, y, 32, 5);
+  }
+  // Glowing code / data lines & mini bar chart!
+  const cols = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#e2e8f0"];
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = cols[i % cols.length];
+    g.fillRect(58, 28 + i * 11, 45 + ((i * 37) % 68), 5);
+  }
+  g.fillStyle = "#0e223d"; g.fillRect(168, 28, 78, 96);
+  for (let b = 0; b < 5; b++) {
+    const bh = 22 + ((b * 29) % 58);
+    g.fillStyle = b % 2 === 0 ? "#38bdf8" : "#22d3ee";
+    g.fillRect(176 + b * 13, 118 - bh, 9, bh);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Glowing Illuminated Rooftop Marquee Texture for the 4-Block NIGHTFALL SUPERMARKET!
+function makeSupermarketMarqueeTex() {
+  const c = document.createElement("canvas");
+  c.width = 1024; c.height = 192;
+  const g = c.getContext("2d");
+  g.fillStyle = "#07131d"; g.fillRect(0, 0, 1024, 192);
+  g.strokeStyle = "#10b981"; g.lineWidth = 10; g.strokeRect(8, 8, 1008, 176);
+  g.font = "900 76px 'Plus Jakarta Sans', sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.shadowColor = "#34d399"; g.shadowBlur = 22;
+  g.fillStyle = "#ecfdf5";
+  g.fillText("NIGHTFALL SUPERMARKET", 512, 78);
+  g.shadowColor = "#38bdf8"; g.shadowBlur = 14;
+  g.font = "800 32px 'JetBrains Mono', monospace";
+  g.fillStyle = "#38bdf8";
+  g.fillText("FRESH PRODUCE · BAKERY · GROCERY · 24 HOURS", 512, 144);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Smooth Subdivision-Surfaced Bottle Geometry (neck, shoulder & rounded base!)
+function buildSubdividedBottleGeo() {
+  const pts = [
+    new THREE.Vector2(0.001, 0.0),
+    new THREE.Vector2(0.062, 0.0),
+    new THREE.Vector2(0.065, 0.16),
+    new THREE.Vector2(0.048, 0.22),
+    new THREE.Vector2(0.024, 0.27),
+    new THREE.Vector2(0.025, 0.33),
+    new THREE.Vector2(0.001, 0.335),
+  ];
+  const raw = new THREE.LatheGeometry(pts, 10);
+  const sub = subdivideSmoothGeometry(raw, 1, 0.36);
+  raw.dispose();
+  return sub;
+}
+
+// Smooth Subdivision-Surfaced Produce Fruit Geometry (apples, oranges, melons!)
+function buildSubdividedFruitGeo() {
+  const raw = new THREE.IcosahedronGeometry(0.11, 0);
+  const sub = subdivideSmoothGeometry(raw, 2, 0.45);
+  raw.dispose();
+  return sub;
+}
+
+// Smooth Subdivision-Surfaced Tin Can / Jar Geometry!
+function buildSubdividedCanGeo() {
+  const raw = new THREE.CylinderGeometry(0.068, 0.068, 0.18, 8, 2);
+  const sub = subdivideSmoothGeometry(raw, 1, 0.32);
+  raw.dispose();
+  return sub;
+}
+
 function makeLampHaloTex() {
   const c = document.createElement("canvas");
   c.width = 64; c.height = 64;
@@ -780,6 +931,8 @@ export class CityWorld {
     this._riverTrees = [];
     this._microPropsGroup = new THREE.Group();
     this.root.add(this._microPropsGroup);
+    this.supermarketDetailGroup = new THREE.Group();
+    this.root.add(this.supermarketDetailGroup);
     this.cullChunks = [];
     this.mapData = { buildings: [], bridges: [], parks: [], busStops: [] };
 
@@ -821,6 +974,8 @@ export class CityWorld {
     const crb = makeCurbTextures();
     const bark = makeBarkTextures();
     const leaves = makeLeafClusterTextures();
+    const smFloor = makeSupermarketFloorTextures();
+    const prodBox = makeProductBoxTextures();
     this._lampHaloTex = makeLampHaloTex();
 
     // "Make It Real" PBR Suite: True Tangent-Space Crevice Normal Maps + Clear Coat + HDR Emissives!
@@ -865,6 +1020,31 @@ export class CityWorld {
         clearcoat: 0.92, clearcoatRoughness: 0.09, envMapIntensity: 1.55,
       }),
       floorMarket: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("market"), roughness: 0.28, metalness: 0.05, envMapIntensity: 1.15 }),
+      // Mirror-Polished Normal-Mapped & Clear-Coated Terrazzo Floor for the 4-Block Supermarket!
+      floorSupermarket: new THREE.MeshPhysicalMaterial({
+        map: smFloor.map, normalMap: smFloor.normal, normalScale: new THREE.Vector2(1.35, 1.35),
+        roughness: 0.14, metalness: 0.10, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.85,
+      }),
+      // Detailed Supermarket Stocked Items (Printed Boxes + Clear-Coat Subdivided Bottles, Cans & Fresh Produce!)
+      productBoxMat: new THREE.MeshPhysicalMaterial({
+        map: prodBox.map, normalMap: prodBox.normal, normalScale: new THREE.Vector2(1.1, 1.1),
+        roughness: 0.42, metalness: 0.05, clearcoat: 0.55, clearcoatRoughness: 0.22,
+      }),
+      productGlossMat: new THREE.MeshPhysicalMaterial({
+        color: 0xffffff, roughness: 0.16, metalness: 0.22,
+        clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.75,
+      }),
+      supermarketSignMat: new THREE.MeshBasicMaterial({
+        map: makeSupermarketMarqueeTex(), color: new THREE.Color(1.45, 1.45, 1.45), toneMapped: false,
+      }),
+      // Detailed Desktop Computer Monitor Screen, Keyboard & Swivel Chair Materials!
+      monitorScreenMat: new THREE.MeshBasicMaterial({
+        map: makeComputerScreenTex(), color: new THREE.Color(1.35, 1.35, 1.35), toneMapped: false,
+      }),
+      keyboardMat: new THREE.MeshStandardMaterial({ color: 0x2a3140, roughness: 0.45, metalness: 0.35 }),
+      keycapMat: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.55 }),
+      chairFabric: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78 }),
+      mugCeramic: new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, roughness: 0.15, clearcoat: 1.0, clearcoatRoughness: 0.06 }),
       floorLoft: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("loft"), roughness: 0.34, metalness: 0.04, envMapIntensity: 1.1 }),
       wood: new THREE.MeshStandardMaterial({ color: 0x7c502e, roughness: 0.42, metalness: 0.04, envMapIntensity: 1.1 }),
       woodDark: new THREE.MeshStandardMaterial({ color: 0x4a2e1a, roughness: 0.48 }),
@@ -1005,6 +1185,19 @@ export class CityWorld {
     this.blockColliders.get(key).push(box);
   }
 
+  // Registers large multi-block colliders (e.g. 4-Block Supermarket!) into EVERY grid cell they overlap!
+  _addWorldCollider(box) {
+    const gx0 = Math.max(0, Math.min(GRID_BLOCKS - 1, Math.floor((box.minX + HALF_CITY) / BLOCK_PITCH)));
+    const gx1 = Math.max(0, Math.min(GRID_BLOCKS - 1, Math.floor((box.maxX + HALF_CITY) / BLOCK_PITCH)));
+    const gz0 = Math.max(0, Math.min(GRID_BLOCKS - 1, Math.floor((box.minZ + HALF_CITY) / BLOCK_PITCH)));
+    const gz1 = Math.max(0, Math.min(GRID_BLOCKS - 1, Math.floor((box.maxZ + HALF_CITY) / BLOCK_PITCH)));
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        this._addBlockCollider(gx, gz, box);
+      }
+    }
+  }
+
   getCollidersNear(x, z) {
     const gx = Math.floor((x + HALF_CITY) / BLOCK_PITCH);
     const gz = Math.floor((z + HALF_CITY) / BLOCK_PITCH);
@@ -1059,7 +1252,9 @@ export class CityWorld {
       for (let s = -HALF_CITY + 10; s < HALF_CITY - 10; s += 12) {
         const mod = Math.abs(((s + HALF_CITY) % BLOCK_PITCH) + BLOCK_PITCH) % BLOCK_PITCH;
         if (mod < 11 || mod > BLOCK_PITCH - 11) continue;
-        if (!(Math.abs(s - getRiverZ(coord)) < 36)) dashPositions.push({ x: coord, z: s, rot: 0 });
+        // Skip internal N-S road dashes inside the 4-block Supermarket footprint (ix=2,3,4 & z < -156)!
+        const insideSupermarketNS = (i >= 2 && i <= 4 && s < -HALF_CITY + BLOCK_PITCH);
+        if (!insideSupermarketNS && !(Math.abs(s - getRiverZ(coord)) < 36)) dashPositions.push({ x: coord, z: s, rot: 0 });
         if (Math.abs(coord - getRiverZ(s)) > 36) dashPositions.push({ x: s, z: coord, rot: Math.PI / 2 });
       }
     }
@@ -1204,9 +1399,14 @@ export class CityWorld {
     const innerSlab = blockInner - curbW * 2;
     const hb = blockInner / 2;
 
+    // Build the MASSIVE 4-Block 1-Story NIGHTFALL SUPERMARKET spanning gx=1..4, gz=0 (along 104 Ave)!
+    this._buildFourBlockSupermarket(rng);
+
     let bId = 1;
     for (let gx = 0; gx < GRID_BLOCKS; gx++) {
       for (let gz = 0; gz < GRID_BLOCKS; gz++) {
+        // Blocks (1,0), (2,0), (3,0), (4,0) are unified into the 4-Block Supermarket!
+        if (gz === 0 && gx >= 1 && gx <= 4) continue;
         const bx = -HALF_CITY + (gx + 0.5) * BLOCK_PITCH;
         const bz = -HALF_CITY + (gz + 0.5) * BLOCK_PITCH;
         if (Math.abs(bz - getRiverZ(bx)) < 36.0) continue;
@@ -1646,6 +1846,407 @@ export class CityWorld {
     }
   }
 
+  // ==================== MASSIVE 4-BLOCK 1-STORY HYPER-DETAILED SUPERMARKET ====================
+  // Spans gx=1..4, gz=0 (298m x 64m unified raised plaza; 228m x 54m x 8.4m 1-story Mega-Store!)
+  // Features: Panoramic glass storefront, 10 double-sided stocked gondola aisles, 1,600+ instanced
+  // normal-mapped & subdivision-surfaced products (boxes, bottles, cans, produce pyramids),
+  // illuminated back-wall coolers, 6 checkout lanes with POS computers, cathedral trusses &
+  // mirror-polished normal-mapped terrazzo floor with real-time planar reflection!
+  _buildFourBlockSupermarket(rng) {
+    const cx = 0.0;
+    const cz = -HALF_CITY + 0.5 * BLOCK_PITCH; // -195.0 (center of gz=0)
+    const plazaW = BLOCK_PITCH * 4 - ROAD_WIDTH; // 298m spanning 4 full city blocks!
+    const plazaD = BLOCK_PITCH - ROAD_WIDTH;     // 64m deep
+    const baseY = SIDEWALK_H;
+    const curH = SIDEWALK_H + 0.03;
+    const curbW = 0.42;
+
+    // 1. Unified 4-Block Raised Concrete Sidewalk Plaza (zero streets cutting through!)
+    this._merger.addBox("sidewalk", cx, baseY / 2, cz, plazaW - curbW * 2, baseY, plazaD - curbW * 2, 5.5);
+    this._merger.addBox("curb", cx, curH / 2, cz - plazaD / 2 + curbW / 2, plazaW, curH, curbW, 4.0);
+    this._merger.addBox("curb", cx, curH / 2, cz + plazaD / 2 - curbW / 2, plazaW, curH, curbW, 4.0);
+    this._merger.addBox("curb", cx - plazaW / 2 + curbW / 2, curH / 2, cz, curbW, curH, plazaD - curbW * 2, 4.0);
+    this._merger.addBox("curb", cx + plazaW / 2 - curbW / 2, curH / 2, cz, curbW, curH, plazaD - curbW * 2, 4.0);
+    this._addWorldCollider({
+      minX: cx - plazaW / 2, maxX: cx + plazaW / 2, minY: 0, maxY: baseY,
+      minZ: cz - plazaD / 2, maxZ: cz + plazaD / 2, kind: "sidewalk",
+    });
+
+    // Store footprint (228m wide x 54m deep x 8.4m tall, 1 grand high-ceiling story!)
+    const W = 228.0;
+    const D = 54.0;
+    const H = 8.4;
+    const hw = W / 2;
+    const hd = D / 2;
+    const wallT = 0.85;
+    const doorW = 4.6;
+    const doorH = 3.2;
+
+    const addCol = (x, y, z, sx, sy, sz, kind = "wall") => {
+      this._addWorldCollider({
+        minX: x - sx / 2, maxX: x + sx / 2,
+        minY: y - sy / 2, maxY: y + sy / 2,
+        minZ: z - sz / 2, maxZ: z + sz / 2,
+        kind,
+      });
+    };
+
+    // Register on Smartphone Map & Indoor Lighting tracker!
+    this.mapData.buildings.push({ x: cx, z: cz, w: W, d: D, district: "Supermarket" });
+    this.supermarketBounds = { cx, cz, hw, hd, h: H, baseY };
+    this._addWorldCollider({
+      minX: cx - hw + wallT, maxX: cx + hw - wallT, minY: baseY, maxY: baseY + 0.06,
+      minZ: cz - hd + wallT, maxZ: cz + hd - wallT, kind: "indoor",
+    });
+
+    // 2. Mirror-Polished Normal-Mapped Terrazzo Floor + Solid Cathedral Roof Slab + Parapets!
+    this._merger.addBox("floorSupermarket", cx, baseY + 0.025, cz, W - wallT * 2, 0.05, D - wallT * 2, 3.6);
+    this._merger.addBox("roof", cx, baseY + H, cz, W + 0.8, 0.36, D + 0.8, 10.0);
+    addCol(cx, baseY + H, cz, W + 0.6, 0.42, D + 0.6, "roof");
+
+    // Parapet walls + glowing HDR emerald/cyan supermarket roofline neon accent!
+    const pH = 1.25;
+    const pSpecs = [
+      [cx, cz - hd + 0.25, W, 0.5],
+      [cx, cz + hd - 0.25, W, 0.5],
+      [cx - hw + 0.25, cz, 0.5, D],
+      [cx + hw - 0.25, cz, 0.5, D],
+    ];
+    for (const [px, pz, pw, pd] of pSpecs) {
+      this._merger.addBox("parapet", px, baseY + H + pH / 2, pz, pw, pH, pd, 8.0);
+      this._merger.addBox("metalLight", px, baseY + H + pH + 0.06, pz, pw + 0.14, 0.12, pd + 0.14, 6.0);
+      addCol(px, baseY + H + pH / 2, pz, pw, pH, pd, "prop");
+    }
+    this._merger.addBox("neonEmerald", cx, baseY + H + pH + 0.20, cz + hd + 0.08, W + 0.2, 0.22, 0.14, 8.0);
+    this._merger.addBox("neonCyan",    cx, baseY + H - 0.35,      cz + hd + 0.12, W + 0.2, 0.14, 0.12, 8.0);
+
+    // Grand Glowing Rooftop "NIGHTFALL SUPERMARKET · 24H" Illuminated Marquee Sign facing 104 Ave!
+    this._merger.addBox("metalDark", cx, baseY + H + 3.1, cz + hd - 0.2, 34.5, 5.2, 0.65, 8.0);
+    const marqueeMesh = new THREE.Mesh(new THREE.PlaneGeometry(33.2, 4.6), this.mats.supermarketSignMat);
+    marqueeMesh.position.set(cx, baseY + H + 3.1, cz + hd + 0.18);
+    marqueeMesh.matrixAutoUpdate = false;
+    marqueeMesh.updateMatrix();
+    this.root.add(marqueeMesh);
+
+    // 3. Exterior Walls: Panoramic Clear-Coat Glass South Storefront (3 Double Entrances!) + North/East/West Walls
+    // North back wall (solid with clerestory upper windows)
+    this._merger.addBox("f2", cx, baseY + 2.6, cz - hd + wallT / 2, W, 5.2, wallT, 12.0);
+    addCol(cx, baseY + 2.6, cz - hd + wallT / 2, W, 5.2, wallT, "wall");
+    this._merger.addBox("windowGlass", cx, baseY + 6.4, cz - hd + wallT / 2, W - 4, 2.2, 0.08, 6.0);
+    addCol(cx, baseY + 6.4, cz - hd + wallT / 2, W - 4, 2.2, 0.24, "glass");
+    this._merger.addBox("f2", cx, baseY + 7.9, cz - hd + wallT / 2, W, 1.0, wallT, 12.0);
+    addCol(cx, baseY + 7.9, cz - hd + wallT / 2, W, 1.0, wallT, "wall");
+
+    // West & East Side Walls (each with a wide enterable glass side entrance at cz!)
+    for (const xSign of [-1, 1]) {
+      const wx = cx + xSign * (hw - wallT / 2);
+      const sideSeg = (D - doorW) * 0.5;
+      for (const zSign of [-1, 1]) {
+        const scz = cz + zSign * (doorW * 0.5 + sideSeg * 0.5);
+        this._merger.addBox("f2", wx, baseY + 1.2, scz, wallT, 2.4, sideSeg, 10.0);
+        addCol(wx, baseY + 1.2, scz, wallT, 2.4, sideSeg, "wall");
+        this._merger.addBox("windowGlass", wx, baseY + 4.5, scz, 0.08, 4.2, sideSeg - 0.6, 6.0);
+        addCol(wx, baseY + 4.5, scz, 0.24, 4.2, sideSeg - 0.6, "glass");
+        this._merger.addBox("f2", wx, baseY + 7.5, scz, wallT, 1.8, sideSeg, 10.0);
+        addCol(wx, baseY + 7.5, scz, wallT, 1.8, sideSeg, "wall");
+      }
+      // Header above side entrance
+      this._merger.addBox("doorFrame", wx, baseY + doorH + (H - doorH) / 2, cz, wallT, H - doorH, doorW, 6.0);
+      addCol(wx, baseY + doorH + (H - doorH) / 2, cz, wallT, H - doorH, doorW, "wall");
+      // Register interactive swinging glass side door!
+      const did = xSign < 0 ? "door_market_west" : "door_market_east";
+      const dCol = {
+        minX: wx - 0.4, maxX: wx + 0.4, minY: baseY, maxY: baseY + doorH,
+        minZ: cz - doorW / 2, maxZ: cz + doorW / 2, kind: "door", doorId: did, disabled: false,
+      };
+      this._addWorldCollider(dCol);
+      this._createStaticSupermarketDoor(did, wx, baseY, cz, doorW, doorH, true, xSign, dCol);
+    }
+
+    // South Panoramic Glass Storefront facing 104 Ave with 3 Wide Grand Entrances (x = -64, 0, +64)!
+    const frontZ = cz + hd - wallT / 2;
+    const frontDoors = [-64.0, 0.0, 64.0];
+    const frontSpans = [
+      [-hw, -64.0 - doorW / 2],
+      [-64.0 + doorW / 2, -doorW / 2],
+      [doorW / 2, 64.0 - doorW / 2],
+      [64.0 + doorW / 2, hw],
+    ];
+    for (const [s0, s1] of frontSpans) {
+      const slen = s1 - s0;
+      const smid = (s0 + s1) * 0.5;
+      // Low granite/steel kick-wall + massive 5.2m tall panoramic clear-coat storefront glass + structural mullions!
+      this._merger.addBox("plinth", smid, baseY + 0.45, frontZ, slen, 0.90, wallT, 8.0);
+      addCol(smid, baseY + 0.45, frontZ, slen, 0.90, wallT, "wall");
+      this._merger.addBox("windowGlass", smid, baseY + 3.6, frontZ, slen, 5.4, 0.08, 6.0);
+      addCol(smid, baseY + 3.6, frontZ, slen, 5.4, 0.24, "glass");
+      this._merger.addBox("f2", smid, baseY + 7.35, frontZ, slen, 2.1, wallT, 10.0);
+      addCol(smid, baseY + 7.35, frontZ, slen, 2.1, wallT, "wall");
+      const mCount = Math.max(2, Math.floor(slen / 5.5));
+      for (let m = 0; m <= mCount; m++) {
+        const mx = s0 + (slen * m) / mCount;
+        this._merger.addBox("metalDark", mx, baseY + 3.6, frontZ, 0.22, 5.6, 0.32, 4.0);
+      }
+      this._merger.addBox("metalLight", smid, baseY + 0.94, frontZ, slen, 0.10, wallT + 0.16, 6.0);
+      this._merger.addBox("metalDark",  smid, baseY + 4.2,  frontZ, slen, 0.12, 0.24, 6.0);
+    }
+    const doorNames = ["door_market_w", "door_market_c", "door_market_e"];
+    frontDoors.forEach((dx, idx) => {
+      // Cantilevered steel entrance canopy + glowing neon entrance strip + swinging glass door!
+      this._merger.addBox("doorFrame", dx, baseY + doorH + (H - doorH) / 2, frontZ, doorW, H - doorH, wallT, 6.0);
+      addCol(dx, baseY + doorH + (H - doorH) / 2, frontZ, doorW, H - doorH, wallT, "wall");
+      this._merger.addBox("awningGreen", dx, baseY + doorH + 0.45, frontZ + 1.85, doorW + 4.2, 0.36, 3.4, 6.0);
+      this._merger.addBox("neonEmerald", dx, baseY + doorH + 0.65, frontZ + 3.55, doorW + 4.0, 0.12, 0.10, 4.0);
+      const did = doorNames[idx];
+      const dCol = {
+        minX: dx - doorW / 2, maxX: dx + doorW / 2, minY: baseY, maxY: baseY + doorH,
+        minZ: frontZ - 0.4, maxZ: frontZ + 0.4, kind: "door", doorId: did, disabled: false,
+      };
+      this._addWorldCollider(dCol);
+      this._createStaticSupermarketDoor(did, dx, baseY, frontZ, doorW, doorH, false, 1, dCol);
+    });
+
+    // 4. Cathedral Interior Steel Roof Trusses, Structural Columns & 24 Glowing Linear Overhead LED Fixtures!
+    for (let tx = -100; tx <= 100; tx += 20) {
+      this._merger.addBox("metalDark", tx, baseY + H - 0.55, cz, 0.36, 0.55, D - 2.0, 6.0);
+      for (const lz of [cz - 16, cz, cz + 14]) {
+        this._merger.addBox("interiorLightMat", tx, baseY + H - 0.90, lz, 0.42, 0.12, 11.5, 4.0);
+      }
+      if (Math.abs(tx) > 15 && Math.abs(tx) < 95) {
+        for (const czCol of [cz - 15.5, cz + 15.5]) {
+          this._merger.addBox("pilaster", tx, baseY + H / 2, czCol, 0.62, H, 0.62, 6.0);
+          addCol(tx, baseY + H / 2, czCol, 0.62, H, 0.62, "wall");
+        }
+      }
+    }
+
+    // 5. North Back-Wall Illuminated Refrigerated Beverage & Dairy Cooler Cases (180m long!)
+    const coolerZ = cz - hd + wallT + 0.85;
+    const bottlePlacements = [];
+    const boxPlacements = [];
+    const canPlacements = [];
+    const producePlacements = [];
+
+    for (let kx = -92; kx <= 92; kx += 12) {
+      this._merger.addBox("metalDark", kx, baseY + 1.45, coolerZ, 10.8, 2.9, 1.35, 6.0);
+      this._merger.addBox("coolerGlow", kx, baseY + 1.55, coolerZ + 0.69, 9.8, 2.15, 0.06, 4.0);
+      this._merger.addBox("windowGlass", kx, baseY + 1.55, coolerZ + 0.78, 10.0, 2.25, 0.05, 4.0);
+      this._merger.addBox("neonCyan", kx, baseY + 2.96, coolerZ + 0.66, 10.4, 0.10, 0.10, 4.0);
+      addCol(kx, baseY + 1.45, coolerZ, 10.8, 2.9, 1.45, "prop");
+      // Stock illuminated rows of subdivided drink bottles right inside the cooler shelves!
+      for (const sy of [0.85, 1.45, 2.05]) {
+        for (let bxOff = -4.2; bxOff <= 4.2; bxOff += 1.4) {
+          bottlePlacements.push({ x: kx + bxOff, y: baseY + sy, z: coolerZ + 0.56, s: 1.05 });
+        }
+      }
+    }
+
+    // 6. 10 LONG DOUBLE-SIDED STOCKED GONDOLA SHELVING AISLES (5 West Wing + 5 East Wing!)
+    // Kept cleanly split around the grand central cross-aisle (z ∈ [cz-3.8 .. cz+3.8]) so pickups & chases never snag!
+    const aisleXs = [-96, -78, -60, -42, -24, 24, 42, 60, 78, 96];
+    const aisleBands = [
+      [cz - 18.5, cz - 5.2], // North half of aisle (13.3m long)
+      [cz + 4.8,  cz + 15.2], // South half of aisle (10.4m long)
+    ];
+    for (let aIdx = 0; aIdx < aisleXs.length; aIdx++) {
+      const ax = aisleXs[aIdx];
+      for (const [z0, z1] of aisleBands) {
+        const len = z1 - z0;
+        const zMid = (z0 + z1) * 0.5;
+        // Central steel spine + end-cap frames + 4 double-sided shelf decks!
+        this._merger.addBox("metalDark", ax, baseY + 1.28, zMid, 0.18, 2.56, len, 6.0);
+        this._merger.addBox("metalLight", ax, baseY + 2.62, zMid, 0.45, 0.10, len + 0.1, 4.0);
+        this._merger.addBox(aIdx % 2 === 0 ? "neonEmerald" : "neonAmber", ax, baseY + 2.86, zMid, 0.12, 0.14, 1.8, 2.0);
+        // End-cap promotional display plinths
+        for (const ez of [z0 - 0.35, z1 + 0.35]) {
+          this._merger.addBox("metalDark", ax, baseY + 0.45, ez, 1.38, 0.90, 0.65, 4.0);
+        }
+        const shelfYs = [0.22, 0.84, 1.44, 2.02];
+        for (const sy of shelfYs) {
+          this._merger.addBox("metalLight", ax, baseY + sy, zMid, 1.42, 0.06, len, 4.0);
+        }
+        addCol(ax, baseY + 1.30, zMid, 1.48, 2.60, len + 1.3, "prop");
+
+        // STOCK EVERY SHELF TIER WITH DETAILED 3D PRODUCTS (Normal-Mapped Boxes, Subdivided Bottles & Cans!)
+        for (let t = 0; t < shelfYs.length; t++) {
+          const py = baseY + shelfYs[t] + 0.04;
+          for (const side of [-1, 1]) {
+            const px = ax + side * 0.44;
+            for (let pz = z0 + 0.7; pz <= z1 - 0.7; pz += 1.45) {
+              const kind = (aIdx + t + Math.floor(pz)) % 3;
+              if (kind === 0) {
+                boxPlacements.push({ x: px, y: py + 0.19, z: pz, sx: 0.24, sy: 0.36, sz: 0.28 });
+                boxPlacements.push({ x: px, y: py + 0.16, z: pz + 0.46, sx: 0.22, sy: 0.30, sz: 0.24 });
+              } else if (kind === 1) {
+                bottlePlacements.push({ x: px, y: py, z: pz, s: 1.0 });
+                bottlePlacements.push({ x: px, y: py, z: pz + 0.28, s: 0.95 });
+                bottlePlacements.push({ x: px, y: py, z: pz + 0.56, s: 1.08 });
+              } else {
+                canPlacements.push({ x: px, y: py + 0.09, z: pz, s: 1.0 });
+                canPlacements.push({ x: px, y: py + 0.09, z: pz + 0.26, s: 1.0 });
+                canPlacements.push({ x: px, y: py + 0.27, z: pz + 0.13, s: 0.96 }); // Stacked 2nd tier!
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 7. GRAND CENTER FRESH PRODUCE PROMENADE (6 Wooden Angled Market Islands + Subdivided Fruit Pyramids!)
+    const islandCoords = [
+      [-10, cz - 14], [0, cz - 14], [10, cz - 14],
+      [-10, cz + 10], [0, cz + 10], [10, cz + 10],
+    ];
+    for (let iIdx = 0; iIdx < islandCoords.length; iIdx++) {
+      const [ix, iz] = islandCoords[iIdx];
+      this._merger.addBox("woodDark", ix, baseY + 0.42, iz, 3.8, 0.84, 2.4, 4.0);
+      this._merger.addBox("wood",     ix, baseY + 0.88, iz, 4.0, 0.10, 2.6, 4.0);
+      this._merger.addBox("metalLight", ix, baseY + 0.96, iz, 3.85, 0.08, 0.08, 4.0);
+      addCol(ix, baseY + 0.48, iz, 4.0, 0.96, 2.6, "prop");
+      // Stack 2-tier pyramids of smooth Subdivision-Surfaced Fresh Apples, Oranges, Limes & Melons!
+      const isMelon = iIdx === 2 || iIdx === 5;
+      const fScale = isMelon ? 1.65 : 1.05;
+      const step = isMelon ? 0.56 : 0.34;
+      for (let fx = -1.3; fx <= 1.3; fx += step) {
+        for (let fz = -0.75; fz <= 0.75; fz += step) {
+          producePlacements.push({ x: ix + fx, y: baseY + 0.93 + 0.10 * fScale, z: iz + fz, s: fScale, group: iIdx });
+        }
+      }
+      for (let fx = -0.8; fx <= 0.8; fx += step * 1.1) {
+        producePlacements.push({ x: ix + fx, y: baseY + 0.93 + 0.27 * fScale, z: iz, s: fScale, group: iIdx });
+      }
+    }
+
+    // 8. 6 HYPER-DETAILED CHECKOUT LANES ALONG SOUTH GLASS FRONT (Conveyors, Scanners, Glowing POS Computers & Keyboards!)
+    const laneXs = [-46, -34, -22, 22, 34, 46];
+    const laneZ = cz + hd - 5.2;
+    for (let cIdx = 0; cIdx < laneXs.length; cIdx++) {
+      const lx = laneXs[cIdx];
+      // Checkout counter cabinet + rubber conveyor belt + stainless steel bagging deck
+      this._merger.addBox("metalDark",  lx, baseY + 0.46, laneZ, 1.35, 0.92, 4.2, 4.0);
+      this._merger.addBox("asphalt",    lx, baseY + 0.94, laneZ - 0.55, 0.88, 0.05, 2.4, 2.0); // Conveyor belt
+      this._merger.addBox("metalLight", lx, baseY + 0.95, laneZ + 1.15, 1.28, 0.06, 1.25, 2.0); // Bagging & scanner deck
+      // POS Touchscreen Computer Monitor + Aluminum Stand + Keyboard + Scanner Bezel + Lane Beacon!
+      this._merger.addBox("metalDark",        lx + 0.35, baseY + 1.12, laneZ + 0.45, 0.10, 0.32, 0.10, 2.0);
+      this._merger.addBox("metalDark",        lx + 0.35, baseY + 1.36, laneZ + 0.45, 0.52, 0.36, 0.07, 2.0);
+      this._merger.addBox("monitorScreenMat", lx + 0.35, baseY + 1.36, laneZ + 0.40, 0.46, 0.30, 0.02, 2.0);
+      this._merger.addBox("keyboardMat",      lx + 0.15, baseY + 0.99, laneZ + 0.52, 0.44, 0.04, 0.20, 2.0);
+      this._merger.addBox("keycapMat",        lx + 0.15, baseY + 1.02, laneZ + 0.52, 0.38, 0.02, 0.14, 2.0);
+      // Glowing vertical lane number pylon
+      this._merger.addBox("metalLight",  lx - 0.55, baseY + 1.75, laneZ - 1.75, 0.08, 1.7, 0.08, 2.0);
+      this._merger.addBox(cIdx % 2 === 0 ? "neonEmerald" : "neonCyan", lx - 0.55, baseY + 2.65, laneZ - 1.75, 0.42, 0.38, 0.18, 2.0);
+      addCol(lx, baseY + 0.55, laneZ, 1.45, 1.10, 4.3, "prop");
+    }
+
+    // 9. INSTANTIATE ALL 1,600+ STOCKED 3D PRODUCTS INTO 4 HIGH-SPEED INSTANCEDMESHES!
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    // A. Normal-Mapped Printed Cereal / Snack Boxes
+    if (boxPlacements.length) {
+      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+      const boxInst = new THREE.InstancedMesh(boxGeo, this.mats.productBoxMat, boxPlacements.length);
+      const boxPal = [0xef4444, 0x3b82f6, 0xf59e0b, 0x10b981, 0xa855f7, 0xf97316, 0xec4899, 0x06b6d4];
+      boxPlacements.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, ((i * 7) % 5 - 2) * 0.05, 0);
+        dummy.scale.set(p.sx, p.sy, p.sz);
+        dummy.updateMatrix();
+        boxInst.setMatrixAt(i, dummy.matrix);
+        col.setHex(boxPal[i % boxPal.length]);
+        boxInst.setColorAt(i, col);
+      });
+      boxInst.instanceMatrix.needsUpdate = true;
+      if (boxInst.instanceColor) boxInst.instanceColor.needsUpdate = true;
+      boxInst.matrixAutoUpdate = false;
+      this.supermarketDetailGroup.add(boxInst);
+    }
+
+    // B. Subdivision-Surfaced Clear-Coat Beverage Bottles
+    if (bottlePlacements.length) {
+      const botGeo = buildSubdividedBottleGeo();
+      const botInst = new THREE.InstancedMesh(botGeo, this.mats.productGlossMat, bottlePlacements.length);
+      const botPal = [0x22c55e, 0xdc2626, 0x2563eb, 0xf59e0b, 0x06b6d4, 0xf8fafc, 0x84cc16];
+      bottlePlacements.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, (i * 1.1) % 6.28, 0);
+        dummy.scale.set(p.s, p.s, p.s);
+        dummy.updateMatrix();
+        botInst.setMatrixAt(i, dummy.matrix);
+        col.setHex(botPal[i % botPal.length]);
+        botInst.setColorAt(i, col);
+      });
+      botInst.instanceMatrix.needsUpdate = true;
+      if (botInst.instanceColor) botInst.instanceColor.needsUpdate = true;
+      botInst.matrixAutoUpdate = false;
+      this.supermarketDetailGroup.add(botInst);
+    }
+
+    // C. Subdivision-Surfaced Glossy Tin Cans & Jars
+    if (canPlacements.length) {
+      const canGeo = buildSubdividedCanGeo();
+      const canInst = new THREE.InstancedMesh(canGeo, this.mats.productGlossMat, canPlacements.length);
+      const canPal = [0xe11d48, 0xeab308, 0x0284c7, 0x16a34a, 0xd97706, 0xcbd5e1];
+      canPlacements.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(p.s, p.s, p.s);
+        dummy.updateMatrix();
+        canInst.setMatrixAt(i, dummy.matrix);
+        col.setHex(canPal[i % canPal.length]);
+        canInst.setColorAt(i, col);
+      });
+      canInst.instanceMatrix.needsUpdate = true;
+      if (canInst.instanceColor) canInst.instanceColor.needsUpdate = true;
+      canInst.matrixAutoUpdate = false;
+      this.supermarketDetailGroup.add(canInst);
+    }
+
+    // D. Subdivision-Surfaced Fresh Produce Pyramids (Apples, Oranges, Limes, Watermelons!)
+    if (producePlacements.length) {
+      const frGeo = buildSubdividedFruitGeo();
+      const frInst = new THREE.InstancedMesh(frGeo, this.mats.productGlossMat, producePlacements.length);
+      const fruitColors = [0xdc2626, 0xf97316, 0x15803d, 0x84cc16, 0xeab308, 0x166534];
+      producePlacements.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set((i * 0.7) % 3, (i * 1.3) % 6, 0);
+        dummy.scale.set(p.s, p.s * 0.94, p.s);
+        dummy.updateMatrix();
+        frInst.setMatrixAt(i, dummy.matrix);
+        col.setHex(fruitColors[p.group % fruitColors.length]);
+        frInst.setColorAt(i, col);
+      });
+      frInst.instanceMatrix.needsUpdate = true;
+      if (frInst.instanceColor) frInst.instanceColor.needsUpdate = true;
+      frInst.matrixAutoUpdate = false;
+      this.supermarketDetailGroup.add(frInst);
+    }
+  }
+
+  _createStaticSupermarketDoor(doorId, x, y, z, doorW, doorH, alongZ, sign, collider) {
+    const pivot = new THREE.Group();
+    if (alongZ) {
+      pivot.position.set(x, y, z - doorW / 2);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.14, doorH - 0.05, doorW - 0.08), this.mats.doorGlass);
+      panel.position.set(0, doorH / 2, doorW / 2);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.55, 0.10), this.mats.metalLight);
+      handle.position.set(0, 1.15, doorW - 0.45);
+      pivot.add(panel, handle);
+    } else {
+      pivot.position.set(x - doorW / 2, y, z);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.08, doorH - 0.05, 0.14), this.mats.doorGlass);
+      panel.position.set(doorW / 2, doorH / 2, 0);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.55, 0.24), this.mats.metalLight);
+      handle.position.set(doorW - 0.45, 1.15, 0);
+      pivot.add(panel, handle);
+    }
+    this.root.add(pivot);
+    this.doors.set(doorId, {
+      id: doorId, x, y, z, zSign: sign, doorW, doorH,
+      open: false, curAngle: 0, targetAngle: 0, pivot, collider, buildingId: "supermarket",
+    });
+  }
+
   // 100% Solid Walkable Panoramic Glass Skybridge Connecting Twin Downtown Towers!
   // Floor deck overlaps both towers' interior slabs -> IMPOSSIBLE to fall through!
   _buildWalkableSkybridge(gx, gz, bW, bE, floorIdx) {
@@ -1890,14 +2491,18 @@ export class CityWorld {
       buildWindowedWall("z", cx - hw + wallT / 2, cz - hd, cz + hd, yFloor, westOpen, isGround);
       buildWindowedWall("z", cx + hw - wallT / 2, cz - hd, cz + hd, yFloor, eastOpen, isGround);
 
-      // Protruding exterior floor belt ledge
+      // Protruding exterior floor belt ledges as 4 PERIMETER STRIPS (NEVER spans across the stairwell cutout -> ZERO stair clipping!)
       const ly = yFloor + FLOOR_H;
       const isTop = f === floors - 1;
       const ov = isTop ? 0.95 : 0.56;
       const lh = isTop ? 0.44 : 0.28;
-      this._merger.addBox("ledge", cx, ly, cz, w + ov, lh, d + ov, 8.0);
+      const bandT = 0.58;
+      this._merger.addBox("ledge", cx, ly, cz - hd - ov * 0.25 + bandT * 0.25, w + ov, lh, bandT, 8.0);
+      this._merger.addBox("ledge", cx, ly, cz + hd + ov * 0.25 - bandT * 0.25, w + ov, lh, bandT, 8.0);
+      this._merger.addBox("ledge", cx - hw - ov * 0.25 + bandT * 0.25, ly, cz, bandT, lh, d + ov, 8.0);
+      this._merger.addBox("ledge", cx + hw + ov * 0.25 - bandT * 0.25, ly, cz, bandT, lh, d + ov, 8.0);
 
-      // Upper-Floor Walkable Slab (f >= 1) + Guardrail + Warm Ceiling Lights + Interior Columns/Desks!
+      // Upper-Floor Walkable Slab (f >= 1) + Guardrail + Warm Ceiling Lights + Interior Columns & Desk Colliders!
       if (f >= 1) {
         addSlabWithStairCutout(yFloor, 0.28, floorMatKey);
 
@@ -1907,7 +2512,6 @@ export class CityWorld {
         this._merger.addBox("windowGlass", railX, yFloor + 0.52, cz, 0.06, 0.96, railLen, 4.0);
         this._merger.addBox("metalLight", railX, yFloor + 1.02, cz, 0.10, 0.08, railLen + 0.1, 4.0);
         addSolidBox(railX, yFloor + 0.55, cz, 0.14, 1.1, railLen, "glass");
-        // Guard the inactive shaft end (odd floors arrive/depart at South -> guard North; even floors at North -> guard South!)
         const guardZ = (f % 2 === 1) ? st.minZ : st.maxZ;
         const stMidX = (st.minX + st.maxX) * 0.5;
         const stW = st.maxX - st.minX;
@@ -1916,23 +2520,24 @@ export class CityWorld {
         addSolidBox(stMidX, yFloor + 0.55, guardZ, stW, 1.1, 0.14, "glass");
 
         // Warm Glowing Overhead Ceiling Lights on EVERY upper floor (visible through clear-coat glass from street!)
-        const lightCenterX = st.onEast ? (cx - 1.4) : (cx + 1.4);
-        for (const lzOff of [-d * 0.24, 0, d * 0.24]) {
+        const lightCenterX = st.onEast ? (cx - 1.7) : (cx + 1.7);
+        for (const lzOff of [-d * 0.26, 0, d * 0.26]) {
           this._merger.addBox("interiorLightMat", lightCenterX, yFloor + FLOOR_H - 0.34, cz + lzOff, Math.max(2.4, w * 0.36), 0.07, 0.55, 4.0);
         }
 
-        // Sleek interior structural columns + minimalist upper-floor office desks (visible through windows!)
-        for (const colZ of [-d * 0.22, d * 0.22]) {
+        // Sleek interior structural columns (solid colliders)
+        for (const colZ of [-d * 0.20, d * 0.20]) {
           this._merger.addBox("pilaster", lightCenterX, yFloor + (FLOOR_H - 0.28) / 2, cz + colZ, 0.55, FLOOR_H - 0.28, 0.55, 6.0);
           addSolidBox(lightCenterX, yFloor + 1.9, cz + colZ, 0.55, 3.8, 0.55, "wall");
         }
-        // Upper-floor furnished conference/work desks clear of skybridge portal & stairs!
-        const deskX = lightCenterX;
-        for (const dzOff of [-d * 0.32, d * 0.32]) {
-          this._merger.addBox("wood", deskX, yFloor + 0.78, cz + dzOff, 2.8, 0.10, 1.2, 4.0);
-          this._merger.addBox("metalDark", deskX - 1.1, yFloor + 0.39, cz + dzOff, 0.12, 0.78, 1.0, 4.0);
-          this._merger.addBox("metalDark", deskX + 1.1, yFloor + 0.39, cz + dzOff, 0.12, 0.78, 1.0, 4.0);
-          addSolidBox(deskX, yFloor + 0.42, cz + dzOff, 2.8, 0.84, 1.2, "prop");
+        // Solid colliders matching the detailed streamed upper-floor computer workstations!
+        const deskXs = b.district === "Downtown Core"
+          ? [lightCenterX - 2.4, lightCenterX + 2.4]
+          : [lightCenterX];
+        for (const dxPos of deskXs) {
+          for (const dzOff of [-d * 0.32, d * 0.32]) {
+            addSolidBox(dxPos, yFloor + 0.42, cz + dzOff, 2.2, 0.84, 1.05, "prop");
+          }
         }
       }
 
@@ -2136,6 +2741,7 @@ export class CityWorld {
     }
     if (this.roadReflector) this.roadReflector.visible = on;
     if (this.riverReflector) this.riverReflector.visible = on;
+    if (this.supermarketReflector) this.supermarketReflector.visible = on;
     // Force immediate streaming re-check with tighter Classic radius!
     this._lastStreamX = 99999;
     this._lastStreamZ = 99999;
@@ -2174,9 +2780,18 @@ export class CityWorld {
       c.mesh.visible = true;
     }
 
-    // Proximity-Gate Planar Reflectors -> NEVER render River reflection when in Downtown, or Wet Roads when high indoors!
+    // Proximity-Gate Supermarket 1,600+ Product Meshes & Floor Planar Reflector (ZERO GPU cost when across town!)
+    const nearMarket = Math.abs(px) < 148.0 && pz < -105.0;
+    if (this.supermarketDetailGroup) {
+      this.supermarketDetailGroup.visible = nearMarket;
+    }
+    if (this.supermarketReflector) {
+      this.supermarketReflector.visible = this.realisticMode && nearMarket && py < 10.5;
+    }
+
+    // Proximity-Gate Planar Reflectors -> NEVER render River reflection when in Downtown, or Wet Roads when indoors!
     if (this.roadReflector) {
-      this.roadReflector.visible = this.realisticMode && !(isIndoors && py > 5.0);
+      this.roadReflector.visible = this.realisticMode && !(isIndoors && py > 5.0) && !(Math.abs(px) < 114 && pz < -168 && pz > -222);
     }
     if (this.riverReflector) {
       const distToRiver = Math.abs(pz - getRiverZ(px));
@@ -2352,12 +2967,61 @@ export class CityWorld {
     this.riverReflector.renderOrder = 2;
     this.root.add(this.riverReflector);
 
+    // 3. Mirror-Polished Supermarket Terrazzo Floor Planar Reflector (proximity-gated ONLY when near Supermarket!)
+    const smGeo = new THREE.PlaneGeometry(225.0, 51.5);
+    smGeo.rotateX(-Math.PI / 2);
+    const smFloorShader = {
+      name: "NightfallSupermarketReflector",
+      uniforms: {
+        color: { value: null },
+        tDiffuse: { value: null },
+        textureMatrix: { value: null },
+      },
+      vertexShader: /* glsl */ `
+        uniform mat4 textureMatrix;
+        varying vec4 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = textureMatrix * vec4( position, 1.0 );
+          vec4 wp = modelMatrix * vec4( position, 1.0 );
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 color;
+        uniform sampler2D tDiffuse;
+        varying vec4 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 base = texture2DProj( tDiffuse, vUv );
+          vec3 viewDir = normalize(cameraPosition - vWorldPos + vec3(0.0, 0.0001, 0.0));
+          float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 1.8);
+          float alpha = clamp(0.16 + fresnel * 0.34, 0.14, 0.50);
+          gl_FragColor = vec4( clamp(base.rgb * color, vec3(0.0), vec3(8.0)), alpha );
+        }
+      `,
+    };
+    this.supermarketReflector = new Reflector(smGeo, {
+      clipBias: 0.003,
+      textureWidth: 384,
+      textureHeight: 384,
+      color: 0xd0dce8,
+      shader: smFloorShader,
+    });
+    this.supermarketReflector.position.set(0, SIDEWALK_H + 0.062, -195.0);
+    this.supermarketReflector.material.transparent = true;
+    this.supermarketReflector.material.depthWrite = false;
+    this.supermarketReflector.renderOrder = 1;
+    this.root.add(this.supermarketReflector);
+
     // ULTRA-OPTIMIZED REFLECTOR PASS:
-    // 1. Cross-reflection guard (never reflect Reflector B inside Reflector A)
-    // 2. Strip indoor furniture (streamingGroup) & micro-props/leaves during reflection pass (-75% reflection tris!)
+    // 1. Cross-reflection guard (never reflect other reflectors)
+    // 2. Strip indoor furniture (streamingGroup) & micro-props/leaves during road/river reflection pass (-75% tris!)
     // 3. Half-rate temporal refresh (30 Hz update unless camera turns fast -> 2x faster reflection GPU cost!)
     const selfCity = this;
-    const wrapOptimizedReflector = (selfRef, otherRef) => {
+    const allRefs = [this.roadReflector, this.riverReflector, this.supermarketReflector];
+    const wrapOptimizedReflector = (selfRef, keepMarketItems = false) => {
       const origOnBefore = selfRef.onBeforeRender;
       let frameTick = 0;
       let lastCamYaw = 999;
@@ -2369,20 +3033,24 @@ export class CityWorld {
           return; // Reuse previous frame's crisp mirror render target!
         }
         lastCamYaw = camYaw;
-        const prevOther = otherRef.visible;
+        const prevVis = allRefs.map((r) => r.visible);
+        for (const r of allRefs) { if (r !== selfRef) r.visible = false; }
         const prevStream = selfCity.streamingGroup.visible;
         const prevMicro = selfCity._microPropsGroup.visible;
-        otherRef.visible = false;
+        const prevMkt = selfCity.supermarketDetailGroup.visible;
         selfCity.streamingGroup.visible = false;
         selfCity._microPropsGroup.visible = false;
+        if (!keepMarketItems) selfCity.supermarketDetailGroup.visible = false;
         origOnBefore.call(this, renderer, scene, camera, geometry, material, group);
-        otherRef.visible = prevOther;
+        allRefs.forEach((r, idx) => { r.visible = prevVis[idx]; });
         selfCity.streamingGroup.visible = prevStream;
         selfCity._microPropsGroup.visible = prevMicro;
+        selfCity.supermarketDetailGroup.visible = prevMkt;
       };
     };
-    wrapOptimizedReflector(this.roadReflector, this.riverReflector);
-    wrapOptimizedReflector(this.riverReflector, this.roadReflector);
+    wrapOptimizedReflector(this.roadReflector, false);
+    wrapOptimizedReflector(this.riverReflector, false);
+    wrapOptimizedReflector(this.supermarketReflector, true);
   }
 
   updatePlanarReflections(elapsedSec) {
@@ -2392,7 +3060,7 @@ export class CityWorld {
   }
 
   disposeReflectors() {
-    for (const ref of [this.roadReflector, this.riverReflector]) {
+    for (const ref of [this.roadReflector, this.riverReflector, this.supermarketReflector]) {
       if (!ref) continue;
       try {
         if (typeof ref.dispose === "function") ref.dispose();
@@ -2401,6 +3069,7 @@ export class CityWorld {
     }
     this.roadReflector = null;
     this.riverReflector = null;
+    this.supermarketReflector = null;
   }
 
   // Only re-check streaming when player actually moves >10m (tight radius cuts interior draw calls 70%+!)
@@ -2556,21 +3225,72 @@ export class CityWorld {
     return parts;
   }
 
+  // Hyper-Detailed Office Workstation Desk (ZERO Blobs: Dual/Single Monitors, Mechanical Keyboard,
+  // Mousepad, Mouse, PC Tower w/ LED strip, Coffee Mug, Desk Lamp, Drawer Pedestal & Swivel Office Chair!)
+  _addDetailedWorkstation(merger, x, yFloor, z, facingSign = 1, dualMonitor = true) {
+    // 1. Beveled Wood Tabletop + Side Steel Frame + 3-Drawer Pedestal Cabinet with Chrome Handles
+    merger.addBox("wood", x, yFloor + 0.76, z, 2.15, 0.08, 0.96, 3.0);
+    merger.addBox("metalDark", x - 0.96, yFloor + 0.37, z, 0.08, 0.74, 0.88, 2.0);
+    merger.addBox("metalDark", x + 0.96, yFloor + 0.37, z, 0.08, 0.74, 0.88, 2.0);
+    merger.addBox("woodDark",  x, yFloor + 0.56, z - facingSign * 0.42, 1.92, 0.38, 0.06, 2.0); // Modesty panel
+    merger.addBox("woodDark",  x + 0.66, yFloor + 0.36, z + facingSign * 0.02, 0.54, 0.68, 0.74, 2.0); // Pedestal
+    for (const dy of [0.16, 0.36, 0.56]) {
+      merger.addBox("metalLight", x + 0.66, yFloor + dy, z + facingSign * 0.40, 0.22, 0.03, 0.04, 1.0); // Drawer pulls
+    }
+
+    // 2. Computer Monitors (Bezel, Aluminum Neck Stand, Weighted Base & High-Res Glowing Dashboard Screen!)
+    const monZ = z - facingSign * 0.22;
+    const monXs = dualMonitor ? [x - 0.36, x + 0.28] : [x - 0.04];
+    for (const mx of monXs) {
+      merger.addBox("metalLight",       mx, yFloor + 0.82, monZ, 0.22, 0.03, 0.16, 1.0); // Base
+      merger.addBox("metalLight",       mx, yFloor + 0.96, monZ - facingSign * 0.02, 0.05, 0.28, 0.05, 1.0); // Stand neck
+      merger.addBox("metalDark",        mx, yFloor + 1.12, monZ, 0.58, 0.35, 0.04, 1.0); // Slim bezel
+      merger.addBox("monitorScreenMat", mx, yFloor + 1.12, monZ + facingSign * 0.022, 0.53, 0.30, 0.012, 1.0); // Glowing screen!
+    }
+
+    // 3. Mechanical Keyboard (Chassis + Keycap Deck) + Mousepad + Ergonomic Mouse!
+    const kbZ = z + facingSign * 0.16;
+    merger.addBox("keyboardMat", x - 0.10, yFloor + 0.815, kbZ, 0.44, 0.028, 0.16, 1.0);
+    merger.addBox("keycapMat",   x - 0.10, yFloor + 0.832, kbZ, 0.40, 0.012, 0.12, 1.0);
+    merger.addBox("keyboardMat", x + 0.30, yFloor + 0.805, kbZ, 0.24, 0.008, 0.22, 1.0); // Mousepad
+    merger.addBox("metalDark",   x + 0.30, yFloor + 0.822, kbZ, 0.07, 0.032, 0.11, 1.0); // Mouse
+
+    // 4. Desktop PC Tower with Glowing Cyan Power Accent + Ceramic Coffee Mug + Warm Desk Lamp!
+    merger.addBox("metalDark",  x - 0.72, yFloor + 0.28, z - facingSign * 0.04, 0.24, 0.52, 0.48, 1.0);
+    merger.addBox("neonCyan",   x - 0.72, yFloor + 0.44, z + facingSign * 0.21, 0.18, 0.03, 0.02, 1.0);
+    merger.addBox("mugCeramic", x + 0.62, yFloor + 0.85, z + facingSign * 0.14, 0.09, 0.11, 0.09, 1.0);
+    merger.addBox("metalDark",  x - 0.84, yFloor + 0.82, monZ, 0.14, 0.03, 0.14, 1.0); // Lamp base
+    merger.addBox("metalLight", x - 0.84, yFloor + 1.02, monZ, 0.03, 0.42, 0.03, 1.0); // Lamp stem
+    merger.addBox("metalDark",  x - 0.76, yFloor + 1.22, monZ + facingSign * 0.04, 0.18, 0.09, 0.14, 1.0); // Lamp shade
+    merger.addBox("menuGlow",   x - 0.76, yFloor + 1.17, monZ + facingSign * 0.04, 0.11, 0.03, 0.09, 1.0); // Warm bulb
+
+    // 5. Ergonomic Swivel Office Chair (5-star base, gas lift, seat cushion, lumbar backrest & twin armrests!)
+    const chZ = z + facingSign * 0.76;
+    merger.addBox("metalDark",   x, yFloor + 0.06, chZ, 0.54, 0.06, 0.08, 1.0);
+    merger.addBox("metalDark",   x, yFloor + 0.06, chZ, 0.08, 0.06, 0.54, 1.0);
+    merger.addBox("metalLight",  x, yFloor + 0.24, chZ, 0.06, 0.34, 0.06, 1.0);
+    merger.addBox("chairFabric", x, yFloor + 0.44, chZ, 0.52, 0.09, 0.50, 1.0); // Seat
+    merger.addBox("chairFabric", x, yFloor + 0.78, chZ + facingSign * 0.23, 0.48, 0.62, 0.09, 1.0); // Lumbar back
+    merger.addBox("metalDark",   x - 0.27, yFloor + 0.62, chZ, 0.05, 0.05, 0.36, 1.0); // Left armrest
+    merger.addBox("metalDark",   x + 0.27, yFloor + 0.62, chZ, 0.05, 0.05, 0.36, 1.0); // Right armrest
+  }
+
   _createBuildingInteriorGroup(b) {
     const grp = new THREE.Group();
-    const { cx, cz, w, d, h, side, styleIdx } = b;
+    const { cx, cz, w, d, h, floors, side, styleIdx, district } = b;
     const baseY = SIDEWALK_H;
+    const FLOOR_H = 4.2;
     const hw = w / 2;
     const hd = d / 2;
     const wallT = 0.85;
     const arch = (b.id + styleIdx) % 4;
     const floorMatKey = ["floorBistro", "floorOffice", "floorMarket", "floorLoft"][arch];
+    const st = this._getStairBounds(b);
+    const lightCenterX = st.onEast ? (cx - 1.7) : (cx + 1.7);
 
-    // Batch ALL static interior boxes (floor, ceiling lights, partition walls, furniture, ladder rails & HVAC!)
-    // into 1 merged mesh per material (~32 draw calls -> ~6 frozen GPU meshes per building!)
+    // Batch ALL static interior boxes across ALL floors of this nearby building into ~10 frozen meshes!
     const merger = new StaticBoxMerger();
     merger.addBox(floorMatKey, cx, baseY + 0.035, cz, w - wallT * 2, 0.06, d - wallT * 2, 3.2);
-    // Floor 1's real slab (with stairwell cutout!) forms the ground-floor ceiling -> no overlapping slab!
 
     for (const lx of [cx - w * 0.12, cx + w * 0.12]) {
       merger.addBox("interiorLightMat", lx, baseY + 3.86, cz, 0.38, 0.07, Math.min(5.2, d * 0.32), 4.0);
@@ -2580,9 +3300,46 @@ export class CityWorld {
       merger.addBox(part.matKey || "wood", part.x, part.y, part.z, part.sx, part.sy, part.sz, 4.0);
     }
 
-    // Lobby potted plant (boxy sleek planter + foliage)
-    merger.addBox("woodDark", cx - 2.1, baseY + 0.34, cz - hd + wallT + 1.1, 0.56, 0.62, 0.56, 2.0);
-    merger.addBox("foliage", cx - 2.1, baseY + 1.02, cz - hd + wallT + 1.1, 0.78, 0.88, 0.78, 2.0);
+    // Decorate EVERY SINGLE UPPER FLOOR (f = 1 .. floors - 1) with Detailed Computer Desks, Bookshelves & Lounges!
+    const isDowntown = district === "Downtown Core";
+    for (let f = 1; f < floors; f++) {
+      const yFloor = baseY + f * FLOOR_H;
+      const deskXs = isDowntown ? [lightCenterX - 2.4, lightCenterX + 2.4] : [lightCenterX];
+      for (const dxPos of deskXs) {
+        this._addDetailedWorkstation(merger, dxPos, yFloor, cz - d * 0.32,  1, isDowntown);
+        this._addDetailedWorkstation(merger, dxPos, yFloor, cz + d * 0.32, -1, isDowntown);
+      }
+
+      // District-specific upper-floor room personality (Server racks, stocked bookshelves, lounges, water coolers!)
+      const decorWallX = st.onEast ? (cx - hw + wallT + 0.65) : (cx + hw - wallT - 0.65);
+      if (isDowntown) {
+        // Server rack with glowing cyan/emerald status LEDs + office water cooler near stairwell wall!
+        merger.addBox("metalDark",  decorWallX, yFloor + 1.05, cz - d * 0.14, 0.82, 2.05, 1.15, 2.0);
+        merger.addBox("neonCyan",   decorWallX + (st.onEast ? 0.42 : -0.42), yFloor + 1.55, cz - d * 0.14, 0.04, 0.08, 0.72, 1.0);
+        merger.addBox("neonEmerald",decorWallX + (st.onEast ? 0.42 : -0.42), yFloor + 1.32, cz - d * 0.14, 0.04, 0.08, 0.72, 1.0);
+        // Water cooler with clear glass jug!
+        merger.addBox("mugCeramic", decorWallX, yFloor + 0.55, cz + d * 0.14, 0.42, 1.05, 0.42, 1.0);
+        merger.addBox("doorGlass",  decorWallX, yFloor + 1.30, cz + d * 0.14, 0.30, 0.44, 0.30, 1.0);
+      } else {
+        // Stocked wooden bookshelf with colorful rows of books + cozy floor rug!
+        merger.addBox("woodDark",   decorWallX, yFloor + 1.10, cz - d * 0.12, 0.55, 2.15, 2.8, 2.0);
+        merger.addBox("fabricRed",  decorWallX + (st.onEast ? 0.18 : -0.18), yFloor + 0.78, cz - d * 0.12 - 0.5, 0.28, 0.32, 0.85, 1.0);
+        merger.addBox("fabricBlue", decorWallX + (st.onEast ? 0.18 : -0.18), yFloor + 1.32, cz - d * 0.12 + 0.4, 0.28, 0.32, 0.95, 1.0);
+        merger.addBox("awningGold", decorWallX + (st.onEast ? 0.18 : -0.18), yFloor + 1.82, cz - d * 0.12 - 0.1, 0.28, 0.32, 1.10, 1.0);
+        merger.addBox("rugMat",     lightCenterX, yFloor + 0.03, cz, 3.6, 0.03, 4.2, 2.0);
+      }
+    }
+
+    // Smooth Subdivision-Surfaced Ceramic Lobby Planter Bowl (replaces boxy planter!)
+    const potRaw = new THREE.CylinderGeometry(0.36, 0.26, 0.58, 8, 2);
+    const potMesh = new THREE.Mesh(subdivideSmoothGeometry(potRaw, 1, 0.38), this.mats.mugCeramic);
+    potRaw.dispose();
+    potMesh.position.set(cx - 2.1, baseY + 0.30, cz - hd + wallT + 1.15);
+    const plantRaw = new THREE.IcosahedronGeometry(0.42, 0);
+    const plantMesh = new THREE.Mesh(subdivideSmoothGeometry(plantRaw, 1, 0.40), this.mats.foliage);
+    plantRaw.dispose();
+    plantMesh.position.set(cx - 2.1, baseY + 0.86, cz - hd + wallT + 1.15);
+    grp.add(potMesh, plantMesh);
 
     // Fire-escape ladder rails & rooftop HVAC merged into same batch!
     const alleyNormal = -side;
@@ -2727,15 +3484,24 @@ export class CityWorld {
     this.mats.lampBulb.emissiveIntensity = 0.85 + nightProgress * 2.5;
 
     let insideB = null;
-    for (let i = 0; i < this.buildings.length; i++) {
-      const b = this.buildings[i];
-      if (
-        Math.abs(px - b.cx) < b.w * 0.5 &&
-        Math.abs(pz - b.cz) < b.d * 0.5 &&
-        py < SIDEWALK_H + b.h - 0.15
-      ) {
-        insideB = b;
-        break;
+    if (
+      this.supermarketBounds &&
+      Math.abs(px - this.supermarketBounds.cx) < this.supermarketBounds.hw &&
+      Math.abs(pz - this.supermarketBounds.cz) < this.supermarketBounds.hd &&
+      py < SIDEWALK_H + this.supermarketBounds.h - 0.15
+    ) {
+      insideB = { floors: 1, isSupermarket: true };
+    } else {
+      for (let i = 0; i < this.buildings.length; i++) {
+        const b = this.buildings[i];
+        if (
+          Math.abs(px - b.cx) < b.w * 0.5 &&
+          Math.abs(pz - b.cz) < b.d * 0.5 &&
+          py < SIDEWALK_H + b.h - 0.15
+        ) {
+          insideB = b;
+          break;
+        }
       }
     }
 
@@ -2748,18 +3514,28 @@ export class CityWorld {
     nearest.sort((a, b) => a.d2 - b.d2);
 
     if (insideB) {
-      // Track player's EXACT current floor height so EVERY floor (1st through 10th!) is warmly illuminated!
-      const floorIdx = Math.max(0, Math.min(insideB.floors - 1, Math.floor((py - SIDEWALK_H + 0.3) / 4.2)));
-      const ceilLightY = SIDEWALK_H + floorIdx * 4.2 + 3.55;
-      this.lampLights[0].color.setHex(0xffe6ba);
-      this.lampLights[0].position.set(px, ceilLightY, pz);
-      this.lampLights[0].intensity = 18.0 + nightProgress * 9.0;
-      if (nearest.length > 0) {
-        this.lampLights[1].color.setHex(0xffbd66);
-        this.lampLights[1].position.set(nearest[0].lp.x, nearest[0].lp.y, nearest[0].lp.z);
-        this.lampLights[1].intensity = intensity;
+      if (insideB.isSupermarket) {
+        // Bright clean supermarket overhead LED illumination following the player through the aisles!
+        this.lampLights[0].color.setHex(0xf4f9ff);
+        this.lampLights[0].position.set(px, SIDEWALK_H + 6.4, pz);
+        this.lampLights[0].intensity = 34.0 + nightProgress * 12.0;
+        this.lampLights[1].color.setHex(0xfff1d0);
+        this.lampLights[1].position.set(px + 12.0, SIDEWALK_H + 6.4, pz);
+        this.lampLights[1].intensity = 24.0 + nightProgress * 8.0;
       } else {
-        this.lampLights[1].intensity = 0;
+        // Track player's EXACT current floor height so EVERY floor (1st through 10th!) is warmly illuminated!
+        const floorIdx = Math.max(0, Math.min(insideB.floors - 1, Math.floor((py - SIDEWALK_H + 0.3) / 4.2)));
+        const ceilLightY = SIDEWALK_H + floorIdx * 4.2 + 3.55;
+        this.lampLights[0].color.setHex(0xffe6ba);
+        this.lampLights[0].position.set(px, ceilLightY, pz);
+        this.lampLights[0].intensity = 18.0 + nightProgress * 9.0;
+        if (nearest.length > 0) {
+          this.lampLights[1].color.setHex(0xffbd66);
+          this.lampLights[1].position.set(nearest[0].lp.x, nearest[0].lp.y, nearest[0].lp.z);
+          this.lampLights[1].intensity = intensity;
+        } else {
+          this.lampLights[1].intensity = 0;
+        }
       }
     } else {
       for (let i = 0; i < this.lampLights.length; i++) {
