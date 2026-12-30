@@ -128,6 +128,84 @@ class StaticBoxMerger {
   }
 }
 
+// ==================== LOOP / CATMULL-STYLE SUBDIVISION SURFACING ====================
+// Splits every triangle into 4 child triangles per iteration + applies Laplacian vertex
+// relaxation across shared vertices for silky-smooth organic & architectural curves!
+export function subdivideSmoothGeometry(srcGeo, iterations = 1, relax = 0.42) {
+  let geo = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+  for (let iter = 0; iter < iterations; iter++) {
+    const pos = geo.getAttribute("position");
+    const triCount = Math.floor(pos.count / 3);
+    const outPos = new Float32Array(triCount * 12 * 3);
+    let o = 0;
+    const pushTri = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+      outPos[o++] = ax; outPos[o++] = ay; outPos[o++] = az;
+      outPos[o++] = bx; outPos[o++] = by; outPos[o++] = bz;
+      outPos[o++] = cx; outPos[o++] = cy; outPos[o++] = cz;
+    };
+    for (let t = 0; t < triCount; t++) {
+      const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+      const ax = pos.getX(i0), ay = pos.getY(i0), az = pos.getZ(i0);
+      const bx = pos.getX(i1), by = pos.getY(i1), bz = pos.getZ(i1);
+      const cx = pos.getX(i2), cy = pos.getY(i2), cz = pos.getZ(i2);
+      const abx = (ax + bx) * 0.5, aby = (ay + by) * 0.5, abz = (az + bz) * 0.5;
+      const bcx = (bx + cx) * 0.5, bcy = (by + cy) * 0.5, bcz = (bz + cz) * 0.5;
+      const cax = (cx + ax) * 0.5, cay = (cy + ay) * 0.5, caz = (cz + az) * 0.5;
+      pushTri(ax, ay, az, abx, aby, abz, cax, cay, caz);
+      pushTri(abx, aby, abz, bx, by, bz, bcx, bcy, bcz);
+      pushTri(cax, cay, caz, bcx, bcy, bcz, cx, cy, cz);
+      pushTri(abx, aby, abz, bcx, bcy, bcz, cax, cay, caz);
+    }
+
+    // Weld vertices spatially to compute smooth Laplacian neighborhood relaxation!
+    const keyOf = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+    const uniqueVerts = [];
+    const vertMap = new Map();
+    const indices = new Uint32Array(triCount * 12);
+    for (let v = 0; v < triCount * 12; v++) {
+      const x = outPos[v * 3], y = outPos[v * 3 + 1], z = outPos[v * 3 + 2];
+      const k = keyOf(x, y, z);
+      let idx = vertMap.get(k);
+      if (idx === undefined) {
+        idx = uniqueVerts.length;
+        vertMap.set(k, idx);
+        uniqueVerts.push([x, y, z, 0, 0, 0, 0]); // x, y, z, sumX, sumY, sumZ, count
+      }
+      indices[v] = idx;
+    }
+    const addEdge = (a, b) => {
+      const va = uniqueVerts[a], vb = uniqueVerts[b];
+      va[3] += vb[0]; va[4] += vb[1]; va[5] += vb[2]; va[6] += 1;
+      vb[3] += va[0]; vb[4] += va[1]; vb[5] += va[2]; vb[6] += 1;
+    };
+    for (let i = 0; i < indices.length; i += 3) {
+      addEdge(indices[i], indices[i + 1]);
+      addEdge(indices[i + 1], indices[i + 2]);
+      addEdge(indices[i + 2], indices[i]);
+    }
+    const relaxedPos = new Float32Array(uniqueVerts.length * 3);
+    for (let i = 0; i < uniqueVerts.length; i++) {
+      const v = uniqueVerts[i];
+      if (v[6] > 0) {
+        const ax = v[3] / v[6], ay = v[4] / v[6], az = v[5] / v[6];
+        relaxedPos[i * 3]     = v[0] + (ax - v[0]) * relax;
+        relaxedPos[i * 3 + 1] = v[1] + (ay - v[1]) * relax;
+        relaxedPos[i * 3 + 2] = v[2] + (az - v[2]) * relax;
+      } else {
+        relaxedPos[i * 3] = v[0]; relaxedPos[i * 3 + 1] = v[1]; relaxedPos[i * 3 + 2] = v[2];
+      }
+    }
+
+    const nextGeo = new THREE.BufferGeometry();
+    nextGeo.setAttribute("position", new THREE.BufferAttribute(relaxedPos, 3));
+    nextGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+    nextGeo.computeVertexNormals();
+    geo.dispose();
+    geo = nextGeo;
+  }
+  return geo;
+}
+
 // ==================== PROCEDURAL DEPTH / BUMP TEXTURES ====================
 
 function makeAsphaltTextures() {
@@ -266,6 +344,8 @@ function makeCurbTextures() {
   return { map, bump };
 }
 
+// Realistic Architectural Cladding / Brick / Panel Textures (ZERO fake painted cardboard windows —
+// all real windows are now 3D pierced clear-coated see-through glass openings!)
 function makeFacadeTextures(baseHex, accentHex, litSeed) {
   const colC = document.createElement("canvas");
   const bmpC = document.createElement("canvas");
@@ -276,52 +356,36 @@ function makeFacadeTextures(baseHex, accentHex, litSeed) {
   g.fillStyle = baseHex; g.fillRect(0, 0, 256, 256);
   b.fillStyle = "#b8b8b8"; b.fillRect(0, 0, 256, 256);
 
-  for (let y = 0; y < 256; y += 8) {
-    g.fillStyle = "rgba(0,0,0,0.12)"; g.fillRect(0, y, 256, 1.5);
-    b.fillStyle = "#7a7a7a"; b.fillRect(0, y, 256, 1.5);
+  const rng = mulberry32(litSeed);
+  // Subtle masonry / architectural panel variation & relief depth
+  for (let y = 0; y < 256; y += 16) {
+    const offset = ((y / 16) % 2) * 16;
+    for (let x = -16; x < 256; x += 32) {
+      const shade = (rng() - 0.5) * 18;
+      g.fillStyle = shade > 0 ? `rgba(255,255,255,${(shade / 255).toFixed(3)})` : `rgba(0,0,0,${(-shade / 255).toFixed(3)})`;
+      g.fillRect(x + offset, y, 30, 14);
+      const bv = Math.floor(165 + shade * 2.2);
+      b.fillStyle = `rgb(${bv},${bv},${bv})`;
+      b.fillRect(x + offset + 1, y + 1, 29, 13);
+    }
+    g.fillStyle = "rgba(0,0,0,0.20)"; g.fillRect(0, y, 256, 2);
+    b.fillStyle = "#4c4c4c"; b.fillRect(0, y, 256, 2);
   }
+  // Horizontal structural spandrel trim bands
   for (let y = 0; y < 256; y += 64) {
     g.fillStyle = accentHex; g.fillRect(0, y, 256, 10);
-    g.fillStyle = "rgba(0,0,0,0.42)"; g.fillRect(0, y + 10, 256, 5);
-    b.fillStyle = "#f2f2f2"; b.fillRect(0, y, 256, 9);
-    b.fillStyle = "#222222"; b.fillRect(0, y + 9, 256, 4);
+    g.fillStyle = "rgba(0,0,0,0.34)"; g.fillRect(0, y + 10, 256, 4);
+    b.fillStyle = "#f0f0f0"; b.fillRect(0, y, 256, 9);
+    b.fillStyle = "#242424"; b.fillRect(0, y + 9, 256, 4);
   }
+  // Subtle vertical architectural cladding seams
   for (let col = 0; col < 4; col++) {
     const px = col * 64;
-    g.fillStyle = "rgba(255,255,255,0.06)"; g.fillRect(px, 0, 8, 256);
-    g.fillStyle = "rgba(0,0,0,0.22)"; g.fillRect(px + 8, 0, 3, 256);
-    b.fillStyle = "#e4e4e4"; b.fillRect(px, 0, 8, 256);
+    g.fillStyle = "rgba(255,255,255,0.06)"; g.fillRect(px, 0, 5, 256);
+    g.fillStyle = "rgba(0,0,0,0.20)"; g.fillRect(px + 5, 0, 2, 256);
+    b.fillStyle = "#e0e0e0"; b.fillRect(px, 0, 5, 256);
   }
 
-  const rng = mulberry32(litSeed);
-  for (let row = 0; row < 4; row++) {
-    for (let col = 0; col < 4; col++) {
-      const wx = 14 + col * 64;
-      const wy = 17 + row * 64;
-      g.fillStyle = "#0b0e14"; g.fillRect(wx - 4, wy - 4, 46, 44);
-      b.fillStyle = "#101010"; b.fillRect(wx - 4, wy - 4, 46, 44);
-      const lit = rng() < 0.30;
-      const grad = g.createLinearGradient(wx, wy, wx, wy + 36);
-      if (lit) {
-        grad.addColorStop(0, "#e2b96f");
-        grad.addColorStop(1, "#9e7037");
-      } else {
-        grad.addColorStop(0, "#243448");
-        grad.addColorStop(1, "#121923");
-      }
-      g.fillStyle = grad; g.fillRect(wx, wy, 38, 36);
-      g.fillStyle = "#151a22";
-      g.fillRect(wx + 18, wy, 2, 36);
-      g.fillRect(wx, wy + 17, 38, 2);
-      b.fillStyle = "#5a5a5a";
-      b.fillRect(wx + 18, wy, 2, 36);
-      b.fillRect(wx, wy + 17, 38, 2);
-      g.fillStyle = "#9aa2b0"; g.fillRect(wx - 5, wy + 36, 48, 5);
-      g.fillStyle = "rgba(0,0,0,0.45)"; g.fillRect(wx - 5, wy + 41, 48, 3);
-      b.fillStyle = "#ffffff"; b.fillRect(wx - 5, wy + 36, 48, 5);
-      b.fillStyle = "#ededed"; b.fillRect(wx - 5, wy - 6, 48, 4);
-    }
-  }
   const map = new THREE.CanvasTexture(colC);
   const bump = new THREE.CanvasTexture(bmpC);
   map.wrapS = map.wrapT = bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
@@ -538,6 +602,12 @@ export class CityWorld {
         clearcoat: 1.0, clearcoatRoughness: 0.04, reflectivity: 1.0,
         transparent: true, opacity: 0.46, envMapIntensity: 1.8,
       }),
+      // Crystal-Clear Architectural See-Through Window Glass (HDR Specular + Clear Coat!)
+      windowGlass: new THREE.MeshPhysicalMaterial({
+        color: 0x8ccce8, roughness: 0.04, metalness: 0.24,
+        clearcoat: 1.0, clearcoatRoughness: 0.03, reflectivity: 1.0, ior: 1.5,
+        transparent: true, opacity: 0.28, depthWrite: false, envMapIntensity: 2.25,
+      }),
       lampPole: new THREE.MeshPhysicalMaterial({
         color: 0x1c222d, roughness: 0.32, metalness: 0.78,
         clearcoat: 0.65, clearcoatRoughness: 0.18,
@@ -614,10 +684,11 @@ export class CityWorld {
   }
 
   // Zero-allocation point-in-solid-collider check for spotting & nametag ray-marching!
+  // Skips "glass" so Hunters & Runners can genuinely see and spot each other through real windows!
   hasBlockingColliderAt(sx, sy, sz) {
     for (let i = 0; i < this.globalColliders.length; i++) {
       const c = this.globalColliders[i];
-      if (c.disabled || c.kind === "sidewalk" || c.kind === "indoor" || c.kind === "water_barrier") continue;
+      if (c.disabled || c.kind === "sidewalk" || c.kind === "indoor" || c.kind === "water_barrier" || c.kind === "glass") continue;
       if (sx >= c.minX && sx <= c.maxX && sy >= c.minY && sy <= c.maxY && sz >= c.minZ && sz <= c.maxZ) return true;
     }
     const gx = Math.floor((sx + HALF_CITY) / BLOCK_PITCH);
@@ -628,7 +699,7 @@ export class CityWorld {
         if (!arr) continue;
         for (let i = 0; i < arr.length; i++) {
           const c = arr[i];
-          if (c.disabled || c.kind === "sidewalk" || c.kind === "indoor" || c.kind === "water_barrier") continue;
+          if (c.disabled || c.kind === "sidewalk" || c.kind === "indoor" || c.kind === "water_barrier" || c.kind === "glass") continue;
           if (sx >= c.minX && sx <= c.maxX && sy >= c.minY && sy <= c.maxY && sz >= c.minZ && sz <= c.maxZ) return true;
         }
       }
@@ -787,8 +858,9 @@ export class CityWorld {
       if (bridgeIndices.some((ix) => Math.abs(tx - (-HALF_CITY + ix * BLOCK_PITCH)) < 15.0)) continue;
       treeCoords.push({ x: tx, z: tz, s: 0.75 + rng() * 0.65 });
     }
-    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 3.8, 6);
-    const crownGeo = new THREE.ConeGeometry(2.4, 6.8, 7);
+    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 3.8, 8);
+    // Smooth Subdivided Organic Riverbank Foliage Canopies!
+    const crownGeo = subdivideSmoothGeometry(new THREE.ConeGeometry(2.4, 6.8, 7, 2), 1, 0.35);
     const trunks = new THREE.InstancedMesh(trunkGeo, this.mats.trunk, treeCoords.length);
     const crowns = new THREE.InstancedMesh(crownGeo, this.mats.foliage, treeCoords.length);
     const dummy = new THREE.Object3D();
@@ -923,22 +995,39 @@ export class CityWorld {
           const building = {
             id: `bld_${bId++}`,
             gx, gz, cx, cz, w: bw, d: bd, h: bh, floors, side, district, styleIdx,
-            awningKey, isSpireLandmark,
+            awningKey, isSpireLandmark, skybridgeFloors: [],
             frontDoorId: `door_${gx}_${gz}_${side > 0 ? "e" : "w"}_f`,
             backDoorId: `door_${gx}_${gz}_${side > 0 ? "e" : "w"}_b`,
           };
           this.buildings.push(building);
           pairBuildings.push(building);
           this.mapData.buildings.push({ x: cx, z: cz, w: bw, d: bd, district });
-          this._buildBuildingExteriorAndColliders(building);
         }
 
-        // Downtown Skybridge connecting twin towers high above the alley (unmistakable Downtown feel!)
-        if (district === "Downtown Core" && pairBuildings.length === 2 && rng() < 0.65) {
-          const skyY = SIDEWALK_H + 11.5;
-          this._merger.addBox("f0", bx, skyY, bz, 12.0, 3.2, 4.4, 12.0);
-          this._merger.addBox("ledge", bx, skyY - 1.7, bz, 12.2, 0.3, 4.8, 8.0);
-          this._merger.addBox("ledge", bx, skyY + 1.7, bz, 12.2, 0.3, 4.8, 8.0);
+        // Pre-assign Walkable Glass Skybridge Floors on EVERY Downtown Core Twin-Tower Pair!
+        const bridgesToBuild = [];
+        if (district === "Downtown Core" && pairBuildings.length === 2) {
+          const [bW, bE] = pairBuildings;
+          const minFl = Math.min(bW.floors, bE.floors);
+          if (minFl >= 3) {
+            bW.skybridgeFloors.push(2);
+            bE.skybridgeFloors.push(2);
+            bridgesToBuild.push([bW, bE, 2]);
+          }
+          if (minFl >= 6) {
+            bW.skybridgeFloors.push(4);
+            bE.skybridgeFloors.push(4);
+            bridgesToBuild.push([bW, bE, 4]);
+          }
+        }
+
+        // Build both buildings (now cutting clean skybridge portals on assigned floors!)
+        for (const b of pairBuildings) {
+          this._buildBuildingExteriorAndColliders(b);
+        }
+        // Build 100% Solid Walkable Panoramic Glass Skybridges with Subdivided Structural Arches!
+        for (const [bW, bE, fl] of bridgesToBuild) {
+          this._buildWalkableSkybridge(gx, gz, bW, bE, fl);
         }
       }
     }
@@ -984,7 +1073,10 @@ export class CityWorld {
 
     const bList = this._streetProps.bollards;
     if (bList.length) {
-      const inst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.13, 0.92, 6), this.mats.metalDark, bList.length);
+      // Smooth Subdivided Domed Steel Bollards!
+      const rawBol = new THREE.CylinderGeometry(0.11, 0.13, 0.92, 8, 2);
+      const inst = new THREE.InstancedMesh(subdivideSmoothGeometry(rawBol, 1, 0.35), this.mats.metalDark, bList.length);
+      rawBol.dispose();
       inst.castShadow = true; inst.receiveShadow = true;
       bList.forEach((p, i) => {
         dummy.position.set(p.x, SIDEWALK_H + 0.46, p.z);
@@ -1037,8 +1129,11 @@ export class CityWorld {
     const tr = this._streetProps.trees;
     if (tr.length) {
       const plans = new THREE.InstancedMesh(new THREE.BoxGeometry(1.7, 0.34, 1.7), this.mats.curb, tr.length);
-      const trks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.24, 3.2, 6), this.mats.trunk, tr.length);
-      const crns = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.9, 0), this.mats.foliage, tr.length);
+      const trks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.24, 3.2, 8), this.mats.trunk, tr.length);
+      // Smooth Subdivided Organic Street Tree Crowns!
+      const rawCrown = new THREE.DodecahedronGeometry(1.9, 0);
+      const crns = new THREE.InstancedMesh(subdivideSmoothGeometry(rawCrown, 2, 0.45), this.mats.foliage, tr.length);
+      rawCrown.dispose();
       trks.castShadow = crns.castShadow = true;
       plans.receiveShadow = true;
       tr.forEach((p, i) => {
@@ -1129,10 +1224,30 @@ export class CityWorld {
       minZ: bz - 13, maxZ: bz + 13, kind: "sidewalk",
     });
 
-    // Glowing Blue Civic Fountain Pool + Central Obelisk!
+    // Glowing Blue Civic Fountain Pool + Smooth Subdivided Sculptural Centerpiece!
     this._merger.addBox("limestone", bx, SIDEWALK_H + 0.68 + 0.45, bz, 9.0, 0.9, 9.0, 6.0);
     this._merger.addBox("fountainWater", bx, SIDEWALK_H + 0.68 + 0.92, bz, 7.6, 0.12, 7.6, 4.0);
-    this._merger.addBox("limestone", bx, SIDEWALK_H + 0.68 + 2.6, bz, 2.2, 4.8, 2.2, 6.0);
+    this._merger.addBox("limestone", bx, SIDEWALK_H + 0.68 + 1.5, bz, 2.2, 2.4, 2.2, 6.0);
+    // Hero Subdivision-Surfaced Clear-Coat Chrome Sculpture Dome & Tiers above Fountain!
+    const rawSculpt = new THREE.IcosahedronGeometry(1.65, 0);
+    const subSculpt = subdivideSmoothGeometry(rawSculpt, 2, 0.46);
+    rawSculpt.dispose();
+    const sculptMesh = new THREE.Mesh(subSculpt, this.mats.metalLight);
+    sculptMesh.position.set(bx, SIDEWALK_H + 0.68 + 4.2, bz);
+    sculptMesh.castShadow = true;
+    sculptMesh.matrixAutoUpdate = false;
+    sculptMesh.updateMatrix();
+    this.root.add(sculptMesh);
+
+    const rawRing = new THREE.TorusGeometry(2.35, 0.22, 8, 18);
+    const subRing = subdivideSmoothGeometry(rawRing, 1, 0.38);
+    rawRing.dispose();
+    const ringMesh = new THREE.Mesh(subRing, this.mats.neonCyan);
+    ringMesh.position.set(bx, SIDEWALK_H + 0.68 + 4.2, bz);
+    ringMesh.rotation.x = Math.PI * 0.36;
+    ringMesh.matrixAutoUpdate = false;
+    ringMesh.updateMatrix();
+    this.root.add(ringMesh);
     this._addBlockCollider(gx, gz, {
       minX: bx - 4.5, maxX: bx + 4.5, minY: 0, maxY: SIDEWALK_H + 1.65,
       minZ: bz - 4.5, maxZ: bz + 4.5, kind: "prop",
@@ -1150,16 +1265,104 @@ export class CityWorld {
     }
   }
 
+  // 100% Solid Walkable Panoramic Glass Skybridge Connecting Twin Downtown Towers!
+  // Floor deck overlaps both towers' interior slabs -> IMPOSSIBLE to fall through!
+  _buildWalkableSkybridge(gx, gz, bW, bE, floorIdx) {
+    const FLOOR_H = 4.2;
+    const wallT = 0.85;
+    const yDeck = SIDEWALK_H + floorIdx * FLOOR_H;
+    const x0 = bW.cx + bW.w / 2 - wallT; // Flush inside West Tower's floor slab
+    const x1 = bE.cx - bE.w / 2 + wallT; // Flush inside East Tower's floor slab
+    const cx = (x0 + x1) * 0.5;
+    const spanX = x1 - x0;
+    const bz = bW.cz;
+    const bridgeW = 4.4;
+    const hInt = 3.45;
+    const neonKey = floorIdx === 2 ? "neonCyan" : "neonMagenta";
+
+    const addCol = (minX, maxX, minY, maxY, minZ, maxZ, kind = "roof") => {
+      this._addBlockCollider(gx, gz, { minX, maxX, minY, maxY, minZ, maxZ, kind });
+    };
+
+    // 1. Rock-solid walkable deck slab + underside structural steel box girder + HDR neon rail!
+    this._merger.addBox("floorOffice", cx, yDeck - 0.14, bz, spanX + 0.4, 0.28, bridgeW, 4.0);
+    this._merger.addBox("metalDark", cx, yDeck - 0.36, bz, spanX + 0.2, 0.18, bridgeW + 0.24, 6.0);
+    // Thick deck collider extending 0.5m into BOTH towers -> ZERO gaps, ZERO falling through!
+    addCol(x0 - 0.55, x1 + 0.55, yDeck - 0.52, yDeck, bz - bridgeW / 2 - 0.08, bz + bridgeW / 2 + 0.08, "roof");
+
+    // 2. Panoramic Floor-to-Ceiling Clear-Coat See-Through Glass Side Walls + 3D Mullions + Knee Curb!
+    const mullionCount = Math.max(3, Math.floor(spanX / 2.2));
+    for (const zSign of [-1, 1]) {
+      const sideZ = bz + zSign * (bridgeW / 2 - 0.08);
+      // Low steel knee curb & handrail
+      this._merger.addBox("metalDark", cx, yDeck + 0.22, sideZ, spanX, 0.44, 0.16, 4.0);
+      this._merger.addBox("metalLight", cx, yDeck + 1.05, sideZ - zSign * 0.10, spanX, 0.07, 0.07, 4.0);
+      // Crystal-clear panoramic see-through glass curtain wall
+      this._merger.addBox("windowGlass", cx, yDeck + 0.44 + (hInt - 0.44) / 2, sideZ, spanX, hInt - 0.44, 0.08, 6.0);
+      // Exterior HDR neon strip along bridge underside edge
+      this._merger.addBox(neonKey, cx, yDeck - 0.26, bz + zSign * (bridgeW / 2 + 0.14), spanX - 0.6, 0.12, 0.10, 4.0);
+      // Vertical steel mullions
+      for (let m = 0; m <= mullionCount; m++) {
+        const mx = x0 + (spanX * m) / mullionCount;
+        this._merger.addBox("metalDark", mx, yDeck + hInt / 2, sideZ, 0.14, hInt, 0.18, 4.0);
+      }
+      // Solid glass safety wall collider (blocks falling off, allows seeing through!)
+      addCol(x0 - 0.1, x1 + 0.1, yDeck, yDeck + hInt, sideZ - 0.14, sideZ + 0.14, "glass");
+    }
+
+    // 3. Solid Glass-and-Steel Skybridge Roof + Glowing Ceiling Light Strip (walkable on top too!)
+    this._merger.addBox("metalDark", cx, yDeck + hInt + 0.14, bz, spanX + 0.3, 0.28, bridgeW + 0.22, 6.0);
+    this._merger.addBox("interiorLightMat", cx, yDeck + hInt - 0.05, bz, spanX - 1.2, 0.08, 0.45, 4.0);
+    addCol(x0 - 0.3, x1 + 0.3, yDeck + hInt, yDeck + hInt + 0.32, bz - bridgeW / 2 - 0.1, bz + bridgeW / 2 + 0.1, "roof");
+
+    // 4. Smooth Subdivided Architectural Arch Ribs spanning over the Skybridge!
+    const rawArch = new THREE.TorusGeometry(bridgeW * 0.54, 0.14, 6, 14, Math.PI);
+    const subArch = subdivideSmoothGeometry(rawArch, 1, 0.38);
+    rawArch.dispose();
+    for (const frac of [0.22, 0.5, 0.78]) {
+      const rib = new THREE.Mesh(subArch, this.mats.metalLight);
+      rib.position.set(x0 + spanX * frac, yDeck + hInt + 0.12, bz);
+      rib.rotation.y = Math.PI / 2;
+      rib.matrixAutoUpdate = false;
+      rib.updateMatrix();
+      this.root.add(rib);
+    }
+  }
+
+  // Helper: computes consistent dual-lane switchback stairwell core along outer wall
+  // (Lane A = even floors going South, Lane B = odd floors going North -> 8.4m unobstructed headroom!)
+  _getStairBounds(b) {
+    const wallT = 0.85;
+    const hw = b.w / 2;
+    const stairW = 3.40; // Two 1.70m side-by-side switchback flights!
+    const onEast = b.side > 0;
+    const minX = onEast ? (b.cx + hw - wallT - 0.05 - stairW) : (b.cx - hw + wallT + 0.05);
+    const maxX = minX + stairW;
+    const halfLen = Math.min(5.2, Math.max(4.0, (b.d - wallT * 2) * 0.28));
+    return {
+      onEast,
+      minX,
+      maxX,
+      midX: minX + stairW * 0.5,
+      minZ: b.cz - halfLen,
+      maxZ: b.cz + halfLen,
+    };
+  }
+
   _buildBuildingExteriorAndColliders(b) {
     const { gx, gz, cx, cz, w, d, h, floors, styleIdx } = b;
     const fKey = `f${styleIdx}`;
+    const FLOOR_H = 4.2;
     const baseY = SIDEWALK_H;
-    const groundH = 4.2;
-    const wallT = 0.85; // Thick rock-solid ground walls -> zero noclipping!
-    const doorW = 3.2;  // Spacious doorway for easy entry!
-    const doorH = 2.9;
+    const wallT = 0.85; // Thick rock-solid exterior piers -> zero noclipping!
+    const doorW = 3.2;  // Spacious ground-floor doorway
+    const doorH = 2.95;
     const hw = w / 2;
     const hd = d / 2;
+    const skySet = new Set(b.skybridgeFloors || []);
+    const alleyWallSign = -b.side; // +1 (East) for West tower, -1 (West) for East tower
+    const st = this._getStairBounds(b);
+    const floorMatKey = b.district === "Downtown Core" ? "floorOffice" : (styleIdx % 2 === 0 ? "floorMarket" : "floorLoft");
 
     const addSolidBox = (x, y, z, sx, sy, sz, kind = "wall") => {
       this._addBlockCollider(gx, gz, {
@@ -1170,50 +1373,253 @@ export class CityWorld {
       });
     };
 
-    // 1. Upper stories + floor-by-floor protruding concrete belt ledges
-    const upperH = Math.max(0.5, h - groundH);
-    if (upperH > 0.6) {
-      this._merger.addBox(fKey, cx, baseY + groundH + upperH / 2, cz, w, upperH, d, 16.8);
-      for (let f = 1; f <= floors; f++) {
-        const ly = baseY + f * 4.2;
-        const isTop = f === floors;
-        const ov = isTop ? 0.95 : 0.58;
-        const lh = isTop ? 0.48 : 0.30;
-        this._merger.addBox("ledge", cx, ly, cz, w + ov, lh, d + ov, 8.0);
+    const addWallSeg = (x, y, z, sx, sy, sz, mk = fKey, kind = "wall") => {
+      if (sx <= 0.04 || sy <= 0.04 || sz <= 0.04) return;
+      this._merger.addBox(mk, x, y, z, sx, sy, sz, 12.0);
+      addSolidBox(x, y, z, sx, sy, sz, kind);
+    };
+
+    // Builds ONE floor's pierced architectural wall with REAL see-through windows, 3D sills, lintels & mullions!
+    // axis === "x" -> wall runs along X at fixed Z = wallPos; axis === "z" -> wall runs along Z at fixed X = wallPos.
+    const buildWindowedWall = (axis, wallPos, spanStart, spanEnd, yFloor, openings = [], isGround = false) => {
+      const sillH = isGround ? 0.55 : 0.88;
+      const winTop = 3.46;
+      const winH = winTop - sillH;
+      const headH = FLOOR_H - winTop;
+
+      // Sort & carve out doorway/skybridge portal intervals [oStart, oEnd]
+      const sorted = openings.slice().sort((a, b2) => a[0] - b2[0]);
+      const segments = [];
+      let cursor = spanStart;
+      for (const [o0, o1, oTop, isDoor] of sorted) {
+        if (o0 > cursor + 0.1) segments.push([cursor, o0]);
+        // Lintel above doorway / skybridge portal
+        const lintelH = FLOOR_H - oTop;
+        const oMid = (o0 + o1) * 0.5;
+        const oLen = o1 - o0;
+        if (lintelH > 0.08) {
+          if (axis === "x") addWallSeg(oMid, yFloor + oTop + lintelH / 2, wallPos, oLen, lintelH, wallT, "doorFrame");
+          else addWallSeg(wallPos, yFloor + oTop + lintelH / 2, oMid, wallT, lintelH, oLen, "doorFrame");
+        }
+        // Sleek chrome portal jambs for skybridge openings
+        if (!isDoor) {
+          for (const edge of [o0, o1]) {
+            if (axis === "z") this._merger.addBox("metalLight", wallPos, yFloor + oTop / 2, edge, wallT + 0.08, oTop, 0.16, 4.0);
+            else this._merger.addBox("metalLight", edge, yFloor + oTop / 2, wallPos, 0.16, oTop, wallT + 0.08, 4.0);
+          }
+        }
+        cursor = Math.max(cursor, o1);
       }
-      // Solid upper-story block (also acts as ceiling of ground floor & floor of roof!)
-      this._addBlockCollider(gx, gz, {
-        minX: cx - hw - 0.1, maxX: cx + hw + 0.1,
-        minY: baseY + groundH - 0.08, maxY: baseY + h,
-        minZ: cz - hd - 0.1, maxZ: cz + hd + 0.1,
-        kind: "roof",
-      });
-    } else {
-      this._merger.addBox("roof", cx, baseY + groundH, cz, w + 0.7, 0.38, d + 0.7, 8.0);
-      this._addBlockCollider(gx, gz, {
-        minX: cx - hw - 0.1, maxX: cx + hw + 0.1,
-        minY: baseY + groundH - 0.2, maxY: baseY + groundH + 0.2,
-        minZ: cz - hd - 0.1, maxZ: cz + hd + 0.1,
-        kind: "roof",
-      });
+      if (cursor < spanEnd - 0.1) segments.push([cursor, spanEnd]);
+
+      for (const [seg0, seg1] of segments) {
+        const segLen = seg1 - seg0;
+        const segMid = (seg0 + seg1) * 0.5;
+        if (segLen < 2.2) {
+          // Narrow corner/pier strip -> solid wall
+          if (axis === "x") addWallSeg(segMid, yFloor + FLOOR_H / 2, wallPos, segLen, FLOOR_H, wallT);
+          else addWallSeg(wallPos, yFloor + FLOOR_H / 2, segMid, wallT, FLOOR_H, segLen);
+          continue;
+        }
+
+        // Continuous bottom sill knee-wall + top header spandrel beam!
+        if (axis === "x") {
+          addWallSeg(segMid, yFloor + sillH / 2, wallPos, segLen, sillH, wallT);
+          addWallSeg(segMid, yFloor + winTop + headH / 2, wallPos, segLen, headH, wallT);
+        } else {
+          addWallSeg(wallPos, yFloor + sillH / 2, segMid, wallT, sillH, segLen);
+          addWallSeg(wallPos, yFloor + winTop + headH / 2, segMid, wallT, headH, segLen);
+        }
+
+        // Divide middle band into rich high-quality panoramic window bays + structural piers!
+        const bayCount = Math.max(1, Math.floor((segLen - 0.6) / 3.8));
+        const pierW = 0.82;
+        const totalPierW = (bayCount + 1) * pierW;
+        const bayW = (segLen - totalPierW) / bayCount;
+
+        for (let k = 0; k <= bayCount; k++) {
+          const pCenter = seg0 + k * (pierW + bayW) + pierW * 0.5;
+          if (axis === "x") addWallSeg(pCenter, yFloor + sillH + winH / 2, wallPos, pierW, winH, wallT);
+          else addWallSeg(wallPos, yFloor + sillH + winH / 2, pCenter, wallT, winH, pierW);
+
+          if (k < bayCount && bayW > 0.7) {
+            const wCenter = pCenter + pierW * 0.5 + bayW * 0.5;
+            const wy = yFloor + sillH + winH * 0.5;
+            // 1. REAL SEE-THROUGH CLEAR-COAT ARCHITECTURAL GLASS PANE + Glass Collider (walk-safe, sight-open!)
+            if (axis === "x") {
+              this._merger.addBox("windowGlass", wCenter, wy, wallPos, bayW, winH, 0.08, 4.0);
+              addSolidBox(wCenter, wy, wallPos, bayW, winH, 0.24, "glass");
+              // 3D Hard-Surface Window Sill Ledge + Top Frame + Center Mullion + Transom Bar!
+              this._merger.addBox("metalLight", wCenter, yFloor + sillH + 0.05, wallPos, bayW + 0.14, 0.10, wallT + 0.16, 4.0);
+              this._merger.addBox("metalDark",  wCenter, yFloor + winTop - 0.04, wallPos, bayW + 0.06, 0.09, wallT * 0.65, 4.0);
+              this._merger.addBox("metalDark",  wCenter, wy, wallPos, 0.10, winH, 0.16, 4.0);
+              this._merger.addBox("metalDark",  wCenter, yFloor + sillH + winH * 0.68, wallPos, bayW, 0.08, 0.14, 4.0);
+            } else {
+              this._merger.addBox("windowGlass", wallPos, wy, wCenter, 0.08, winH, bayW, 4.0);
+              addSolidBox(wallPos, wy, wCenter, 0.24, winH, bayW, "glass");
+              this._merger.addBox("metalLight", wallPos, yFloor + sillH + 0.05, wCenter, wallT + 0.16, 0.10, bayW + 0.14, 4.0);
+              this._merger.addBox("metalDark",  wallPos, yFloor + winTop - 0.04, wCenter, wallT * 0.65, 0.09, bayW + 0.06, 4.0);
+              this._merger.addBox("metalDark",  wallPos, wy, wCenter, 0.16, winH, 0.10, 4.0);
+              this._merger.addBox("metalDark",  wallPos, yFloor + sillH + winH * 0.68, wCenter, 0.14, 0.08, bayW, 4.0);
+            }
+          }
+        }
+      }
+    };
+
+    // ==================== 1. BUILD ALL FLOORS (0 .. floors-1): REAL WINDOWS, SLABS, STAIRS & LIGHTS! ====================
+    const xInnerMin = cx - hw + wallT;
+    const xInnerMax = cx + hw - wallT;
+    const zInnerMin = cz - hd + wallT;
+    const zInnerMax = cz + hd - wallT;
+
+    const addSlabWithStairCutout = (yTop, slabT, matKey) => {
+      const addRect = (rx0, rx1, rz0, rz1) => {
+        const sx = rx1 - rx0, sz = rz1 - rz0;
+        if (sx <= 0.1 || sz <= 0.1) return;
+        const rx = (rx0 + rx1) * 0.5, rz = (rz0 + rz1) * 0.5;
+        this._merger.addBox(matKey, rx, yTop - slabT * 0.5, rz, sx, slabT, sz, 4.5);
+        this._addBlockCollider(gx, gz, {
+          minX: rx0, maxX: rx1, minY: yTop - slabT, maxY: yTop, minZ: rz0, maxZ: rz1, kind: "roof",
+        });
+      };
+      if (!st.onEast) {
+        addRect(st.maxX, xInnerMax + 0.35, zInnerMin - 0.35, zInnerMax + 0.35);
+        addRect(xInnerMin - 0.35, st.maxX, zInnerMin - 0.35, st.minZ);
+        addRect(xInnerMin - 0.35, st.maxX, st.maxZ, zInnerMax + 0.35);
+      } else {
+        addRect(xInnerMin - 0.35, st.minX, zInnerMin - 0.35, zInnerMax + 0.35);
+        addRect(st.minX, xInnerMax + 0.35, zInnerMin - 0.35, st.minZ);
+        addRect(st.minX, xInnerMax + 0.35, st.maxZ, zInnerMax + 0.35);
+      }
+    };
+
+    for (let f = 0; f < floors; f++) {
+      const yFloor = baseY + f * FLOOR_H;
+      const isGround = f === 0;
+      const hasSkybridge = skySet.has(f);
+
+      // Exterior 4 Windowed Walls on THIS Floor!
+      const frontOpen = isGround ? [[cx - doorW / 2, cx + doorW / 2, doorH, true]] : [];
+      const westOpen = (hasSkybridge && alleyWallSign < 0) ? [[cz - 1.95, cz + 1.95, 3.45, false]] : [];
+      const eastOpen = (hasSkybridge && alleyWallSign > 0) ? [[cz - 1.95, cz + 1.95, 3.45, false]] : [];
+
+      buildWindowedWall("x", cz - hd + wallT / 2, cx - hw + wallT, cx + hw - wallT, yFloor, frontOpen, isGround);
+      buildWindowedWall("x", cz + hd - wallT / 2, cx - hw + wallT, cx + hw - wallT, yFloor, frontOpen, isGround);
+      buildWindowedWall("z", cx - hw + wallT / 2, cz - hd, cz + hd, yFloor, westOpen, isGround);
+      buildWindowedWall("z", cx + hw - wallT / 2, cz - hd, cz + hd, yFloor, eastOpen, isGround);
+
+      // Protruding exterior floor belt ledge
+      const ly = yFloor + FLOOR_H;
+      const isTop = f === floors - 1;
+      const ov = isTop ? 0.95 : 0.56;
+      const lh = isTop ? 0.44 : 0.28;
+      this._merger.addBox("ledge", cx, ly, cz, w + ov, lh, d + ov, 8.0);
+
+      // Upper-Floor Walkable Slab (f >= 1) + Guardrail + Warm Ceiling Lights + Interior Columns/Desks!
+      if (f >= 1) {
+        addSlabWithStairCutout(yFloor, 0.28, floorMatKey);
+
+        // Sleek glass & steel safety guardrail along stairwell open edge + non-active shaft end (zero accidental falls!)
+        const railX = st.onEast ? st.minX : st.maxX;
+        const railLen = st.maxZ - st.minZ;
+        this._merger.addBox("windowGlass", railX, yFloor + 0.52, cz, 0.06, 0.96, railLen, 4.0);
+        this._merger.addBox("metalLight", railX, yFloor + 1.02, cz, 0.10, 0.08, railLen + 0.1, 4.0);
+        addSolidBox(railX, yFloor + 0.55, cz, 0.14, 1.1, railLen, "glass");
+        // Guard the inactive shaft end (odd floors arrive/depart at South -> guard North; even floors at North -> guard South!)
+        const guardZ = (f % 2 === 1) ? st.minZ : st.maxZ;
+        const stMidX = (st.minX + st.maxX) * 0.5;
+        const stW = st.maxX - st.minX;
+        this._merger.addBox("windowGlass", stMidX, yFloor + 0.52, guardZ, stW, 0.96, 0.06, 4.0);
+        this._merger.addBox("metalLight", stMidX, yFloor + 1.02, guardZ, stW + 0.1, 0.08, 0.10, 4.0);
+        addSolidBox(stMidX, yFloor + 0.55, guardZ, stW, 1.1, 0.14, "glass");
+
+        // Warm Glowing Overhead Ceiling Lights on EVERY upper floor (visible through clear-coat glass from street!)
+        const lightCenterX = st.onEast ? (cx - 1.4) : (cx + 1.4);
+        for (const lzOff of [-d * 0.24, 0, d * 0.24]) {
+          this._merger.addBox("interiorLightMat", lightCenterX, yFloor + FLOOR_H - 0.34, cz + lzOff, Math.max(2.4, w * 0.36), 0.07, 0.55, 4.0);
+        }
+
+        // Sleek interior structural columns + minimalist upper-floor office desks (visible through windows!)
+        for (const colZ of [-d * 0.22, d * 0.22]) {
+          this._merger.addBox("pilaster", lightCenterX, yFloor + (FLOOR_H - 0.28) / 2, cz + colZ, 0.55, FLOOR_H - 0.28, 0.55, 6.0);
+          addSolidBox(lightCenterX, yFloor + 1.9, cz + colZ, 0.55, 3.8, 0.55, "wall");
+        }
+        // Upper-floor furnished conference/work desks clear of skybridge portal & stairs!
+        const deskX = lightCenterX;
+        for (const dzOff of [-d * 0.32, d * 0.32]) {
+          this._merger.addBox("wood", deskX, yFloor + 0.78, cz + dzOff, 2.8, 0.10, 1.2, 4.0);
+          this._merger.addBox("metalDark", deskX - 1.1, yFloor + 0.39, cz + dzOff, 0.12, 0.78, 1.0, 4.0);
+          this._merger.addBox("metalDark", deskX + 1.1, yFloor + 0.39, cz + dzOff, 0.12, 0.78, 1.0, 4.0);
+          addSolidBox(deskX, yFloor + 0.42, cz + dzOff, 2.8, 0.84, 1.2, "prop");
+        }
+      }
+
+      // Walkable Dual-Lane Switchback Staircase Flight (f -> f + 1, 14 steps @ 0.30m rise < 0.46m auto-step!)
+      // Even floors climb South in Lane A; Odd floors climb North in Lane B -> 8.4m clear headroom on EVERY step!
+      const STEPS = 14;
+      const stepH = FLOOR_H / STEPS;
+      const stairSpanZ = st.maxZ - st.minZ;
+      const stepD = stairSpanZ / STEPS;
+      const goingSouth = (f % 2 === 0);
+      const laneMinX = goingSouth ? st.minX : st.midX;
+      const laneMaxX = goingSouth ? st.midX : st.maxX;
+      const stairCx = (laneMinX + laneMaxX) * 0.5;
+      const stairW = laneMaxX - laneMinX;
+      for (let k = 0; k < STEPS; k++) {
+        const topY = yFloor + (k + 1) * stepH;
+        const sz0 = goingSouth
+          ? (st.minZ + k * stepD)
+          : (st.maxZ - (k + 1) * stepD - (k === STEPS - 1 ? 0.18 : 0.05));
+        const sz1 = goingSouth
+          ? (st.minZ + (k + 1) * stepD + (k === STEPS - 1 ? 0.18 : 0.05))
+          : (st.maxZ - k * stepD);
+        const treadLen = sz1 - sz0;
+        const treadCz = (sz0 + sz1) * 0.5;
+        this._merger.addBox("metalDark", stairCx, topY - 0.13, treadCz, stairW - 0.04, 0.26, treadLen, 4.0);
+        this._merger.addBox("metalLight", stairCx, topY - 0.02, goingSouth ? sz0 + 0.04 : sz1 - 0.04, stairW - 0.04, 0.04, 0.08, 4.0);
+        this._addBlockCollider(gx, gz, {
+          minX: laneMinX, maxX: laneMaxX,
+          minY: topY - 0.26, maxY: topY,
+          minZ: sz0, maxZ: sz1,
+          kind: "sidewalk",
+        });
+      }
     }
 
-    // 2. Protruding Corner Columns / Pilasters + Mid-Wall Structural Ribs
+    // ==================== 2. ROOFTOP SLAB WITH STAIR ACCESS PENTHOUSE + PARAPETS + SKYLINE NEON ====================
+    const roofY = baseY + h;
+    addSlabWithStairCutout(roofY, 0.30, "roof");
+
+    // Glass-and-Steel Rooftop Stair Access Penthouse covering stairwell (open exit on landing side!)
+    const topExitSouth = ((floors - 1) % 2 === 0);
+    const phH = 3.2;
+    const stairCx = (st.minX + st.maxX) * 0.5;
+    const stairW = st.maxX - st.minX;
+    const stairSpanZ = st.maxZ - st.minZ;
+    // Roof of stair penthouse + 2 long glass/steel side walls + 1 closed back wall
+    this._merger.addBox("metalDark", stairCx, roofY + phH, cz, stairW + 0.6, 0.24, stairSpanZ + 0.8, 6.0);
+    addSolidBox(stairCx, roofY + phH, cz, stairW + 0.6, 0.24, stairSpanZ + 0.8, "roof");
+    for (const sxEdge of [st.minX - 0.12, st.maxX + 0.12]) {
+      this._merger.addBox("windowGlass", sxEdge, roofY + phH / 2, cz, 0.10, phH, stairSpanZ + 0.4, 4.0);
+      addSolidBox(sxEdge, roofY + phH / 2, cz, 0.22, phH, stairSpanZ + 0.4, "glass");
+    }
+    const closedEndZ = topExitSouth ? (st.minZ - 0.14) : (st.maxZ + 0.14);
+    this._merger.addBox("parapet", stairCx, roofY + phH / 2, closedEndZ, stairW + 0.4, phH, 0.28, 6.0);
+    addSolidBox(stairCx, roofY + phH / 2, closedEndZ, stairW + 0.4, phH, 0.28, "wall");
+
+    // Protruding Corner Columns / Pilasters
     const pilW = 0.85;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const px = cx + sx * (hw + 0.08);
         const pz = cz + sz * (hd + 0.08);
         this._merger.addBox("pilaster", px, baseY + (h + 0.9) / 2, pz, pilW, h + 0.9, pilW, 8.0);
-        addSolidBox(px, baseY + groundH / 2, pz, pilW, groundH, pilW, "wall");
-      }
-      for (const mz of [-d * 0.25, 0, d * 0.25]) {
-        this._merger.addBox("pilaster", cx + sx * (hw + 0.14), baseY + h / 2, cz + mz, 0.48, h, 0.72, 8.0);
+        addSolidBox(px, baseY + h / 2, pz, pilW, h, pilW, "wall");
       }
     }
 
-    // 3. Hard-Surface Stepped Rooftop Parapets + Coping Caps + Mechanical Penthouse + Ducts + Skyline Neon Crowns
-    const roofY = baseY + h;
+    // Rooftop Parapets + Chamfered Coping Caps
     const pH = 0.95;
     const parapets = [
       [cx, cz - hd + 0.24, w, 0.48],
@@ -1223,74 +1629,48 @@ export class CityWorld {
     ];
     for (const [px, pz, pw, pd] of parapets) {
       this._merger.addBox("parapet", px, roofY + pH / 2, pz, pw, pH, pd, 8.0);
-      // Chamfered metal coping cap trim along top of parapet
       this._merger.addBox("metalLight", px, roofY + pH + 0.06, pz, pw + 0.14, 0.12, pd + 0.14, 6.0);
       addSolidBox(px, roofY + pH / 2, pz, pw, pH, pd, "prop");
     }
-    const pentX = cx - hw * 0.2, pentZ = cz + hd * 0.22, pentW = w * 0.34, pentD = d * 0.22;
-    this._merger.addBox("parapet", pentX, roofY + 1.2, pentZ, pentW, 2.4, pentD, 8.0);
-    // Hard-surface mechanical penthouse louvered cap, exhaust duct & steel mast
-    this._merger.addBox("metalDark", pentX, roofY + 2.52, pentZ, pentW + 0.32, 0.24, pentD + 0.32, 6.0);
-    this._merger.addBox("metalLight", pentX + pentW * 0.25, roofY + 2.88, pentZ, 0.72, 0.72, 0.72, 4.0);
-    addSolidBox(pentX, roofY + 1.2, pentZ, pentW, 2.4, pentD, "wall");
 
-    // District-specific HDR Neon Skyline Crowns & Vertical Marquee Blades (bloom + reflect in wet streets!)
+    // District HDR Neon Skyline Crowns & Rooftop Beacon
     const neonKeys = ["neonCyan", "neonMagenta", "neonAmber", "neonEmerald"];
     const bNeon = neonKeys[(gx * 5 + gz * 3 + (b.side > 0 ? 1 : 0)) % neonKeys.length];
     if (b.district === "Downtown Core") {
-      // Glowing architectural crown light-strip framing top of skyscrapers!
       this._merger.addBox(bNeon, cx, roofY + pH + 0.18, cz - hd + 0.06, w + 0.1, 0.18, 0.14, 6.0);
       this._merger.addBox(bNeon, cx, roofY + pH + 0.18, cz + hd - 0.06, w + 0.1, 0.18, 0.14, 6.0);
       this._merger.addBox(bNeon, cx - hw + 0.06, roofY + pH + 0.18, cz, 0.14, 0.18, d + 0.1, 6.0);
       this._merger.addBox(bNeon, cx + hw - 0.06, roofY + pH + 0.18, cz, 0.14, 0.18, d + 0.1, 6.0);
-      // Sleek rooftop antenna mast on tall towers
       if (floors >= 7 && !b.isSpireLandmark) {
-        this._merger.addBox("metalLight", pentX - pentW * 0.2, roofY + 5.8, pentZ, 0.18, 6.8, 0.18, 4.0);
-        this._merger.addBox("neonMagenta", pentX - pentW * 0.2, roofY + 9.3, pentZ, 0.34, 0.34, 0.34, 2.0);
+        this._merger.addBox("metalLight", cx, roofY + 5.8, cz + hd * 0.25, 0.18, 6.8, 0.18, 4.0);
+        this._merger.addBox("neonMagenta", cx, roofY + 9.3, cz + hd * 0.25, 0.34, 0.34, 0.34, 2.0);
       }
     }
 
-    // Iconic Tall Downtown Glass Spire Crown (visible from anywhere in the city!)
     if (b.isSpireLandmark) {
-      this._merger.addBox("f0", cx, roofY + 4.0, cz, w * 0.6, 8.0, d * 0.6, 12.0);
-      this._merger.addBox("beaconCyan", cx, roofY + 8.3, cz, w * 0.62, 0.45, d * 0.62, 6.0);
+      this._merger.addBox("f0", cx, roofY + 4.0, cz, w * 0.52, 8.0, d * 0.52, 12.0);
+      this._merger.addBox("beaconCyan", cx, roofY + 8.3, cz, w * 0.54, 0.45, d * 0.54, 6.0);
       this._merger.addBox("metalLight", cx, roofY + 14.5, cz, 0.85, 13.0, 0.85, 6.0);
       this._merger.addBox("beaconCyan", cx, roofY + 21.2, cz, 1.4, 1.4, 1.4, 4.0);
     }
 
-    // 4. Hollow Ground-Floor Enterable Walls + Foundation Plinth + Deep Recessed Entry Piers
-    const sideSegW = (w - doorW) / 2;
-    const addWall = (x, y, z, sx, sy, sz, mk = fKey) => {
-      this._merger.addBox(mk, x, y, z, sx, sy, sz, 16.8);
-      addSolidBox(x, y, z, sx, sy, sz, "wall");
-    };
-
-    addWall(cx - hw + wallT / 2, baseY + groundH / 2, cz, wallT, groundH, d);
-    addWall(cx + hw - wallT / 2, baseY + groundH / 2, cz, wallT, groundH, d);
-
+    // ==================== 3. FOUNDATION PLINTH + RECESSED ENTRY PIERS, AWNINGS & SWINGING GLASS DOORS ====================
     for (const sx of [-1, 1]) {
       this._merger.addBox("plinth", cx + sx * (hw + 0.08), baseY + 0.325, cz, 0.32, 0.65, d + 0.3, 6.0);
     }
 
     for (const zSign of [-1, 1]) {
       const wz = cz + zSign * (hd - wallT / 2);
-      addWall(cx - doorW / 2 - sideSegW / 2, baseY + groundH / 2, wz, sideSegW, groundH, wallT);
-      addWall(cx + doorW / 2 + sideSegW / 2, baseY + groundH / 2, wz, sideSegW, groundH, wallT);
-      const headH = groundH - doorH;
-      addWall(cx, baseY + doorH + headH / 2, wz, doorW, headH, wallT, "doorFrame");
-
       for (const pxSign of [-1, 1]) {
         const px = cx + pxSign * (doorW / 2 + 0.27);
         const pz = cz + zSign * (hd + 0.25);
-        this._merger.addBox("pilaster", px, baseY + groundH / 2, pz, 0.55, groundH, 0.95, 8.0);
-        addSolidBox(px, baseY + groundH / 2, pz, 0.55, groundH, 0.95, "wall");
+        this._merger.addBox("pilaster", px, baseY + FLOOR_H / 2, pz, 0.55, FLOOR_H, 0.95, 8.0);
+        addSolidBox(px, baseY + FLOOR_H / 2, pz, 0.55, FLOOR_H, 0.95, "wall");
       }
 
       this._merger.addBox(b.awningKey || "awning", cx, baseY + doorH + 0.38, cz + zSign * (hd + 0.98), doorW + 2.8, 0.32, 2.1, 6.0);
-      // Hard-surface metallic canopy fascia + diagonal hanger bars + HDR Neon Storefront Sign Strip!
       this._merger.addBox("metalDark", cx, baseY + doorH + 0.56, cz + zSign * (hd + 2.02), doorW + 2.9, 0.14, 0.14, 4.0);
       if (b.district === "Downtown Core" || b.district === "Old Whyte" || b.district === "Garneau") {
-        // Sleek framed storefront neon bar above the entrance canopy (blooms & reflects on wet roads!)
         this._merger.addBox("metalDark", cx, baseY + doorH + 0.92, cz + zSign * (hd + 0.18), doorW + 1.6, 0.48, 0.16, 4.0);
         this._merger.addBox(bNeon, cx, baseY + doorH + 0.92, cz + zSign * (hd + 0.28), doorW + 1.2, 0.16, 0.08, 4.0);
       }
@@ -1310,19 +1690,20 @@ export class CityWorld {
       });
     }
 
-    // 5. REAL MULTI-ROOM INTERIOR LAYOUT COLLIDERS (100% Matched to Streamed Rooms & Furniture!)
+    // 4. Ground-Floor Multi-Room Interior Colliders (kept cleanly clear of the stairwell!)
     for (const part of this._getBuildingInteriorSpec(b)) {
       if (part.solid) {
         addSolidBox(part.x, part.y, part.z, part.sx, part.sy, part.sz, part.kind || "prop");
       }
     }
-    // Rooftop HVAC collider
-    addSolidBox(cx + 2.0, roofY + 0.675, cz - 3.0, 3.0, 1.35, 2.4, "prop");
+    // Rooftop HVAC collider (shifted opposite stair core!)
+    const hvacX = st.onEast ? (cx - 2.2) : (cx + 2.2);
+    addSolidBox(hvacX, roofY + 0.675, cz - 3.0, 3.0, 1.35, 2.4, "prop");
 
-    // 6. Exterior Fire-Escape Ladder & Parkour Dumpster
+    // 5. Exterior Fire-Escape Ladder & Parkour Dumpster
     const alleyNormal = -b.side;
     const ladderX = cx + alleyNormal * (hw + 0.22);
-    const ladderZ = cz + (b.side > 0 ? -4.5 : 4.5);
+    const ladderZ = cz + (b.side > 0 ? -5.5 : 5.5);
     this.ladders.push({
       id: `lad_${b.id}`, buildingId: b.id,
       x: ladderX, z: ladderZ, minY: baseY, maxY: Math.min(roofY, baseY + h),
@@ -1330,7 +1711,7 @@ export class CityWorld {
     });
 
     const dumpX = cx + alleyNormal * (hw + 1.45);
-    const dumpZ = cz + (b.side > 0 ? 6.0 : -6.0);
+    const dumpZ = cz + (b.side > 0 ? 6.5 : -6.5);
     this._merger.addBox("dumpster", dumpX, baseY + 0.675, dumpZ, 2.1, 1.35, 3.2, 4.0);
     addSolidBox(dumpX, baseY + 0.675, dumpZ, 2.1, 1.35, 3.2, "prop");
 
@@ -1628,6 +2009,13 @@ export class CityWorld {
     const arch = (b.id + styleIdx) % 4; // 0: Bistro Café, 1: Office, 2: Corner Market, 3: Loft Apt
     const parts = [];
     const add = (matKey, x, y, z, sx, sy, sz, solid = true, kind = "prop") => {
+      // Automatically keep ground-floor interior walls/furniture cleanly clear of the stairwell & landings!
+      const st = this._getStairBounds(b);
+      const padX0 = st.minX - 0.5, padX1 = st.maxX + 0.5;
+      const padZ0 = st.minZ - 2.6, padZ1 = st.maxZ + 2.6;
+      if (x + sx * 0.5 > padX0 && x - sx * 0.5 < padX1 && z + sz * 0.5 > padZ0 && z - sz * 0.5 < padZ1) {
+        return;
+      }
       parts.push({ matKey, x, y, z, sx, sy, sz, solid, kind });
     };
 
@@ -1737,10 +2125,10 @@ export class CityWorld {
     // into 1 merged mesh per material (~32 draw calls -> ~6 frozen GPU meshes per building!)
     const merger = new StaticBoxMerger();
     merger.addBox(floorMatKey, cx, baseY + 0.035, cz, w - wallT * 2, 0.06, d - wallT * 2, 3.2);
-    merger.addBox("interiorCeiling", cx, baseY + 4.14, cz, w - wallT * 2, 0.06, d - wallT * 2, 6.0);
+    // Floor 1's real slab (with stairwell cutout!) forms the ground-floor ceiling -> no overlapping slab!
 
-    for (const lx of [cx - w * 0.28, cx, cx + w * 0.28]) {
-      merger.addBox("interiorLightMat", lx, baseY + 4.06, cz, 0.38, 0.07, Math.min(5.2, d * 0.32), 4.0);
+    for (const lx of [cx - w * 0.12, cx + w * 0.12]) {
+      merger.addBox("interiorLightMat", lx, baseY + 3.86, cz, 0.38, 0.07, Math.min(5.2, d * 0.32), 4.0);
     }
 
     for (const part of this._getBuildingInteriorSpec(b)) {
@@ -1754,7 +2142,7 @@ export class CityWorld {
     // Fire-escape ladder rails & rooftop HVAC merged into same batch!
     const alleyNormal = -side;
     const lx = cx + alleyNormal * (hw + 0.22);
-    const lz = cz + (side > 0 ? -4.5 : 4.5);
+    const lz = cz + (side > 0 ? -5.5 : 5.5);
     const ladH = h;
     for (const rzOff of [-0.34, 0.34]) {
       merger.addBox("metalLight", lx, baseY + ladH / 2 + 0.35, lz + rzOff, 0.08, ladH + 0.7, 0.08, 4.0);
@@ -1763,7 +2151,8 @@ export class CityWorld {
     for (let r = 0; r < rungCount; r++) {
       merger.addBox("metalLight", lx, baseY + 0.45 + r * 0.45, lz, 0.07, 0.06, 0.68, 2.0);
     }
-    merger.addBox("metalDark", cx + 2.0, baseY + h + 0.675, cz - 3.0, 3.0, 1.35, 2.4, 4.0);
+    const hvacX = side > 0 ? (cx - 2.2) : (cx + 2.2);
+    merger.addBox("metalDark", hvacX, baseY + h + 0.675, cz - 3.0, 3.0, 1.35, 2.4, 4.0);
 
     merger.buildInto(grp, this.mats, new Set());
 
@@ -1834,7 +2223,10 @@ export class CityWorld {
     const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.085, 0.135, 6.2, 8), this.mats.lampPole, poles.length);
     const collarInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.28, 0.42, 8), this.mats.lampPole, poles.length);
     const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.25, 0.11, 0.14), this.mats.lampPole, poles.length);
-    const hoodInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.76, 0.12, 0.48), this.mats.metalLight, poles.length);
+    // Smooth Subdivided Cobra-Head LED Lamp Hood!
+    const rawHood = new THREE.BoxGeometry(0.78, 0.15, 0.50, 2, 1, 2);
+    const hoodInst = new THREE.InstancedMesh(subdivideSmoothGeometry(rawHood, 1, 0.40), this.mats.metalLight, poles.length);
+    rawHood.dispose();
     const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.58, 0.12, 0.36), this.mats.lampBulb, poles.length);
     const dummy = new THREE.Object3D();
     poles.forEach((p, i) => {
@@ -1885,14 +2277,18 @@ export class CityWorld {
     }
   }
 
-  updateStreetLampLights(px, pz, nightProgress) {
+  updateStreetLampLights(px, pz, nightProgress, py = SIDEWALK_H) {
     const intensity = Math.max(0.45, nightProgress * 1.65) * 24.0;
-    this.mats.lampBulb.emissiveIntensity = 0.75 + nightProgress * 2.4;
+    this.mats.lampBulb.emissiveIntensity = 0.85 + nightProgress * 2.5;
 
     let insideB = null;
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
-      if (Math.abs(px - b.cx) < b.w * 0.5 && Math.abs(pz - b.cz) < b.d * 0.5) {
+      if (
+        Math.abs(px - b.cx) < b.w * 0.5 &&
+        Math.abs(pz - b.cz) < b.d * 0.5 &&
+        py < SIDEWALK_H + b.h - 0.15
+      ) {
         insideB = b;
         break;
       }
@@ -1907,10 +2303,12 @@ export class CityWorld {
     nearest.sort((a, b) => a.d2 - b.d2);
 
     if (insideB) {
-      // Reuse Light 0 as crisp warm Interior Room Ceiling Light!
+      // Track player's EXACT current floor height so EVERY floor (1st through 10th!) is warmly illuminated!
+      const floorIdx = Math.max(0, Math.min(insideB.floors - 1, Math.floor((py - SIDEWALK_H + 0.3) / 4.2)));
+      const ceilLightY = SIDEWALK_H + floorIdx * 4.2 + 3.55;
       this.lampLights[0].color.setHex(0xffe6ba);
-      this.lampLights[0].position.set(px, SIDEWALK_H + 3.6, pz);
-      this.lampLights[0].intensity = 16.0 + nightProgress * 8.0;
+      this.lampLights[0].position.set(px, ceilLightY, pz);
+      this.lampLights[0].intensity = 18.0 + nightProgress * 9.0;
       if (nearest.length > 0) {
         this.lampLights[1].color.setHex(0xffbd66);
         this.lampLights[1].position.set(nearest[0].lp.x, nearest[0].lp.y, nearest[0].lp.z);
@@ -1940,5 +2338,6 @@ export class CityWorld {
         sp.position.set(0, -100, 0);
       }
     }
+    return !!insideB;
   }
 }

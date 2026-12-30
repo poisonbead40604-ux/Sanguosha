@@ -14,7 +14,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   BLOCK_PITCH, HALF_CITY, ROAD_WIDTH, SIDEWALK_H,
-  getNearestIntersection, getRiverZ,
+  getNearestIntersection, getRiverZ, subdivideSmoothGeometry,
 } from "./city.js";
 
 function roadCoord(idx) {
@@ -313,10 +313,14 @@ function buildBatchedBusMesh(route, M) {
   // Front & Rear bulkheads + stepped hard-surface nose brow
   batch.add(M.bodyMat, new THREE.BoxGeometry(2.72, 1.06, 0.24), 0, 1.06, 5.42);
   batch.add(M.bodyMat, new THREE.BoxGeometry(2.72, 2.52, 0.24), 0, 1.78, -5.42);
-  // Chamfered 2-tier aerodynamic roof crown + tapered side fairings
+  // Chamfered 2-tier aerodynamic roof crown + Subdivision-Surfaced smooth aerodynamic nose fairing!
   batch.add(M.bodyMat, new THREE.BoxGeometry(2.72, 0.26, 11.0), 0, 3.02, 0);
   batch.add(M.bodyMat, new THREE.BoxGeometry(2.44, 0.14, 10.6), 0, 3.20, -0.05);
-  batch.add(M.bodyMat, new THREE.BoxGeometry(2.60, 0.18, 0.45), 0, 3.12, 5.32, 0.26, 0, 0);
+  const rawFairing = new THREE.BoxGeometry(2.62, 0.26, 0.54, 2, 1, 2);
+  const smoothFairing = subdivideSmoothGeometry(rawFairing, 1, 0.42);
+  rawFairing.dispose();
+  batch.add(M.bodyMat, smoothFairing, 0, 3.12, 5.30, 0.24, 0, 0);
+  smoothFairing.dispose();
   // Hard-surface rooftop HVAC cowling + intake louver fins
   batch.add(M.trimDark, new THREE.BoxGeometry(1.78, 0.34, 3.7), 0, 3.38, -0.6);
   batch.add(M.bodyMat, new THREE.BoxGeometry(1.62, 0.10, 3.45), 0, 3.58, -0.6);
