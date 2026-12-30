@@ -83,12 +83,13 @@ export class PlayerPhysics {
     return null;
   }
 
-  // Safely place player outside a bus without ever clipping into a building/curb wall!
+  // Safely place player directly onto the right-hand curb sidewalk when exiting a bus!
   exitBusSafely(bus, city) {
     this.inBusId = null;
     const candidates = [
+      [bus.x - Math.cos(bus.yaw) * 3.8, bus.z + Math.sin(bus.yaw) * 3.8],
+      [bus.x - Math.cos(bus.yaw) * 2.6, bus.z + Math.sin(bus.yaw) * 2.6],
       [bus.x + Math.cos(bus.yaw) * 2.8, bus.z - Math.sin(bus.yaw) * 2.8],
-      [bus.x - Math.cos(bus.yaw) * 2.8, bus.z + Math.sin(bus.yaw) * 2.8],
       [bus.x - Math.sin(bus.yaw) * 6.0, bus.z - Math.cos(bus.yaw) * 6.0],
       [bus.x, bus.z],
     ];

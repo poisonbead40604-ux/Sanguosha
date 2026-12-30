@@ -1,5 +1,9 @@
 // Main 3D First-Person City Manhunt client (NIGHTFALL)
 import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { CityWorld, getNearestIntersection, getDistrictName } from "./city.js";
 import { BusSystem } from "./buses.js";
 import { PlayerPhysics } from "./physics.js";
@@ -107,6 +111,7 @@ class ManhuntApp {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.94;
     this.atmosphere = new AtmosphereAndFlashlight(this.scene, this.camera, this.renderer);
+    this._initPostProcessing();
     this._applyGraphicsQuality();
 
     this._lastPhoneRenderTs = 0;
@@ -222,10 +227,49 @@ class ManhuntApp {
     });
   }
 
+  _initPostProcessing() {
+    // Selective HDR Neon Bloom Pipeline (HalfFloat HDR RenderTarget + UnrealBloomPass + ACES OutputPass!)
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    try {
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples: 2,
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.renderPass = new RenderPass(this.scene, this.camera);
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+        0.54, // Crisp neon glow strength
+        0.42, // Tight optical lens bloom radius
+        0.88  // High selective HDR threshold (only neon signs, LED boards, headlights & streetlamps bloom!)
+      );
+      this.outputPass = new OutputPass();
+      this.composer.addPass(this.renderPass);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(this.outputPass);
+      this.useBloom = true;
+    } catch (_) {
+      this.composer = null;
+      this.bloomPass = null;
+      this.useBloom = false;
+    }
+  }
+
+  _renderFrame() {
+    if (this.useBloom && this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   _buildPreviewCity(seed = 42424) {
     if (this.city) {
+      if (typeof this.city.disposeReflectors === "function") this.city.disposeReflectors();
       this.scene.remove(this.city.root);
       for (const b of this.buses?.buses || []) this.scene.remove(b.mesh);
+      if (this.buses?.shelterRoot) this.scene.remove(this.buses.shelterRoot);
     }
     // Clear old match pickup meshes so coordinates NEVER go stale across rematches!
     for (const entry of this.pickupMeshes.values()) {
@@ -366,9 +410,11 @@ class ManhuntApp {
     this._applyGraphicsQuality();
     this._refreshRealisticGfxButtons();
     this._showToast(
-      next ? "✨ Realistic PBR Graphics: ON (HDR Reflections & Wet Roads)" : "⚡ Classic Fast Graphics: ON (Max FPS Mode!)",
+      next
+        ? "✨ Realistic Graphics: ON (Hard-Surface · Clear Coat · Planar Reflections · Neon Bloom)"
+        : "⚡ Classic Fast Graphics: ON (Max FPS Mode!)",
       "info",
-      2.6
+      2.8
     );
   }
 
@@ -377,7 +423,7 @@ class ManhuntApp {
     const q = this.settings.data.graphicsQuality || "high";
     const w = window.innerWidth;
     const h = window.innerHeight;
-    // When Realistic Graphics is toggled OFF -> Classic Max-FPS mode (no HDR env, no wet/bump maps, no shadows, tight far plane!)
+    // When Realistic Graphics is toggled OFF -> Classic Max-FPS mode (no HDR env, no clearcoat, no planar reflections, no bloom!)
     const maxPixels = !realistic ? 800000 : (q === "fast" ? 760000 : q === "high" ? 1650000 : 1150000);
     const rawPixels = w * h;
     const dprCap = !realistic ? 0.9 : (q === "fast" ? 0.85 : q === "high" ? 1.2 : 1.0);
@@ -385,6 +431,16 @@ class ManhuntApp {
     const pr = Math.max(0.65, Math.min(window.devicePixelRatio || 1, dprCap) * scaleForRes);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
+
+    this.useBloom = !!(this.composer && realistic && q !== "fast");
+    if (this.composer) {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
+      this.bloomPass.strength = q === "high" ? 0.56 : 0.46;
+    }
 
     const targetFar = realistic ? 255 : 195;
     if (this.camera && this.camera.far !== targetFar) {
@@ -1944,7 +2000,7 @@ class ManhuntApp {
       if (this.circleMode) {
         this._updateSpotting(dt);
         this._updateHUD(dt);
-        this.renderer.render(this.scene, this.camera);
+        this._renderFrame();
         return;
       }
 
@@ -2027,9 +2083,12 @@ class ManhuntApp {
       this.camera.rotation.x = this.physics.pitch;
       this.camera.rotation.z = 0;
 
-      // Stream enterable interiors, animate doors & pool streetlamp lights around player
+      // Stream enterable interiors, animate doors, ripple water reflections & pool streetlamp lights around player
       this.city.updateStreaming(this.physics.x, this.physics.z);
       this.city.animateDoors(dt);
+      if (typeof this.city.updatePlanarReflections === "function") {
+        this.city.updatePlanarReflections(elapsed);
+      }
       const nightP = this.state.night_progress || 0;
       if (now - this._lastLampUpdateTs > 150) {
         this._lastLampUpdateTs = now;
@@ -2162,7 +2221,7 @@ class ManhuntApp {
         if (this.toastTimer <= 0) $("hud-toast").classList.add("hidden");
       }
 
-      this.renderer.render(this.scene, this.camera);
+      this._renderFrame();
     } else {
       // Zero GPU load while in Lobby (dusk photo background renders via pure CSS!)
       if (this.toastTimer > 0) {

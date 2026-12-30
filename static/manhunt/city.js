@@ -5,6 +5,8 @@
 // - Procedural Bump/Depth maps on asphalt, sidewalks, granite curbs & facades
 // - 100% enterable buildings streamed smoothly only when player moves >10m
 import * as THREE from "three";
+import { Reflector } from "three/addons/objects/Reflector.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 export const GRID_BLOCKS = 6;
 export const BLOCK_PITCH = 78.0;
@@ -433,6 +435,7 @@ export class CityWorld {
     this._buildStreetscapeInstancedProps();
     this._buildStreetLamps();
     this._buildLampLightPool();
+    this._buildPlanarReflections();
   }
 
   _initMaterials() {
@@ -441,30 +444,41 @@ export class CityWorld {
     const crb = makeCurbTextures();
     this._lampHaloTex = makeLampHaloTex();
 
-    // Full Overcooked-Grade Reflective PBR Materials (HDR Reflections + Wet Puddles!)
+    // "Make It Real" PBR Suite: Clear-Coat MeshPhysicalMaterials + HDR Neon Bloom Emissives!
     this.mats = {
-      asphalt: new THREE.MeshStandardMaterial({
-        map: asp.map, bumpMap: asp.bump, bumpScale: 0.08,
-        roughnessMap: asp.rough, roughness: 0.92, metalness: 0.14, envMapIntensity: 1.45,
+      asphalt: new THREE.MeshPhysicalMaterial({
+        map: asp.map, bumpMap: asp.bump, bumpScale: 0.09,
+        roughnessMap: asp.rough, roughness: 0.90, metalness: 0.16,
+        clearcoat: 0.88, clearcoatRoughness: 0.12, clearcoatRoughnessMap: asp.rough,
+        envMapIntensity: 1.55,
       }),
-      sidewalk: new THREE.MeshStandardMaterial({ map: sw.map, bumpMap: sw.bump, bumpScale: 0.14, roughness: 0.78, metalness: 0.04 }),
-      curb: new THREE.MeshStandardMaterial({ map: crb.map, bumpMap: crb.bump, bumpScale: 0.16, roughness: 0.72, metalness: 0.05 }),
-      plinth: new THREE.MeshStandardMaterial({ color: 0x262a33, roughness: 0.75, metalness: 0.08 }),
-      pilaster: new THREE.MeshStandardMaterial({ color: 0x3b414d, roughness: 0.62, metalness: 0.12 }),
-      ledge: new THREE.MeshStandardMaterial({ color: 0x565e6d, roughness: 0.58, metalness: 0.10 }),
+      sidewalk: new THREE.MeshStandardMaterial({ map: sw.map, bumpMap: sw.bump, bumpScale: 0.15, roughness: 0.76, metalness: 0.05 }),
+      curb: new THREE.MeshStandardMaterial({ map: crb.map, bumpMap: crb.bump, bumpScale: 0.17, roughness: 0.70, metalness: 0.06 }),
+      plinth: new THREE.MeshStandardMaterial({ color: 0x262a33, roughness: 0.72, metalness: 0.10 }),
+      pilaster: new THREE.MeshStandardMaterial({ color: 0x3b414d, roughness: 0.56, metalness: 0.18 }),
+      ledge: new THREE.MeshStandardMaterial({ color: 0x586274, roughness: 0.52, metalness: 0.16 }),
       grass: new THREE.MeshStandardMaterial({ color: 0x243828, roughness: 0.92 }),
-      water: new THREE.MeshStandardMaterial({ color: 0x0e2c46, roughness: 0.08, metalness: 0.45, envMapIntensity: 1.65 }),
-      roadYellow: new THREE.MeshStandardMaterial({ color: 0xd9a832, roughness: 0.52 }),
-      roadWhite: new THREE.MeshStandardMaterial({ color: 0xd0d7e2, roughness: 0.55 }),
-      roof: new THREE.MeshStandardMaterial({ color: 0x292e36, roughness: 0.85 }),
-      parapet: new THREE.MeshStandardMaterial({ color: 0x4b5260, roughness: 0.68 }),
-      // Rich Multi-Room Interior PBR Suite!
+      water: new THREE.MeshPhysicalMaterial({
+        color: 0x091f34, roughness: 0.07, metalness: 0.45,
+        clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.75,
+      }),
+      roadYellow: new THREE.MeshStandardMaterial({ color: 0xd9a832, roughness: 0.48 }),
+      roadWhite: new THREE.MeshStandardMaterial({ color: 0xd0d7e2, roughness: 0.52 }),
+      roof: new THREE.MeshStandardMaterial({ color: 0x262b34, roughness: 0.82 }),
+      parapet: new THREE.MeshStandardMaterial({ color: 0x4b5260, roughness: 0.62, metalness: 0.14 }),
+      // Rich Multi-Room Interior PBR Suite (Clear-Coated Glazed & Polished Floors!)
       interiorWall: new THREE.MeshStandardMaterial({ color: 0xbcb3a4, roughness: 0.72 }),
       interiorWallDark: new THREE.MeshStandardMaterial({ color: 0x48505e, roughness: 0.66 }),
       interiorWallWarm: new THREE.MeshStandardMaterial({ color: 0x8f745c, roughness: 0.68 }),
       interiorCeiling: new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.82 }),
-      floorBistro: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("bistro"), roughness: 0.24, metalness: 0.06, envMapIntensity: 1.25 }),
-      floorOffice: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("office"), roughness: 0.18, metalness: 0.14, envMapIntensity: 1.4 }),
+      floorBistro: new THREE.MeshPhysicalMaterial({
+        map: makeInteriorFloorTexture("bistro"), roughness: 0.22, metalness: 0.06,
+        clearcoat: 0.75, clearcoatRoughness: 0.14, envMapIntensity: 1.35,
+      }),
+      floorOffice: new THREE.MeshPhysicalMaterial({
+        map: makeInteriorFloorTexture("office"), roughness: 0.16, metalness: 0.16,
+        clearcoat: 0.92, clearcoatRoughness: 0.09, envMapIntensity: 1.55,
+      }),
       floorMarket: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("market"), roughness: 0.28, metalness: 0.05, envMapIntensity: 1.15 }),
       floorLoft: new THREE.MeshStandardMaterial({ map: makeInteriorFloorTexture("loft"), roughness: 0.34, metalness: 0.04, envMapIntensity: 1.1 }),
       wood: new THREE.MeshStandardMaterial({ color: 0x7c502e, roughness: 0.42, metalness: 0.04, envMapIntensity: 1.1 }),
@@ -473,13 +487,22 @@ export class CityWorld {
       fabricBlue: new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.82 }),
       fabricCream: new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.86 }),
       rugMat: new THREE.MeshStandardMaterial({ color: 0x6b2737, roughness: 0.92 }),
-      screenBlue: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
-      coolerGlow: new THREE.MeshBasicMaterial({ color: 0xbae6fd }),
-      menuGlow: new THREE.MeshBasicMaterial({ color: 0xfde68a }),
+      screenBlue: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x38bdf8).multiplyScalar(1.5), toneMapped: false }),
+      coolerGlow: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xbae6fd).multiplyScalar(1.35), toneMapped: false }),
+      menuGlow: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfde68a).multiplyScalar(1.4), toneMapped: false }),
       crateBox: new THREE.MeshStandardMaterial({ color: 0xa47449, roughness: 0.75 }),
-      metalDark: new THREE.MeshStandardMaterial({ color: 0x1f2530, roughness: 0.34, metalness: 0.72, envMapIntensity: 1.3 }),
-      metalLight: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.18, metalness: 0.88, envMapIntensity: 1.5 }),
-      hydrant: new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.32, metalness: 0.35 }),
+      metalDark: new THREE.MeshPhysicalMaterial({
+        color: 0x1d2330, roughness: 0.30, metalness: 0.78,
+        clearcoat: 0.72, clearcoatRoughness: 0.16, envMapIntensity: 1.45,
+      }),
+      metalLight: new THREE.MeshPhysicalMaterial({
+        color: 0xd4dde8, roughness: 0.14, metalness: 0.92,
+        clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.75,
+      }),
+      hydrant: new THREE.MeshPhysicalMaterial({
+        color: 0xb91c1c, roughness: 0.28, metalness: 0.38,
+        clearcoat: 0.9, clearcoatRoughness: 0.12,
+      }),
       dumpster: new THREE.MeshStandardMaterial({ color: 0x1e4c3b, roughness: 0.55, metalness: 0.25 }),
       awning: new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.65 }),
       awningGreen: new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.65 }),
@@ -489,17 +512,40 @@ export class CityWorld {
       contBlue: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.52, metalness: 0.35 }),
       contYellow: new THREE.MeshStandardMaterial({ color: 0xca8a04, roughness: 0.52, metalness: 0.35 }),
       contGreen: new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.52, metalness: 0.35 }),
-      bridgeSteel: new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.42, metalness: 0.58 }),
+      bridgeSteel: new THREE.MeshPhysicalMaterial({
+        color: 0x7c2d12, roughness: 0.38, metalness: 0.64,
+        clearcoat: 0.55, clearcoatRoughness: 0.22,
+      }),
       limestone: new THREE.MeshStandardMaterial({ color: 0x9c9484, roughness: 0.74 }),
       hedge: new THREE.MeshStandardMaterial({ color: 0x1e4629, roughness: 0.88 }),
-      fountainWater: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.6, roughness: 0.08, metalness: 0.3 }),
-      beaconCyan: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
-      clockFace: new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
-      doorFrame: new THREE.MeshStandardMaterial({ color: 0x191d25, roughness: 0.38, metalness: 0.65 }),
-      doorGlass: new THREE.MeshStandardMaterial({ color: 0x73a6bf, roughness: 0.08, metalness: 0.45, transparent: true, opacity: 0.48, envMapIntensity: 1.6 }),
-      lampPole: new THREE.MeshStandardMaterial({ color: 0x1e242e, roughness: 0.36, metalness: 0.72 }),
-      lampBulb: new THREE.MeshStandardMaterial({ color: 0xffe4a8, emissive: 0xffb84d, emissiveIntensity: 1.15 }),
-      interiorLightMat: new THREE.MeshBasicMaterial({ color: 0xfff3d4 }),
+      fountainWater: new THREE.MeshPhysicalMaterial({
+        color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.55,
+        roughness: 0.06, metalness: 0.3, clearcoat: 1.0, clearcoatRoughness: 0.05,
+      }),
+      beaconCyan: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x38bdf8).multiplyScalar(2.4), toneMapped: false }),
+      // HDR Emissive Urban Neon Signs & Skyline Crowns (trigger selective UnrealBloomPass!)
+      neonCyan: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x22d3ee).multiplyScalar(2.35), toneMapped: false }),
+      neonMagenta: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xf43f8e).multiplyScalar(2.35), toneMapped: false }),
+      neonAmber: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffa828).multiplyScalar(2.25), toneMapped: false }),
+      neonEmerald: new THREE.MeshBasicMaterial({ color: new THREE.Color(0x34d399).multiplyScalar(2.2), toneMapped: false }),
+      clockFace: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfef3c7).multiplyScalar(1.6), toneMapped: false }),
+      doorFrame: new THREE.MeshPhysicalMaterial({
+        color: 0x171c25, roughness: 0.32, metalness: 0.72,
+        clearcoat: 0.75, clearcoatRoughness: 0.14,
+      }),
+      doorGlass: new THREE.MeshPhysicalMaterial({
+        color: 0x73a6bf, roughness: 0.06, metalness: 0.48,
+        clearcoat: 1.0, clearcoatRoughness: 0.04, reflectivity: 1.0,
+        transparent: true, opacity: 0.46, envMapIntensity: 1.8,
+      }),
+      lampPole: new THREE.MeshPhysicalMaterial({
+        color: 0x1c222d, roughness: 0.32, metalness: 0.78,
+        clearcoat: 0.65, clearcoatRoughness: 0.18,
+      }),
+      lampBulb: new THREE.MeshStandardMaterial({
+        color: 0xffe8b4, emissive: 0xffb84d, emissiveIntensity: 1.85, toneMapped: false,
+      }),
+      interiorLightMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff3d4).multiplyScalar(1.35), toneMapped: false }),
       foliage: new THREE.MeshStandardMaterial({ color: 0x1f3d28, roughness: 0.86 }),
       trunk: new THREE.MeshStandardMaterial({ color: 0x4a3322, roughness: 0.88 }),
     };
@@ -511,18 +557,30 @@ export class CityWorld {
     this.realisticMode = true;
     this._matOrigState = null;
 
-    // 7 distinct district architectural PBR palettes (glass towers reflect the dusk sky!)
+    // 7 distinct district architectural PBR palettes (Clear-Coated Glass Towers reflect sky & neon!)
     const palettes = [
-      ["#2d3f54", "#1b2838", 0.22, 0.62], // f0: Downtown Mirrored Blue-Silver Glass Tower
-      ["#7a3a2e", "#52251d", 0.76, 0.06], // f1: Old Whyte Warm Heritage Red Brick
-      ["#4a5058", "#2f343b", 0.48, 0.42], // f2: Industrial Corrugated Steel & Concrete
-      ["#847763", "#5e5344", 0.78, 0.05], // f3: Garneau Campus Warm Sandstone
-      ["#254852", "#173139", 0.20, 0.65], // f4: Downtown Modern Reflective Teal-Glass Tower
-      ["#4f6354", "#36453a", 0.74, 0.04], // f5: Westmount Sage Residential Stucco
-      ["#8c6239", "#634324", 0.72, 0.06], // f6: Old Whyte Ochre / Terracotta Brick
+      ["#2d3f54", "#1b2838", 0.18, 0.66, 1.0], // f0: Downtown Mirrored Clear-Coat Blue-Silver Glass Tower
+      ["#7a3a2e", "#52251d", 0.76, 0.06, 0.0], // f1: Old Whyte Warm Heritage Red Brick
+      ["#4a5058", "#2f343b", 0.44, 0.48, 0.35], // f2: Industrial Corrugated Steel & Concrete
+      ["#847763", "#5e5344", 0.78, 0.05, 0.0], // f3: Garneau Campus Warm Sandstone
+      ["#254852", "#173139", 0.16, 0.68, 1.0], // f4: Downtown Modern Clear-Coat Reflective Teal-Glass Tower
+      ["#4f6354", "#36453a", 0.74, 0.04, 0.0], // f5: Westmount Sage Residential Stucco
+      ["#8c6239", "#634324", 0.72, 0.06, 0.0], // f6: Old Whyte Ochre / Terracotta Brick
     ];
-    this.facadeMats = palettes.map(([b, a, rough, metal], i) => {
+    this.facadeMats = palettes.map(([b, a, rough, metal, cc], i) => {
       const f = makeFacadeTextures(b, a, this.seed + i * 97);
+      if (cc > 0.0) {
+        return new THREE.MeshPhysicalMaterial({
+          map: f.map,
+          bumpMap: f.bump,
+          bumpScale: 0.28,
+          roughness: rough,
+          metalness: metal,
+          clearcoat: cc,
+          clearcoatRoughness: 0.06,
+          envMapIntensity: 1.75,
+        });
+      }
       return new THREE.MeshStandardMaterial({
         map: f.map,
         bumpMap: f.bump,
@@ -1154,7 +1212,7 @@ export class CityWorld {
       }
     }
 
-    // 3. Rooftop Parapets + Mechanical Penthouse (ALL WITH SOLID COLLIDERS!)
+    // 3. Hard-Surface Stepped Rooftop Parapets + Coping Caps + Mechanical Penthouse + Ducts + Skyline Neon Crowns
     const roofY = baseY + h;
     const pH = 0.95;
     const parapets = [
@@ -1165,11 +1223,32 @@ export class CityWorld {
     ];
     for (const [px, pz, pw, pd] of parapets) {
       this._merger.addBox("parapet", px, roofY + pH / 2, pz, pw, pH, pd, 8.0);
+      // Chamfered metal coping cap trim along top of parapet
+      this._merger.addBox("metalLight", px, roofY + pH + 0.06, pz, pw + 0.14, 0.12, pd + 0.14, 6.0);
       addSolidBox(px, roofY + pH / 2, pz, pw, pH, pd, "prop");
     }
     const pentX = cx - hw * 0.2, pentZ = cz + hd * 0.22, pentW = w * 0.34, pentD = d * 0.22;
     this._merger.addBox("parapet", pentX, roofY + 1.2, pentZ, pentW, 2.4, pentD, 8.0);
+    // Hard-surface mechanical penthouse louvered cap, exhaust duct & steel mast
+    this._merger.addBox("metalDark", pentX, roofY + 2.52, pentZ, pentW + 0.32, 0.24, pentD + 0.32, 6.0);
+    this._merger.addBox("metalLight", pentX + pentW * 0.25, roofY + 2.88, pentZ, 0.72, 0.72, 0.72, 4.0);
     addSolidBox(pentX, roofY + 1.2, pentZ, pentW, 2.4, pentD, "wall");
+
+    // District-specific HDR Neon Skyline Crowns & Vertical Marquee Blades (bloom + reflect in wet streets!)
+    const neonKeys = ["neonCyan", "neonMagenta", "neonAmber", "neonEmerald"];
+    const bNeon = neonKeys[(gx * 5 + gz * 3 + (b.side > 0 ? 1 : 0)) % neonKeys.length];
+    if (b.district === "Downtown Core") {
+      // Glowing architectural crown light-strip framing top of skyscrapers!
+      this._merger.addBox(bNeon, cx, roofY + pH + 0.18, cz - hd + 0.06, w + 0.1, 0.18, 0.14, 6.0);
+      this._merger.addBox(bNeon, cx, roofY + pH + 0.18, cz + hd - 0.06, w + 0.1, 0.18, 0.14, 6.0);
+      this._merger.addBox(bNeon, cx - hw + 0.06, roofY + pH + 0.18, cz, 0.14, 0.18, d + 0.1, 6.0);
+      this._merger.addBox(bNeon, cx + hw - 0.06, roofY + pH + 0.18, cz, 0.14, 0.18, d + 0.1, 6.0);
+      // Sleek rooftop antenna mast on tall towers
+      if (floors >= 7 && !b.isSpireLandmark) {
+        this._merger.addBox("metalLight", pentX - pentW * 0.2, roofY + 5.8, pentZ, 0.18, 6.8, 0.18, 4.0);
+        this._merger.addBox("neonMagenta", pentX - pentW * 0.2, roofY + 9.3, pentZ, 0.34, 0.34, 0.34, 2.0);
+      }
+    }
 
     // Iconic Tall Downtown Glass Spire Crown (visible from anywhere in the city!)
     if (b.isSpireLandmark) {
@@ -1208,6 +1287,13 @@ export class CityWorld {
       }
 
       this._merger.addBox(b.awningKey || "awning", cx, baseY + doorH + 0.38, cz + zSign * (hd + 0.98), doorW + 2.8, 0.32, 2.1, 6.0);
+      // Hard-surface metallic canopy fascia + diagonal hanger bars + HDR Neon Storefront Sign Strip!
+      this._merger.addBox("metalDark", cx, baseY + doorH + 0.56, cz + zSign * (hd + 2.02), doorW + 2.9, 0.14, 0.14, 4.0);
+      if (b.district === "Downtown Core" || b.district === "Old Whyte" || b.district === "Garneau") {
+        // Sleek framed storefront neon bar above the entrance canopy (blooms & reflects on wet roads!)
+        this._merger.addBox("metalDark", cx, baseY + doorH + 0.92, cz + zSign * (hd + 0.18), doorW + 1.6, 0.48, 0.16, 4.0);
+        this._merger.addBox(bNeon, cx, baseY + doorH + 0.92, cz + zSign * (hd + 0.28), doorW + 1.2, 0.16, 0.08, 4.0);
+      }
       addSolidBox(cx, baseY + doorH + 0.38, cz + zSign * (hd + 0.98), doorW + 2.8, 0.32, 2.1, "prop");
 
       const doorId = zSign < 0 ? b.frontDoorId : b.backDoorId;
@@ -1256,7 +1342,7 @@ export class CityWorld {
     });
   }
 
-  // Live Realistic PBR Graphics Toggle (turns OFF wet road roughness maps, bump maps, HDR reflections & tightens streaming for Max FPS!)
+  // Live Realistic PBR Graphics Toggle (Clear Coat, Planar Reflections, Bump/Wet Maps & Streaming!)
   setRealisticMode(enabled) {
     const on = !!enabled;
     this.realisticMode = on;
@@ -1268,6 +1354,8 @@ export class CityWorld {
         this._matOrigState.set(m, {
           bumpMap: m.bumpMap || null,
           roughnessMap: m.roughnessMap || null,
+          clearcoat: m.clearcoat !== undefined ? m.clearcoat : 0.0,
+          clearcoatRoughnessMap: m.clearcoatRoughnessMap || null,
           envMapIntensity: m.envMapIntensity !== undefined ? m.envMapIntensity : 1.0,
         });
       }
@@ -1275,12 +1363,218 @@ export class CityWorld {
     for (const [m, orig] of this._matOrigState.entries()) {
       m.bumpMap = on ? orig.bumpMap : null;
       m.roughnessMap = on ? orig.roughnessMap : null;
+      if ("clearcoat" in m) {
+        m.clearcoat = on ? orig.clearcoat : 0.0;
+        m.clearcoatRoughnessMap = on ? orig.clearcoatRoughnessMap : null;
+      }
       m.envMapIntensity = on ? orig.envMapIntensity : 0.0;
       m.needsUpdate = true;
     }
+    if (this.roadReflector) this.roadReflector.visible = on;
+    if (this.riverReflector) this.riverReflector.visible = on;
     // Force immediate streaming re-check with tighter Classic radius!
     this._lastStreamX = 99999;
     this._lastStreamZ = 99999;
+  }
+
+  // ==================== TRUE REAL-TIME PLANAR REFLECTIONS (WET STREETS + RIVER VALLEY!) ====================
+  _buildPlanarReflections() {
+    // 1. Unified Multi-Avenue Wet Street Planar Reflector at y = 0.014 (strictly above 0.0 asphalt & below 0.022 dashes!)
+    //    Packs ALL major Downtown/Arterial streets into ONE planar Reflector -> ONLY 1 extra render pass for the whole city!
+    const roadGeos = [];
+    const pushRoadStrip = (cx, cz, w, d) => {
+      const g = new THREE.PlaneGeometry(w, d);
+      g.rotateX(-Math.PI / 2);
+      g.translate(cx, 0, cz);
+      roadGeos.push(g);
+    };
+    const roadW = ROAD_WIDTH - 0.8;
+    // Major East-West Avenues (104 Ave iz=1, Jasper Ave iz=2, 87 Ave iz=5)
+    for (const iz of [1, 2, 5]) {
+      pushRoadStrip(0, -HALF_CITY + iz * BLOCK_PITCH, HALF_CITY * 2 - 20, roadW);
+    }
+    // Major North-South Streets (107 St ix=1, 104 St ix=3, 100 St ix=5) — split cleanly north & south of the River Valley!
+    for (const ix of [1, 3, 5]) {
+      const rx = -HALF_CITY + ix * BLOCK_PITCH;
+      const rz = getRiverZ(rx);
+      const northEnd = rz - 40.0;
+      const northLen = northEnd - (-HALF_CITY + 10);
+      if (northLen > 10) pushRoadStrip(rx, (-HALF_CITY + 10 + northEnd) * 0.5, roadW, northLen);
+      const southStart = rz + 40.0;
+      const southLen = (HALF_CITY - 10) - southStart;
+      if (southLen > 10) pushRoadStrip(rx, (southStart + HALF_CITY - 10) * 0.5, roadW, southLen);
+    }
+    const mergedRoadGeo = mergeGeometries(roadGeos, false);
+    for (const g of roadGeos) g.dispose();
+
+    const wetRoadShader = {
+      name: "NightfallWetRoadReflector",
+      uniforms: {
+        color: { value: null },
+        tDiffuse: { value: null },
+        textureMatrix: { value: null },
+      },
+      vertexShader: /* glsl */ `
+        uniform mat4 textureMatrix;
+        varying vec4 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = textureMatrix * vec4( position, 1.0 );
+          vec4 wp = modelMatrix * vec4( position, 1.0 );
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 color;
+        uniform sampler2D tDiffuse;
+        varying vec4 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 base = texture2DProj( tDiffuse, vUv );
+          // Smooth multi-scale rain-slicked puddle pattern across streets!
+          float p1 = sin(vWorldPos.x * 0.09 + sin(vWorldPos.z * 0.07)) * cos(vWorldPos.z * 0.11);
+          float p2 = sin(vWorldPos.x * 0.23 - vWorldPos.z * 0.19) * 0.5;
+          float puddle = smoothstep(-0.22, 0.45, p1 + p2);
+          // Physical Fresnel boost at street-level grazing angles!
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 2.0);
+          float alpha = clamp(mix(0.11, 0.42, puddle) + fresnel * 0.24, 0.08, 0.58);
+          gl_FragColor = vec4( base.rgb * color, alpha );
+        }
+      `,
+    };
+
+    this.roadReflector = new Reflector(mergedRoadGeo, {
+      clipBias: 0.004,
+      textureWidth: 512,
+      textureHeight: 512,
+      color: 0xaab8cf,
+      shader: wetRoadShader,
+    });
+    this.roadReflector.position.y = 0.014;
+    this.roadReflector.material.transparent = true;
+    this.roadReflector.material.depthWrite = false;
+    this.roadReflector.renderOrder = 1;
+    this.root.add(this.roadReflector);
+
+    // 2. Curved River Valley Water Planar Reflector at y = 0.128 (mirrors bridges, dusk sky & glowing skyline!)
+    const segs = 32;
+    const riverW = 25.2;
+    const rPos = [];
+    const rUv = [];
+    const rIdx = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const x = -HALF_CITY + t * (HALF_CITY * 2);
+      const rz = getRiverZ(x);
+      rPos.push(x, 0, rz - riverW * 0.5);
+      rUv.push(t, 0);
+      rPos.push(x, 0, rz + riverW * 0.5);
+      rUv.push(t, 1);
+      if (i < segs) {
+        const a = i * 2;
+        rIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+    }
+    const riverGeo = new THREE.BufferGeometry();
+    riverGeo.setAttribute("position", new THREE.Float32BufferAttribute(rPos, 3));
+    riverGeo.setAttribute("uv", new THREE.Float32BufferAttribute(rUv, 2));
+    riverGeo.setIndex(rIdx);
+    riverGeo.computeVertexNormals();
+    // Flip winding so normal points strictly +Y (required by Reflector mirror math!)
+    const normAttr = riverGeo.getAttribute("normal");
+    if (normAttr.getY(0) < 0) {
+      for (let i = 0; i < rIdx.length; i += 3) {
+        const tmp = rIdx[i + 1]; rIdx[i + 1] = rIdx[i + 2]; rIdx[i + 2] = tmp;
+      }
+      riverGeo.setIndex(rIdx);
+      riverGeo.computeVertexNormals();
+    }
+
+    const riverWaterShader = {
+      name: "NightfallRiverReflector",
+      uniforms: {
+        color: { value: null },
+        tDiffuse: { value: null },
+        textureMatrix: { value: null },
+        uTime: { value: 0.0 },
+      },
+      vertexShader: /* glsl */ `
+        uniform mat4 textureMatrix;
+        varying vec4 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = textureMatrix * vec4( position, 1.0 );
+          vec4 wp = modelMatrix * vec4( position, 1.0 );
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 color;
+        uniform sampler2D tDiffuse;
+        uniform float uTime;
+        varying vec4 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 uv = vUv;
+          // Gentle animated water ripples in mirror reflection!
+          float rip = sin(vWorldPos.x * 0.45 + uTime * 2.1) * cos(vWorldPos.z * 0.55 - uTime * 1.6);
+          uv.x += rip * 0.018 * uv.w;
+          uv.y += cos(vWorldPos.z * 0.42 + uTime * 1.8) * 0.014 * uv.w;
+          vec4 base = texture2DProj( tDiffuse, uv );
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 1.6);
+          float alpha = clamp(0.46 + fresnel * 0.38, 0.44, 0.84);
+          gl_FragColor = vec4( base.rgb * color, alpha );
+        }
+      `,
+    };
+
+    this.riverReflector = new Reflector(riverGeo, {
+      clipBias: 0.004,
+      textureWidth: 512,
+      textureHeight: 512,
+      color: 0x7cb0d8,
+      shader: riverWaterShader,
+    });
+    this.riverReflector.position.y = 0.128;
+    this.riverReflector.material.transparent = true;
+    this.riverReflector.material.depthWrite = false;
+    this.riverReflector.renderOrder = 2;
+    this.root.add(this.riverReflector);
+
+    // Prevent Reflector A from rendering Reflector B (eliminates nested reflection work!)
+    const wrapNoCross = (selfRef, otherRef) => {
+      const origOnBefore = selfRef.onBeforeRender;
+      selfRef.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
+        const prevVis = otherRef.visible;
+        otherRef.visible = false;
+        origOnBefore.call(this, renderer, scene, camera, geometry, material, group);
+        otherRef.visible = prevVis;
+      };
+    };
+    wrapNoCross(this.roadReflector, this.riverReflector);
+    wrapNoCross(this.riverReflector, this.roadReflector);
+  }
+
+  updatePlanarReflections(elapsedSec) {
+    if (this.riverReflector && this.riverReflector.visible && this.riverReflector.material?.uniforms?.uTime) {
+      this.riverReflector.material.uniforms.uTime.value = elapsedSec;
+    }
+  }
+
+  disposeReflectors() {
+    for (const ref of [this.roadReflector, this.riverReflector]) {
+      if (!ref) continue;
+      try {
+        if (typeof ref.dispose === "function") ref.dispose();
+        if (ref.geometry) ref.geometry.dispose();
+      } catch (_) {}
+    }
+    this.roadReflector = null;
+    this.riverReflector = null;
   }
 
   // Only re-check streaming when player actually moves >10m (tight radius cuts interior draw calls 70%+!)
@@ -1537,23 +1831,31 @@ export class CityWorld {
     }
     this.lampPositions = poles.map((p) => ({ x: p.x, y: 6.2, z: p.z }));
 
-    const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.14, 6.2, 6), this.mats.lampPole, poles.length);
-    const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.12, 0.12), this.mats.lampPole, poles.length);
-    const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.6, 0.18, 0.42), this.mats.lampBulb, poles.length);
+    const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.085, 0.135, 6.2, 8), this.mats.lampPole, poles.length);
+    const collarInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.28, 0.42, 8), this.mats.lampPole, poles.length);
+    const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.25, 0.11, 0.14), this.mats.lampPole, poles.length);
+    const hoodInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.76, 0.12, 0.48), this.mats.metalLight, poles.length);
+    const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.58, 0.12, 0.36), this.mats.lampBulb, poles.length);
     const dummy = new THREE.Object3D();
     poles.forEach((p, i) => {
       dummy.position.set(p.x, SIDEWALK_H + 3.1, p.z);
       dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
       poleInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(p.x, SIDEWALK_H + 6.18, p.z); dummy.updateMatrix();
+      dummy.position.set(p.x, SIDEWALK_H + 0.21, p.z); dummy.updateMatrix();
+      collarInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(p.x, SIDEWALK_H + 6.22, p.z); dummy.updateMatrix();
       armInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(p.x, SIDEWALK_H + 6.08, p.z); dummy.updateMatrix();
+      dummy.position.set(p.x, SIDEWALK_H + 6.16, p.z); dummy.updateMatrix();
+      hoodInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(p.x, SIDEWALK_H + 6.06, p.z); dummy.updateMatrix();
       bulbInst.setMatrixAt(i, dummy.matrix);
     });
     poleInst.matrixAutoUpdate = false;
+    collarInst.matrixAutoUpdate = false;
     armInst.matrixAutoUpdate = false;
+    hoodInst.matrixAutoUpdate = false;
     bulbInst.matrixAutoUpdate = false;
-    this.root.add(poleInst, armInst, bulbInst);
+    this.root.add(poleInst, collarInst, armInst, hoodInst, bulbInst);
   }
 
   _buildLampLightPool() {
