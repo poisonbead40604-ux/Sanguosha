@@ -143,6 +143,13 @@ class BotBrain:
     career_sus: dict[str, float] = field(default_factory=dict)
     sus_reasons: dict[str, str] = field(default_factory=dict)               # pid -> human-readable reason!
 
+    # Persistent human-like social trust & manipulability across ALL meetings!
+    trust: dict[str, float] = field(default_factory=dict)                   # pid -> -50..+90 persistent social trust
+    marinate_sec: dict[str, float] = field(default_factory=dict)            # pid -> cumulative safe time spent near bot without killing!
+    defended_by: dict[str, int] = field(default_factory=dict)               # pid -> times they defended/vouched for this bot
+    vouched_for: set[str] = field(default_factory=set)                      # pids this bot previously vouched for (lingering "still clear" bias!)
+    saw_own_doppelganger: tuple[str, float] | None = None                   # (room, ts) if bot literally saw someone disguised as THEM!
+
     # Meeting state
     spoke_count: int = 0
     next_speak_at: float = 0.0
@@ -255,14 +262,43 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
         perc_name = perc_p.name
         o_room = get_room_at(other.x, other.y)
 
-        if seen_directly and dist <= 230.0:
+        # CRITICAL: If this bot literally sees someone wearing THIS BOT'S OWN SKIN,
+        # they immediately recognize a Shapeshifter — NEVER mistake it for themselves!
+        if perc_id == bot.id:
+            if seen_directly:
+                b.saw_own_doppelganger = (o_room, now)
+                b.ss_suspected = True
+            continue
+
+        if seen_directly and dist <= 235.0:
             bt = b.buddy_time.get(perc_id)
             if bt and (now - bt[2]) < 4.5:
-                bt[0] = min(25.0, bt[0] + dt)
+                bt[0] = min(30.0, bt[0] + dt)
                 bt[1] = o_room
                 bt[2] = now
             else:
                 b.buddy_time[perc_id] = [dt, o_room, now]
+
+            # MARINATION / HUMAN TRUST: Staying next to a bot for a long time without killing them
+            # steadily builds genuine trust ("they had every chance to kill me and didn't!")
+            if bot.role == "crewmate":
+                # Extra trust gain if they are alone together (classic Among Us marination!)
+                alone_with = not any(
+                    o2.id not in (bot.id, other.id) and o2.alive and not o2.in_vent
+                    and math.hypot(o2.x - bot.x, o2.y - bot.y) <= 280.0
+                    for o2 in room_obj.players
+                )
+                gain = dt * (1.55 if alone_with else 0.90)
+                prev_m = b.marinate_sec.get(perc_id, 0.0)
+                new_m = min(45.0, prev_m + gain)
+                b.marinate_sec[perc_id] = new_m
+                # Convert sustained safe proximity (>3.5s) into persistent social trust (up to +58!)
+                if new_m >= 3.5:
+                    cur_t = b.trust.get(perc_id, 0.0)
+                    if cur_t < 58.0:
+                        b.trust[perc_id] = min(58.0, cur_t + gain * 2.1)
+                if new_m >= 12.0:
+                    b.vouched_for.add(perc_id)
 
         if room_obj.config.get("visual_tasks", True) and other.visual_task_active and seen_directly:
             if perc_id not in b.hard_cleared:
@@ -325,6 +361,17 @@ def notify_bots_of_event(room_obj: Any, actor: Any, kind: str, x: float, y: floa
             continue
 
         b: BotBrain = bot.brain
+        # NEVER record a crime sighting accusing YOURSELF if an impostor shapeshifted into you!
+        if perc_id == bot.id:
+            b.saw_own_doppelganger = (ev_room, now)
+            b.ss_suspected = True
+            if bot.role == "crewmate" and kind == "kill" and d < 240.0:
+                bot.watching_cams = False
+                b.pause_until = 0.0
+                b.goal_kind = "report"
+                b.goal_data = {"x": x, "y": y}
+                b.path = find_path(bot.x, bot.y, x, y)
+            continue
         b.sightings.append(Sighting(perc_id, perc_p.name, ev_room, now, kind, extra if not saw_cam else f"{extra}|cams"))
         if bot.role == "crewmate" and kind in ("kill", "vent", "shift"):
             bot.watching_cams = False
@@ -718,6 +765,16 @@ def init_bots_for_meeting(room_obj: Any, now: float):
             p.id: round(max(-35.0, min(35.0, b.career_sus.get(p.id, 0.0) * 0.32)), 1)
             for p in living if p.id != bot.id
         }
+        # Apply persistent human-like social trust, marination & previous vouches!
+        # ("part of their brain still says you're clear" & players who defended/marinated them earn loyalty!)
+        for pid in list(b.suspicion.keys()):
+            t_score = b.trust.get(pid, 0.0)
+            if t_score > 0.0:
+                b.suspicion[pid] -= min(46.0, t_score * 0.68)
+            if pid in b.vouched_for:
+                b.suspicion[pid] -= 20.0
+            if b.defended_by.get(pid, 0) > 0:
+                b.suspicion[pid] -= min(30.0, b.defended_by[pid] * 14.0)
 
         real_room = b.own_history[-1][0] if b.own_history else get_room_at(bot.x, bot.y)
         b.claimed_alibi_room = real_room
@@ -737,13 +794,20 @@ def init_bots_for_meeting(room_obj: Any, now: float):
             age = now - s.ts
             sr = _zh_room(s.room) if zh else _short_room(s.room)
             if s.kind == "kill" and age < 90.0:
-                b.suspicion[s.perceived_id] += 110.0
+                # Hard red-handed proof breaks marination/trust!
+                b.trust[s.perceived_id] = min(b.trust.get(s.perceived_id, 0.0), -25.0)
+                b.vouched_for.discard(s.perceived_id)
+                b.suspicion[s.perceived_id] += 115.0
                 b.sus_reasons[s.perceived_id] = f"看到你在{sr}刀人" if zh else f"literally saw u kill in {sr}"
             elif s.kind == "vent" and age < 90.0:
-                b.suspicion[s.perceived_id] += 100.0
+                b.trust[s.perceived_id] = min(b.trust.get(s.perceived_id, 0.0), -20.0)
+                b.vouched_for.discard(s.perceived_id)
+                b.suspicion[s.perceived_id] += 105.0
                 b.sus_reasons[s.perceived_id] = f"看到你在{sr}钻管道" if zh else f"saw u vent in {sr}"
             elif s.kind == "shift" and age < 90.0:
-                b.suspicion[s.perceived_id] += 110.0
+                b.trust[s.perceived_id] = min(b.trust.get(s.perceived_id, 0.0), -25.0)
+                b.vouched_for.discard(s.perceived_id)
+                b.suspicion[s.perceived_id] += 115.0
                 b.sus_reasons[s.perceived_id] = f"看到你在{sr}变形" if zh else f"caught u shapeshifting in {sr}"
             elif body_room and age < 26.0:
                 if s.room == body_room:
@@ -759,6 +823,7 @@ def init_bots_for_meeting(room_obj: Any, now: float):
             if pid in b.suspicion and sec_tog >= 3.5 and (now - bts) < 20.0:
                 if body_room and broom != body_room and broom not in ROOM_NEIGHBORS.get(body_room, set()):
                     b.suspicion[pid] -= 44.0
+                    b.vouched_for.add(pid)
 
         for pid, sc in b.suspicion.items():
             if sc > 18.0:
@@ -860,7 +925,17 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
                 f"{br} body, where was everybody at?",
             ])
 
-        crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
+        # FIRST: If the reporter literally saw a Shapeshifter disguised as THEMSELVES, call out the SS immediately (NEVER vote self!)
+        if b.saw_own_doppelganger and (now - b.saw_own_doppelganger[1]) < 75.0:
+            dr = _short_room(b.saw_own_doppelganger[0])
+            b.ss_suspected = True
+            return _pick_fresh(m, [
+                f"WAIT body in {br} — someone literally shapeshifted into ME in {dr}!! dont vote me its a shapeshifter",
+                f"yo heads up there is a shapeshifter disguised as ME! saw fake me in {dr}, body is in {br}",
+                f"found {vn} in {br} and theres 100% an ss framing me, literally saw my own clone in {dr}",
+            ])
+
+        crime = next((s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
         if crime:
             cn, cr = crime.perceived_name.lower(), _short_room(crime.room)
             via = " on cams" if "cams" in crime.extra else ""
@@ -882,7 +957,7 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
             ])
 
         if body_room:
-            near_s = next((s for s in reversed(b.sightings) if s.kind == "seen" and (now - s.ts) < 25.0 and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), None)
+            near_s = next((s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind == "seen" and (now - s.ts) < 25.0 and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), None)
             if near_s:
                 pn, pr = near_s.perceived_name.lower(), _short_room(near_s.room)
                 m["last_accuser_by_target"][near_s.perceived_id] = (bot.id, f"saw u around {pr} right before finding the body in {br}")
@@ -899,7 +974,15 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
         return _pick_fresh(m, ["called button, anyone got info?", "emergency — just wanted to check where everyone is"])
 
     if bot.role == "crewmate" and b.spoke_count == 0:
-        crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
+        if b.saw_own_doppelganger and (now - b.saw_own_doppelganger[1]) < 75.0:
+            dr = _short_room(b.saw_own_doppelganger[0])
+            b.ss_suspected = True
+            return _pick_fresh(m, [
+                f"yo wait someone shifted into ME in {dr}!! if anyone saw me near {br} it was 100% shapeshifter",
+                f"heads up i just saw a clone of myself in {dr}, theres a shapeshifter framing me",
+            ])
+
+        crime = next((s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
         if crime:
             cn, cr = crime.perceived_name.lower(), _short_room(crime.room)
             via = " on cams" if "cams" in crime.extra else ""
@@ -910,28 +993,61 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
                 return _pick_fresh(m, [f"hold on {cn} vented in {cr}{via}!", f"saw {cn} jump in a vent in {cr}{via}"])
             return _pick_fresh(m, [f"yo i caught {cn} shapeshifting in {cr}{via}", f"{cn} literally shifted in {cr}{via}, vote {cn}"])
 
-        for pid, (sec_tog, broom, bts) in b.buddy_time.items():
-            if sec_tog >= 3.5 and (now - bts) < 20.0 and pid in m.get("accused_ids", set()):
-                p_obj = room_obj.get_player(pid)
-                if p_obj and p_obj.alive and body_room and broom != body_room:
-                    b.ss_suspected = True
-                    pn, brm = p_obj.name.lower(), _short_room(broom)
-                    return _pick_fresh(m, [
-                        f"wait pause {pn} was literally with me in {brm}, gotta be shapeshifter",
-                        f"nah hold up {pn} never left {brm} with me, could be ss",
-                    ])
+        # Proactively defend someone accused if we trust them (marinated / they defended us / we vouched for them)!
+        for pid in m.get("accused_ids", set()):
+            if pid == bot.id:
+                continue
+            p_obj = room_obj.get_player(pid)
+            if not p_obj or not p_obj.alive:
+                continue
+            pn = p_obj.name.lower()
+            bt = b.buddy_time.get(pid)
+            if bt and bt[0] >= 3.5 and (now - bt[2]) < 20.0 and body_room and bt[1] != body_room:
+                b.ss_suspected = True
+                b.vouched_for.add(pid)
+                brm = _short_room(bt[1])
+                return _pick_fresh(m, [
+                    f"wait pause {pn} was literally with me in {brm}, gotta be shapeshifter",
+                    f"nah hold up {pn} never left {brm} with me, could be ss",
+                ])
+            if b.marinate_sec.get(pid, 0.0) >= 10.0 and b.suspicion.get(pid, 0.0) < 65.0:
+                b.vouched_for.add(pid)
+                return _pick_fresh(m, [
+                    f"wait nah i dont think its {pn}, they walked with me forever and never killed me",
+                    f"honestly {pn} had like 5 chances to kill me earlier and didnt, im vouching for {pn}",
+                ])
+            if (b.defended_by.get(pid, 0) >= 1 or pid in b.vouched_for) and b.suspicion.get(pid, 0.0) < 60.0:
+                return _pick_fresh(m, [
+                    f"idk guys {pn} had my back earlier, part of me still thinks {pn} is clear",
+                    f"hold on im siding with {pn} here, i already vouched for them and they seem safe",
+                ])
+
+        # Proactively mention someone who marinated us safely!
+        marinated_bud = next(
+            (pid for pid, sec in b.marinate_sec.items() if sec >= 11.0 and pid != bot.id and b.suspicion.get(pid, 0.0) < 15.0 and room_obj.get_player(pid) and room_obj.get_player(pid).alive),
+            None,
+        )
+        if marinated_bud and random.random() < 0.35:
+            p_obj = room_obj.get_player(marinated_bud)
+            pn = p_obj.name.lower()
+            b.vouched_for.add(marinated_bud)
+            return _pick_fresh(m, [
+                f"fyi {pn} stayed right by me forever and never killed me so i trust {pn}",
+                f"pretty sure {pn} is safe ngl, we walked around together so long and they didnt touch me",
+            ])
 
         for pid in b.hard_cleared:
             p_obj = room_obj.get_player(pid)
             if p_obj and p_obj.alive and random.random() < 0.42:
                 pn = p_obj.name.lower()
+                b.vouched_for.add(pid)
                 return _pick_fresh(m, [
                     f"fyi {pn} did a visual task in front of me so {pn} is hard clear",
                     f"i can vouch for {pn}, watched them do a visual earlier",
                 ])
 
         my_r, my_t = _short_room(b.claimed_alibi_room), _short_task(b.claimed_alibi_room)
-        recent_seen = [s for s in reversed(b.sightings) if s.kind in ("seen", "cams_seen") and (now - s.ts) < 35.0]
+        recent_seen = [s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind in ("seen", "cams_seen") and (now - s.ts) < 35.0]
         if recent_seen:
             pick = next((s for s in recent_seen if body_room and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), recent_seen[0])
             pn, pr = pick.perceived_name.lower(), _short_room(pick.room)
@@ -1006,7 +1122,11 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
                 m["last_accuser_by_target"][sg.id] = (bot.id, f"感觉刚才看到{sg.name}从{br}那边走出去")
                 return _pick_fresh(m, [f"尸体在{br}，刚好像看到{sg.name}从那边跑过去", f"在{br}发现{vn}，{sg.name}刚才离得很近"])
             return _pick_fresh(m, [f"尸体在{br}，附近有人吗", f"在{br}找到{vn}的尸体，大家报下位置"])
-        crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
+        if b.saw_own_doppelganger and (now - b.saw_own_doppelganger[1]) < 75.0:
+            dr = _zh_room(b.saw_own_doppelganger[0])
+            b.ss_suspected = True
+            return _pick_fresh(m, [f"等等有变形者变我的样子了！！刚在{dr}看到假冒我的人，尸体在{br}，千万别投错我！"])
+        crime = next((s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
         if crime:
             cn, cr = crime.perceived_name, _zh_room(crime.room)
             via = "监控里看到" if "cams" in crime.extra else "亲眼看到"
@@ -1017,7 +1137,7 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
                 return _pick_fresh(m, [f"{cn}刚在{cr}钻管道了！我{via}的，直接投", f"投{cn}，他刚才在{cr}跳管道"])
             return _pick_fresh(m, [f"看到{cn}在{cr}变形了！直接投{cn}"])
         if body_room:
-            near_s = next((s for s in reversed(b.sightings) if s.kind == "seen" and (now - s.ts) < 25.0 and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), None)
+            near_s = next((s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind == "seen" and (now - s.ts) < 25.0 and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), None)
             if near_s:
                 pn, pr = near_s.perceived_name, _zh_room(near_s.room)
                 m["last_accuser_by_target"][near_s.perceived_id] = (bot.id, f"发现尸体前看到你在{pr}附近")
@@ -1026,19 +1146,31 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
         return _pick_fresh(m, ["按铃了，大家对下位置吧", "开会了，有人有线索吗"])
 
     if bot.role == "crewmate" and b.spoke_count == 0:
-        crime = next((s for s in reversed(b.sightings) if s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
+        if b.saw_own_doppelganger and (now - b.saw_own_doppelganger[1]) < 75.0:
+            dr = _zh_room(b.saw_own_doppelganger[0])
+            b.ss_suspected = True
+            return _pick_fresh(m, [f"注意有变形者伪装成我！刚在{dr}撞见另一个我，别被骗了"])
+        crime = next((s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind in ("kill", "vent", "shift") and (now - s.ts) < 75.0), None)
         if crime:
             cn, cr = crime.perceived_name, _zh_room(crime.room)
             m["last_accuser_by_target"][crime.perceived_id] = (bot.id, b.sus_reasons.get(crime.perceived_id, f"在{cr}看到你"))
             if crime.kind == "kill": return _pick_fresh(m, [f"就是{cn}，我刚看到他在{cr}刀人"])
             if crime.kind == "vent": return _pick_fresh(m, [f"{cn}在{cr}钻管道了，快投他"])
             return _pick_fresh(m, [f"抓到{cn}在{cr}变形！"])
+        for pid in m.get("accused_ids", set()):
+            if pid == bot.id:
+                continue
+            p_obj = room_obj.get_player(pid)
+            if p_obj and p_obj.alive and (b.marinate_sec.get(pid, 0.0) >= 10.0 or b.defended_by.get(pid, 0) >= 1 or pid in b.vouched_for) and b.suspicion.get(pid, 0.0) < 60.0:
+                b.vouched_for.add(pid)
+                return _pick_fresh(m, [f"等等我觉得{p_obj.name}挺安全的，跟我待了那么久都没刀我，我保{p_obj.name}", f"先别投{p_obj.name}，之前他帮过我我还是信他"])
         for pid in b.hard_cleared:
             p_obj = room_obj.get_player(pid)
             if p_obj and p_obj.alive and random.random() < 0.42:
+                b.vouched_for.add(pid)
                 return _pick_fresh(m, [f"保一下{p_obj.name}，刚看他做了可视化任务", f"{p_obj.name}是铁好人，亲眼看他做完扫描/打陨石"])
         my_r, my_t = _zh_room(b.claimed_alibi_room), _zh_task(b.claimed_alibi_room)
-        recent_seen = [s for s in reversed(b.sightings) if s.kind in ("seen", "cams_seen") and (now - s.ts) < 35.0]
+        recent_seen = [s for s in reversed(b.sightings) if s.perceived_id != bot.id and s.kind in ("seen", "cams_seen") and (now - s.ts) < 35.0]
         if recent_seen:
             pick = next((s for s in recent_seen if body_room and (s.room == body_room or s.room in ROOM_NEIGHBORS.get(body_room, set()))), recent_seen[0])
             pn, pr = pick.perceived_name, _zh_room(pick.room)
@@ -1136,9 +1268,13 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
     ev_lying = any(w in low for w in ("lying", "liar", "wasnt in", "wasn't in", "not in ", "cap", "capping", "never saw", "trick", "tricking", "说谎", "撒谎", "没在", "骗人"))
 
     is_visual_clear = any(w in low for w in ("scanned", "medbay scan", "medscan", "asteroids", "did shields", "visual", "扫描", "打陨石", "开护盾", "可视化"))
-    is_vouch = is_visual_clear or any(w in low for w in ("safe", "clear", "vouch", "innocent", "hard clear", "with me", "w me", "was with", "good", "好人", "清白", "保", "和我一起"))
+    is_vouch = is_visual_clear or any(w in low for w in (
+        "safe", "clear", "vouch", "innocent", "hard clear", "with me", "w me", "was with", "good",
+        "dont vote", "don't vote", "leave ", "trust ", "not ", "didnt do it", "didn't do it", "defend", "back up",
+        "好人", "清白", "保", "和我一起", "别投", "信", "不是他",
+    ))
     is_self_alibi = any(w in low for w in ("i was", "i'm in", "im in", "been in", "doing ", "my task", "not me", "im crew", "i'm crew", "我在", "我刚在", "不是我", "我是好人", "我是船员"))
-    is_accuse = (not is_self_confess) and bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
+    is_accuse = (not is_self_confess) and (not (is_vouch and not any(w in low for w in ("killed", "vented", "shifted", "faked", "lying", "sus")))) and bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
         w in low for w in ("sus", "vote ", "eject", "impostor", "imposter", "imp", "did it", "its ", "it's ", "可疑", "投", "内鬼", "狼")
     ))
     is_why = any(w in low for w in ("why", "proof", "evidence", "how do u know", "how do you know", "explain", "为什么", "证据", "实锤", "凭什么"))
@@ -1195,21 +1331,92 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             m.setdefault("accused_ids", set()).add(t.id)
             m.setdefault("last_accuser_by_target", {})[t.id] = (speaker.id, text[:60])
 
-    # Bots don't over-react to other bots' routine remarks; still update suspicion on bot hard-evidence!
+    # Bots don't over-react to other bots' routine remarks; still update suspicion on bot hard-evidence,
+    # AND let loyal/marinated/vouching bots push back when someone they trust gets accused!
     living_bots = [p for p in room_obj.players if p.alive and p.is_bot and p.id != speaker.id]
     if speaker.is_bot:
+        defended_pairs = m.setdefault("bot_defended_pairs", set())
+        best_defender = None  # (loyalty_score, bot, target)
         for bot in living_bots:
             b: BotBrain = bot.brain
             if info["is_accuse"] and targets:
                 for t in targets:
                     if t.id in b.suspicion and t.id not in b.hard_cleared:
                         bump = 46.0 if ev_type in ("kill", "vent", "shift") else 16.0
+                        # Lingering vouch/marination/defense bias softens accusations from others
+                        t_trust = b.trust.get(t.id, 0.0)
+                        t_vouched = t.id in b.vouched_for
+                        t_def = b.defended_by.get(t.id, 0)
+                        t_mar = b.marinate_sec.get(t.id, 0.0)
+                        if t_vouched or t_trust >= 20.0 or t_def >= 1 or t_mar >= 10.0:
+                            bump *= 0.38 if ev_type not in ("kill", "vent", "shift") else 0.62
                         b.suspicion[t.id] += bump
                         b.sus_reasons.setdefault(t.id, f"{sp_nm}说你{ev_type or '可疑'}" if zh else f"{sp_nm} called u out")
+
+                        # Check if this crewmate bot wants to jump in and defend t in live chat
+                        if (
+                            bot.role == "crewmate"
+                            and t.id != bot.id
+                            and (bot.id, t.id) not in defended_pairs
+                            and not any(s.perceived_id == t.id and s.kind in ("kill", "vent", "shift") for s in b.sightings)
+                        ):
+                            loyalty = t_trust + (18.0 if t_vouched else 0.0) + t_def * 18.0 + min(22.0, t_mar * 1.1)
+                            if loyalty >= 26.0 and (best_defender is None or loyalty > best_defender[0]):
+                                best_defender = (loyalty, bot, t)
             elif info["is_vouch"] and targets and not info["is_accuse"]:
                 for t in targets:
-                    if t.id in b.suspicion:
+                    if t.id == bot.id and speaker.id != bot.id:
+                        b.defended_by[speaker.id] = b.defended_by.get(speaker.id, 0) + 1
+                        b.trust[speaker.id] = min(75.0, b.trust.get(speaker.id, 0.0) + 16.0)
+                        b.vouched_for.add(speaker.id)
+                    elif t.id in b.suspicion:
                         b.suspicion[t.id] -= 32.0 if info["is_visual_clear"] else 18.0
+
+        if best_defender is not None:
+            _, def_bot, t = best_defender
+            db: BotBrain = def_bot.brain
+            defended_pairs.add((def_bot.id, t.id))
+            db.vouched_for.add(t.id)
+            tnm = t.name if zh else t.name.lower()
+            t_mar = db.marinate_sec.get(t.id, 0.0)
+            t_def = db.defended_by.get(t.id, 0)
+            if t_def >= 1:
+                rep = (
+                    _pick_fresh(m, [
+                        f"等等{sp_nm}，我不觉得是{tnm}，之前{tnm}还帮我说话，我直觉他还是好人",
+                        f"别急着投{tnm}啊{sp_nm}，{tnm}一直站我这边，我还是偏信{tnm}",
+                    ])
+                    if zh else
+                    _pick_fresh(m, [
+                        f"hold up {sp_nm} i really dont think its {tnm}, they had my back earlier and part of me still trusts them",
+                        f"nah chill {sp_nm} im defending {tnm} here, they stood up for me before i think theyre clear",
+                    ])
+                )
+            elif t_mar >= 10.0:
+                rep = (
+                    _pick_fresh(m, [
+                        f"等等{sp_nm}，{tnm}跟我一起走了好久都没刀我，我真觉得{tnm}是好人",
+                        f"别投{tnm}吧{sp_nm}，刚才我俩独处那么久他要动手早动了",
+                    ])
+                    if zh else
+                    _pick_fresh(m, [
+                        f"wait {sp_nm} i dont buy it, {tnm} stayed with me forever and never killed me",
+                        f"nah dont vote {tnm} {sp_nm}, they had like 5 chances to kill me earlier and didnt",
+                    ])
+                )
+            else:
+                rep = (
+                    _pick_fresh(m, [
+                        f"等等{sp_nm}，我之前保过{tnm}，我心里还是觉得{tnm}更像好人",
+                        f"确定吗{sp_nm}？我挺信{tnm}的，会不会是变形者嫁祸的？",
+                    ])
+                    if zh else
+                    _pick_fresh(m, [
+                        f"wait {sp_nm} u sure? i vouched for {tnm} earlier and i still feel like theyre safe",
+                        f"hold on {sp_nm} i trust {tnm}, could that have been a shapeshifter framing them?",
+                    ])
+                )
+            _queue_reply(def_bot, now, rep, 0.85, 1.65)
         return
 
     # ================= HUMAN SPOKE -> LISTEN CAREFULLY & ALWAYS RESPOND TO THE PLAYER! =================
@@ -1437,9 +1644,18 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                 None,
             )
 
-            # Weight YOUR evidence heavily so bots genuinely act on real proof!
+            # Weight YOUR evidence heavily — AND if this bot trusts YOU (from marinating or defending them!),
+            # they are MUCH easier to sway / manipulate into voting whoever you push!!
             if bot.role == "crewmate":
-                cred = 1.15 if speaker.id in b.hard_cleared else 0.95
+                trust_bonus = 1.0 + max(-0.2, min(0.55, b.trust.get(speaker.id, 0.0) / 85.0))
+                if speaker.id in b.vouched_for:
+                    trust_bonus += 0.15
+                if b.defended_by.get(speaker.id, 0) > 0:
+                    trust_bonus += 0.15
+                cred = (1.18 if speaker.id in b.hard_cleared else 0.95) * trust_bonus
+                # If this bot strongly trusts/marinated the TARGET instead, they resist voting the target!
+                if b.trust.get(target.id, 0.0) >= 32.0 or target.id in b.vouched_for:
+                    cred *= 0.55
                 if strong_ev:
                     delta = 64.0 * cred
                 elif med_ev:
@@ -1530,32 +1746,60 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             replies_sent += 1
         return
 
-    # --- 2. HUMAN VOUCHED / HARD-CLEARED SOMEONE ("luna scanned in medbay", "i was with orbit") ---
+    # --- 2. HUMAN VOUCHED / DEFENDED / CLEARED SOMEONE ("dont vote luna", "luna is safe", "i was with orbit") ---
     if info["is_vouch"] and targets and not info["is_accuse"]:
         t = targets[0]
         tn = t.name if zh else t.name.lower()
+        was_under_heat = t.id in m.get("accused_ids", set())
         for bot in living_bots:
             b: BotBrain = bot.brain
             if t.id in b.suspicion:
-                b.suspicion[t.id] -= 80.0 if info["is_visual_clear"] else 34.0
+                trust_mult = 1.0 + max(0.0, min(0.45, b.trust.get(speaker.id, 0.0) / 90.0))
+                b.suspicion[t.id] -= (80.0 if info["is_visual_clear"] else 36.0) * trust_mult
                 if info["is_visual_clear"]:
                     b.hard_cleared.add(t.id)
+        # RECIPROCAL HUMAN MANIPULATION: Defending a bot makes them LOYAL to you on this & future votes!
+        if t.is_bot and t.alive:
+            tb: BotBrain = t.brain
+            tb.defended_by[speaker.id] = tb.defended_by.get(speaker.id, 0) + 1
+            gain = 38.0 if was_under_heat else 26.0
+            tb.trust[speaker.id] = min(90.0, tb.trust.get(speaker.id, 0.0) + gain)
+            tb.vouched_for.add(speaker.id)
+            if speaker.id in tb.suspicion:
+                tb.suspicion[speaker.id] -= 34.0
         # If human claimed "i was with <bot>", THAT SPECIFIC BOT checks their memory!
         if t.is_bot and any(w in info["low"] for w in ("with", "w ", "together", "和我", "一起")):
             tb: BotBrain = t.brain
             bt = tb.buddy_time.get(speaker.id)
             if bt and bt[0] >= 2.0 and (now - bt[2]) < 28.0:
                 if speaker.id in tb.suspicion:
-                    tb.suspicion[speaker.id] -= 40.0
+                    tb.suspicion[speaker.id] -= 42.0
+                tb.trust[speaker.id] = min(90.0, tb.trust.get(speaker.id, 0.0) + 22.0)
+                tb.vouched_for.add(speaker.id)
                 br_t = _zh_room(bt[1]) if zh else _short_room(bt[1])
                 rep = f"对，我和{sp_nm}刚才一直在{br_t}，他也安全" if zh else f"yeah facts me and {sp_nm} were together in {br_t}, {sp_nm} is safe too"
             else:
                 if t.role == "crewmate" and speaker.id in tb.suspicion:
                     tb.suspicion[speaker.id] += 45.0
+                    tb.trust[speaker.id] = max(-50.0, tb.trust.get(speaker.id, 0.0) - 35.0)
+                    tb.vouched_for.discard(speaker.id)
                     tb.sus_reasons[speaker.id] = "撒谎说和我在一起" if zh else "lied about being with me"
                 my_r = _zh_room(tb.claimed_alibi_room) if zh else _short_room(tb.claimed_alibi_room)
                 rep = f"啊？{sp_nm}你刚才没跟我一起啊，我一个人在{my_r}" if zh else f"wait huh?? {sp_nm} u were NOT with me i was over in {my_r}..."
             _queue_reply(t, now, rep, 0.75, 1.5)
+            return
+        # If you defended a bot (especially under accusation), THAT BOT thanks you & pledges loyalty!
+        if t.is_bot and t.alive:
+            rep = (
+                _pick_fresh(m, [f"谢了{sp_nm}帮我说话！这轮和下轮我都站你这边", f"还是{sp_nm}明事理，我也保你"])
+                if zh else
+                _pick_fresh(m, [
+                    f"appreciate u having my back {sp_nm}, ill remember that — im on ur side",
+                    f"thx for vouching {sp_nm}, i got ur back next votes too",
+                    f"respect {sp_nm} for defending me, definitely trusting u more now",
+                ])
+            )
+            _queue_reply(t, now, rep, 0.75, 1.45)
             return
         # Otherwise a Crewmate bot acknowledges the clear!
         ack_bot = next((b for b in living_bots if b.id != t.id), None)
@@ -1842,6 +2086,8 @@ def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
         threshold = 22.0
     else:
         threshold = 58.0 if b.ss_suspected else 44.0
+        if top_id in b.vouched_for or b.trust.get(top_id, 0.0) >= 24.0:
+            threshold += 12.0
     if top_sc >= threshold and (top_sc - second_sc >= 11.0 or top_sc >= 78.0 or critical_vote):
         return top_id
     return "skip"

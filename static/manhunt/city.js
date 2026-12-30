@@ -2041,61 +2041,70 @@ export class CityWorld {
       }
     }
 
-    // 6. 10 LONG DOUBLE-SIDED STOCKED GONDOLA SHELVING AISLES (5 West Wing + 5 East Wing!)
-    // Kept cleanly split around the grand central cross-aisle (z ∈ [cz-3.8 .. cz+3.8]) so pickups & chases never snag!
-    const aisleXs = [-96, -78, -60, -42, -24, 24, 42, 60, 78, 96];
+    // 6. 34 TALL, REALISTIC, DENSELY PACKED DOUBLE-SIDED SUPERMARKET AISLES (17 West Wing + 17 East Wing!)
+    // Spaced 5.5m center-to-center (3.8m crisp walkable aisles between 1.70m-wide, 3.95m-tall 6-tier shelves!)
+    const aisleXs = [];
+    for (let x = -105.0; x <= -17.0 + 0.01; x += 5.5) aisleXs.push(x); // 17 West aisles!
+    for (let x = 17.0;   x <= 105.0 + 0.01; x += 5.5) aisleXs.push(x); // 17 East aisles!
     const aisleBands = [
-      [cz - 18.5, cz - 5.2], // North half of aisle (13.3m long)
-      [cz + 4.8,  cz + 15.2], // South half of aisle (10.4m long)
+      [cz - 19.6, cz - 3.6], // Full 16.0m North aisle wing
+      [cz + 3.6,  cz + 16.6], // Full 13.0m South aisle wing (leaves 7.2m main center cross-aisle at cz=-195!)
     ];
     for (let aIdx = 0; aIdx < aisleXs.length; aIdx++) {
       const ax = aisleXs[aIdx];
       for (const [z0, z1] of aisleBands) {
         const len = z1 - z0;
         const zMid = (z0 + z1) * 0.5;
-        // Central steel spine + end-cap frames + 4 double-sided shelf decks!
-        this._merger.addBox("metalDark", ax, baseY + 1.28, zMid, 0.18, 2.56, len, 6.0);
-        this._merger.addBox("metalLight", ax, baseY + 2.62, zMid, 0.45, 0.10, len + 0.1, 4.0);
-        this._merger.addBox(aIdx % 2 === 0 ? "neonEmerald" : "neonAmber", ax, baseY + 2.86, zMid, 0.12, 0.14, 1.8, 2.0);
+        // Tall 3.95m Heavy Steel Gondola Spine + Top-Stock Deck + Hanging Overhead Aisle Sign!
+        this._merger.addBox("metalDark",  ax, baseY + 1.98, zMid, 0.22, 3.96, len, 6.0);
+        this._merger.addBox("metalLight", ax, baseY + 3.98, zMid, 1.56, 0.10, len + 0.12, 4.0);
+        // Glowing aisle number sign suspended above each aisle pair!
+        this._merger.addBox("metalDark", ax, baseY + 4.42, zMid, 0.14, 0.42, 1.65, 2.0);
+        this._merger.addBox(aIdx % 3 === 0 ? "neonEmerald" : aIdx % 3 === 1 ? "neonCyan" : "neonAmber", ax, baseY + 4.66, zMid, 0.16, 0.10, 1.65, 2.0);
         // End-cap promotional display plinths
-        for (const ez of [z0 - 0.35, z1 + 0.35]) {
-          this._merger.addBox("metalDark", ax, baseY + 0.45, ez, 1.38, 0.90, 0.65, 4.0);
+        for (const ez of [z0 - 0.36, z1 + 0.36]) {
+          this._merger.addBox("metalDark", ax, baseY + 0.55, ez, 1.62, 1.10, 0.68, 4.0);
+          this._merger.addBox("metalLight", ax, baseY + 1.14, ez, 1.66, 0.08, 0.72, 4.0);
         }
-        const shelfYs = [0.22, 0.84, 1.44, 2.02];
+        // 6 Full Stocked Shelf Tiers per Side (bottom to 3.32m high + top overstock deck at 3.98m!)
+        const shelfYs = [0.24, 0.84, 1.44, 2.04, 2.64, 3.24];
         for (const sy of shelfYs) {
-          this._merger.addBox("metalLight", ax, baseY + sy, zMid, 1.42, 0.06, len, 4.0);
+          this._merger.addBox("metalLight", ax, baseY + sy, zMid, 1.68, 0.06, len, 4.0);
         }
-        addCol(ax, baseY + 1.30, zMid, 1.48, 2.60, len + 1.3, "prop");
+        addCol(ax, baseY + 2.00, zMid, 1.72, 4.00, len + 1.35, "prop");
 
-        // STOCK EVERY SHELF TIER WITH DETAILED 3D PRODUCTS (Normal-Mapped Boxes, Subdivided Bottles & Cans!)
+        // STOCK ALL 6 TIERS ON BOTH SIDES WITH DENSE 3D PRODUCTS (Normal-Mapped Boxes, Subdivided Bottles & Cans!)
         for (let t = 0; t < shelfYs.length; t++) {
           const py = baseY + shelfYs[t] + 0.04;
           for (const side of [-1, 1]) {
-            const px = ax + side * 0.44;
-            for (let pz = z0 + 0.7; pz <= z1 - 0.7; pz += 1.45) {
+            const px = ax + side * 0.54;
+            for (let pz = z0 + 0.75; pz <= z1 - 0.75; pz += 1.85) {
               const kind = (aIdx + t + Math.floor(pz)) % 3;
               if (kind === 0) {
-                boxPlacements.push({ x: px, y: py + 0.19, z: pz, sx: 0.24, sy: 0.36, sz: 0.28 });
-                boxPlacements.push({ x: px, y: py + 0.16, z: pz + 0.46, sx: 0.22, sy: 0.30, sz: 0.24 });
+                boxPlacements.push({ x: px, y: py + 0.21, z: pz, sx: 0.28, sy: 0.40, sz: 0.32 });
+                boxPlacements.push({ x: px, y: py + 0.18, z: pz + 0.52, sx: 0.26, sy: 0.34, sz: 0.28 });
               } else if (kind === 1) {
-                bottlePlacements.push({ x: px, y: py, z: pz, s: 1.0 });
-                bottlePlacements.push({ x: px, y: py, z: pz + 0.28, s: 0.95 });
-                bottlePlacements.push({ x: px, y: py, z: pz + 0.56, s: 1.08 });
+                bottlePlacements.push({ x: px, y: py, z: pz, s: 1.08 });
+                bottlePlacements.push({ x: px, y: py, z: pz + 0.34, s: 1.02 });
               } else {
-                canPlacements.push({ x: px, y: py + 0.09, z: pz, s: 1.0 });
-                canPlacements.push({ x: px, y: py + 0.09, z: pz + 0.26, s: 1.0 });
-                canPlacements.push({ x: px, y: py + 0.27, z: pz + 0.13, s: 0.96 }); // Stacked 2nd tier!
+                canPlacements.push({ x: px, y: py + 0.09, z: pz, s: 1.05 });
+                canPlacements.push({ x: px, y: py + 0.09, z: pz + 0.30, s: 1.05 });
+                canPlacements.push({ x: px, y: py + 0.27, z: pz + 0.15, s: 1.00 });
               }
             }
           }
+        }
+        // Top-stock overstock warehouse cartons along the 4.0m high top deck!
+        for (let pz = z0 + 1.5; pz <= z1 - 1.5; pz += 3.2) {
+          boxPlacements.push({ x: ax, y: baseY + 4.30, z: pz, sx: 0.95, sy: 0.54, sz: 1.05 });
         }
       }
     }
 
     // 7. GRAND CENTER FRESH PRODUCE PROMENADE (6 Wooden Angled Market Islands + Subdivided Fruit Pyramids!)
     const islandCoords = [
-      [-10, cz - 14], [0, cz - 14], [10, cz - 14],
-      [-10, cz + 10], [0, cz + 10], [10, cz + 10],
+      [-9, cz - 14], [0, cz - 14], [9, cz - 14],
+      [-9, cz + 10], [0, cz + 10], [9, cz + 10],
     ];
     for (let iIdx = 0; iIdx < islandCoords.length; iIdx++) {
       const [ix, iz] = islandCoords[iIdx];
@@ -2117,8 +2126,8 @@ export class CityWorld {
       }
     }
 
-    // 8. 6 HYPER-DETAILED CHECKOUT LANES ALONG SOUTH GLASS FRONT (Conveyors, Scanners, Glowing POS Computers & Keyboards!)
-    const laneXs = [-46, -34, -22, 22, 34, 46];
+    // 8. 12 HYPER-DETAILED CHECKOUT LANES ALONG SOUTH GLASS FRONT (Conveyors, Scanners, Glowing POS Computers & Keyboards!)
+    const laneXs = [-54, -46, -38, -30, -22, -14, 14, 22, 30, 38, 46, 54];
     const laneZ = cz + hd - 5.2;
     for (let cIdx = 0; cIdx < laneXs.length; cIdx++) {
       const lx = laneXs[cIdx];
@@ -2530,14 +2539,10 @@ export class CityWorld {
           this._merger.addBox("pilaster", lightCenterX, yFloor + (FLOOR_H - 0.28) / 2, cz + colZ, 0.55, FLOOR_H - 0.28, 0.55, 6.0);
           addSolidBox(lightCenterX, yFloor + 1.9, cz + colZ, 0.55, 3.8, 0.55, "wall");
         }
-        // Solid colliders matching the detailed streamed upper-floor computer workstations!
-        const deskXs = b.district === "Downtown Core"
-          ? [lightCenterX - 2.4, lightCenterX + 2.4]
-          : [lightCenterX];
-        for (const dxPos of deskXs) {
-          for (const dzOff of [-d * 0.32, d * 0.32]) {
-            addSolidBox(dxPos, yFloor + 0.42, cz + dzOff, 2.2, 0.84, 1.05, "prop");
-          }
+        // Solid colliders matching the DENSE 16-20 computer workstation grid on EVERY upper floor!
+        const pods = this._getUpperFloorDeskLayout(b, f, st);
+        for (const pod of pods) {
+          addSolidBox(pod.x, yFloor + 0.42, pod.z, 2.15, 0.84, 0.96, "prop");
         }
       }
 
@@ -3225,6 +3230,51 @@ export class CityWorld {
     return parts;
   }
 
+  // Computes a dense, walkable 16-20 workstation office grid per upper floor (4 cols x 5 rows in Downtown,
+  // 2-3 cols x 5 rows in smaller buildings!), cleanly keeping stairwell landings & skybridge portals wide open!
+  _getUpperFloorDeskLayout(b, floorIdx, st) {
+    const wallT = 0.85;
+    const hw = b.w / 2;
+    const hd = b.d / 2;
+    const hasSky = (b.skybridgeFloors || []).includes(floorIdx);
+    const openMinX = st.onEast ? (b.cx - hw + wallT + 1.45) : (st.maxX + 1.45);
+    const openMaxX = st.onEast ? (st.minX - 1.45) : (b.cx + hw - wallT - 1.45);
+    const spanX = openMaxX - openMinX;
+    // Pick up to 4 dense workstation columns across the floor width with walkable aisles!
+    let colXs = [];
+    if (spanX >= 10.2) {
+      // 4 dense columns (2 paired workstation clusters with a wide central walking aisle!)
+      const mid = (openMinX + openMaxX) * 0.5;
+      colXs = [openMinX + 0.85, openMinX + 3.25, openMaxX - 3.25, openMaxX - 0.85];
+      if (colXs[2] - colXs[1] < 2.2) {
+        colXs = [mid - 3.9, mid - 1.35, mid + 1.35, mid + 3.9];
+      }
+    } else if (spanX >= 6.8) {
+      const mid = (openMinX + openMaxX) * 0.5;
+      colXs = [openMinX + 0.9, mid, openMaxX - 0.9];
+    } else {
+      colXs = [openMinX + 0.9, openMaxX - 0.9];
+    }
+
+    // 5 dense workstation rows along Z (skipping center skybridge corridor on skybridge floors!)
+    const zMin = b.cz - hd + wallT + 2.8;
+    const zMax = b.cz + hd - wallT - 2.8;
+    const rowCount = Math.max(4, Math.min(6, Math.floor((zMax - zMin) / 4.8) + 1));
+    const pods = [];
+    for (let r = 0; r < rowCount; r++) {
+      const frac = rowCount > 1 ? r / (rowCount - 1) : 0.5;
+      const rz = zMin + frac * (zMax - zMin);
+      // Keep skybridge entrance corridor (cz +- 2.6) wide open on skybridge floors!
+      if (hasSky && Math.abs(rz - b.cz) < 2.75) continue;
+      // Avoid clipping structural columns at lightCenterX, cz +- d*0.20
+      const facing = r % 2 === 0 ? 1 : -1;
+      for (let c = 0; c < colXs.length; c++) {
+        pods.push({ x: colXs[c], z: rz, facing });
+      }
+    }
+    return pods;
+  }
+
   // Hyper-Detailed Office Workstation Desk (ZERO Blobs: Dual/Single Monitors, Mechanical Keyboard,
   // Mousepad, Mouse, PC Tower w/ LED strip, Coffee Mug, Desk Lamp, Drawer Pedestal & Swivel Office Chair!)
   _addDetailedWorkstation(merger, x, yFloor, z, facingSign = 1, dualMonitor = true) {
@@ -3300,24 +3350,25 @@ export class CityWorld {
       merger.addBox(part.matKey || "wood", part.x, part.y, part.z, part.sx, part.sy, part.sz, 4.0);
     }
 
-    // Decorate EVERY SINGLE UPPER FLOOR (f = 1 .. floors - 1) with Detailed Computer Desks, Bookshelves & Lounges!
+    // Decorate EVERY SINGLE UPPER FLOOR (f = 1 .. floors - 1) with DENSE 16-20 Detailed Computer Desks!
     const isDowntown = district === "Downtown Core";
     for (let f = 1; f < floors; f++) {
       const yFloor = baseY + f * FLOOR_H;
-      const deskXs = isDowntown ? [lightCenterX - 2.4, lightCenterX + 2.4] : [lightCenterX];
-      for (const dxPos of deskXs) {
-        this._addDetailedWorkstation(merger, dxPos, yFloor, cz - d * 0.32,  1, isDowntown);
-        this._addDetailedWorkstation(merger, dxPos, yFloor, cz + d * 0.32, -1, isDowntown);
+      const pods = this._getUpperFloorDeskLayout(b, f, st);
+      for (let pIdx = 0; pIdx < pods.length; pIdx++) {
+        const pod = pods[pIdx];
+        this._addDetailedWorkstation(merger, pod.x, yFloor, pod.z, pod.facing, isDowntown || (pIdx % 2 === 0));
+        // Sleek frosted office cubicle privacy partition behind every desk!
+        merger.addBox("doorFrame", pod.x, yFloor + 1.06, pod.z - pod.facing * 0.49, 2.15, 0.52, 0.05, 2.0);
       }
 
       // District-specific upper-floor room personality (Server racks, stocked bookshelves, lounges, water coolers!)
       const decorWallX = st.onEast ? (cx - hw + wallT + 0.65) : (cx + hw - wallT - 0.65);
       if (isDowntown) {
-        // Server rack with glowing cyan/emerald status LEDs + office water cooler near stairwell wall!
+        // Server rack with glowing cyan/emerald status LEDs + office water cooler!
         merger.addBox("metalDark",  decorWallX, yFloor + 1.05, cz - d * 0.14, 0.82, 2.05, 1.15, 2.0);
         merger.addBox("neonCyan",   decorWallX + (st.onEast ? 0.42 : -0.42), yFloor + 1.55, cz - d * 0.14, 0.04, 0.08, 0.72, 1.0);
         merger.addBox("neonEmerald",decorWallX + (st.onEast ? 0.42 : -0.42), yFloor + 1.32, cz - d * 0.14, 0.04, 0.08, 0.72, 1.0);
-        // Water cooler with clear glass jug!
         merger.addBox("mugCeramic", decorWallX, yFloor + 0.55, cz + d * 0.14, 0.42, 1.05, 0.42, 1.0);
         merger.addBox("doorGlass",  decorWallX, yFloor + 1.30, cz + d * 0.14, 0.30, 0.44, 0.30, 1.0);
       } else {
