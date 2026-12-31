@@ -173,7 +173,7 @@ SOLID_OBSTACLES: list[dict[str, Any]] = [
 LOS_OBSTACLES = [ob for ob in SOLID_OBSTACLES if ob.get("blocks_los")]
 
 # =========================================================================
-# 7 Sealable Sabotage Door Groups (Exact Skeld Blast Doors!)
+# ALL 14 Sealable Sabotage Door Groups (Every Single Room on The Skeld!)
 # =========================================================================
 DOOR_GROUPS: dict[str, list[dict[str, Any]]] = {
     "Cafeteria": [
@@ -192,6 +192,9 @@ DOOR_GROUPS: dict[str, list[dict[str, Any]]] = {
         {"id": "door_le_n",   "room": "Lower Engine", "x": 800,  "y": 1858, "w": 120, "h": 24,  "orient": "h"},
         {"id": "door_le_e",   "room": "Lower Engine", "x": 1148, "y": 2140, "w": 24,  "h": 110, "orient": "v"},
     ],
+    "Reactor": [
+        {"id": "door_reactor","room": "Reactor",      "x": 578,  "y": 1270, "w": 24,  "h": 100, "orient": "v"},
+    ],
     "Security": [
         {"id": "door_sec",    "room": "Security",     "x": 1028, "y": 1270, "w": 24,  "h": 96,  "orient": "v"},
     ],
@@ -203,16 +206,43 @@ DOOR_GROUPS: dict[str, list[dict[str, Any]]] = {
         {"id": "door_sto_w",  "room": "Storage",      "x": 2098, "y": 2140, "w": 24,  "h": 110, "orient": "v"},
         {"id": "door_sto_e",  "room": "Storage",      "x": 2658, "y": 1870, "w": 24,  "h": 110, "orient": "v"},
     ],
+    "Admin": [
+        {"id": "door_admin",  "room": "Admin",        "x": 2748, "y": 1470, "w": 24,  "h": 100, "orient": "v"},
+    ],
+    "Communications": [
+        {"id": "door_comms",  "room": "Communications","x": 2970, "y": 2108, "w": 100, "h": 24, "orient": "h"},
+    ],
+    "Weapons": [
+        {"id": "door_weap_w", "room": "Weapons",      "x": 3248, "y": 430,  "w": 24,  "h": 110, "orient": "v"},
+        {"id": "door_weap_s", "room": "Weapons",      "x": 3590, "y": 688,  "w": 120, "h": 24,  "orient": "h"},
+    ],
+    "O2": [
+        {"id": "door_o2",     "room": "O2",           "x": 3418, "y": 950,  "w": 24,  "h": 100, "orient": "v"},
+    ],
+    "Navigation": [
+        {"id": "door_nav",    "room": "Navigation",   "x": 3968, "y": 1100, "w": 24,  "h": 105, "orient": "v"},
+    ],
+    "Shields": [
+        {"id": "door_sh_n",   "room": "Shields",      "x": 3590, "y": 1698, "w": 120, "h": 24,  "orient": "h"},
+        {"id": "door_sh_w",   "room": "Shields",      "x": 3378, "y": 1870, "w": 24,  "h": 110, "orient": "v"},
+    ],
 }
 ALL_DOORS = [d for group in DOOR_GROUPS.values() for d in group]
 DOOR_ROOM_POS = {
-    "Cafeteria":    (2480, 745),
-    "MedBay":       (1735, 965),
-    "Upper Engine": (970,  485),
-    "Lower Engine": (970,  2125),
-    "Security":     (1180, 1265),
-    "Electrical":   (1720, 1920),
-    "Storage":      (2555, 1925),
+    "Cafeteria":      (2480, 530),
+    "MedBay":         (1715, 955),
+    "Upper Engine":   (905,  475),
+    "Lower Engine":   (905,  2125),
+    "Reactor":        (370,  1320),
+    "Security":       (1215, 1305),
+    "Electrical":     (1730, 1730),
+    "Storage":        (2390, 2020),
+    "Admin":          (2995, 1525),
+    "Communications": (3025, 2330),
+    "Weapons":        (3525, 445),
+    "O2":             (3235, 995),
+    "Navigation":     (4210, 1150),
+    "Shields":        (3650, 1970),
 }
 ROOM_ROAM_SPOTS: dict[str, tuple[float, float]] = {
     "Cafeteria":      (2480, 745),

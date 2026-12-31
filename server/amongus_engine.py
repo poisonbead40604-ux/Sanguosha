@@ -841,6 +841,12 @@ class AmongUsRoom:
         now = self.now()
         if body:
             body["reported"] = True
+        # Snapshot EVERY player's exact pre-meeting position so players can open the map during Discussion/Voting
+        # and see exactly where they last were!
+        last_positions = {
+            p.id: {"x": round(p.x, 1), "y": round(p.y, 1), "room": get_room_at(p.x, p.y)}
+            for p in self.players
+        }
         # Clear active sabotages, closed doors, shapeshifts & vents cleanly!
         self.sabotage = None
         self.closed_doors = {}
@@ -860,6 +866,7 @@ class AmongUsRoom:
             "victim_name": body["victim_name"] if body else None,
             "victim_color": body["color"] if body else None,
             "body_room": body["room"] if body else None,
+            "last_positions": last_positions,
             "started_at": now,
             "voting_starts_at": now + disc_s,
             "ends_at": now + disc_s + vote_s,
@@ -1029,6 +1036,9 @@ class AmongUsRoom:
                     two_imp_tax = 5.0 if living_imps >= 2 else 0.0
                     imp_bot_idx = 0
                     for p in self.players:
+                        if p.brain:
+                            p.brain.round_together_sec.clear()
+                            p.brain.buddy_time.clear()
                         if p.role == "impostor":
                             bot_stagger = (5.0 + imp_bot_idx * 9.0) if p.is_bot else 0.0
                             if p.is_bot:
@@ -1236,6 +1246,7 @@ class AmongUsRoom:
                 ],
                 "tallied": m["tallied"],
                 "votes": m["votes"] if m["tallied"] else None,
+                "my_last_pos": (m.get("last_positions") or {}).get(viewer_id) if viewer_id else None,
             }
 
         out: dict[str, Any] = {

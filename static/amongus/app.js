@@ -56,10 +56,12 @@ class AmongUsApp {
     this.toastUntil = 0;
 
     // Active modal controllers
-    this.activeModal = null; // "task" | "sab_fix" | "map" | "sab_map" | "admin" | "cams" | "shift"
+    this.activeModal = null; // "task" | "sab_fix" | "map" | "sab_map" | "admin" | "cams" | "shift" | "meeting_map"
     this.taskCleanup = null;
     this.sabPanelCtrl = null;
     this.activeSabStation = null;
+    this.lastPreMeetingPos = null;
+    this._sabMapHitboxes = [];
 
     this._syncGfxSelectors();
     this._renderColorPicker();
@@ -161,6 +163,10 @@ class AmongUsApp {
       this.mapData = st.map;
       this.renderer.setMapData(st.map);
     }
+    // Snapshot pre-meeting position right before meeting spawns everyone back to Cafeteria!
+    if (prevPhase === "playing" && st.phase === "meeting") {
+      this.lastPreMeetingPos = { x: this.local.x, y: this.local.y };
+    }
     const me = (st.players || []).find((p) => p.id === st.you_id);
     if (me && (prevPhase !== "playing" || Math.hypot(me.x - this.local.x, me.y - this.local.y) > 220 || st.you_in_vent)) {
       this.local.x = me.x;
@@ -169,8 +175,8 @@ class AmongUsApp {
 
     this._handleEvents(st.events || []);
 
-    // Close open task/map modals if phase changed to meeting/ejecting/gameover!
-    if (st.phase !== "playing" && this.activeModal) {
+    // Close open gameplay modals when phase changes (but allow meeting_map to stay open during meeting!)
+    if (st.phase !== "playing" && this.activeModal && !(st.phase === "meeting" && this.activeModal === "meeting_map")) {
       this._closeAllModals();
     }
 
@@ -587,10 +593,49 @@ class AmongUsApp {
     $("btn-hud-leave").addEventListener("click", leaveAll);
     $("btn-play-again").addEventListener("click", () => this._send({ action: "return_lobby" }));
 
-    // In-Game Action Buttons + Clickable Bottom Minimap
+    // In-Game Action Buttons + Clickable Bottom Minimap + Meeting Map Button!
     $("btn-hud-map").addEventListener("click", () => this._toggleMapModal("map"));
     $("hud-minimap-wrap").addEventListener("click", () => this._toggleMapModal("map"));
+    if ($("btn-meeting-map")) $("btn-meeting-map").addEventListener("click", () => this._toggleMapModal("meeting_map"));
     $("btn-act-sab").addEventListener("click", () => this._toggleMapModal("sab_map"));
+
+    // Click DIRECTLY on rooms/icons on the Skeld Sabotage Map to slam ANY room's doors or trigger Reactor/O2/Lights!
+    $("skeld-map-canvas").addEventListener("click", (e) => {
+      if (this.activeModal !== "sab_map" || this.state?.you_role !== "impostor" || !this.mapData) return;
+      const c = e.currentTarget, rect = c.getBoundingClientRect();
+      const cx = (e.clientX - rect.left) * (c.width / rect.width);
+      const cy = (e.clientY - rect.top) * (c.height / rect.height);
+
+      // 1. Check direct circular icon clicks first (Reactor / O2 / Lights / Room Door [X]!)
+      for (const hb of this._sabMapHitboxes || []) {
+        if (Math.hypot(cx - hb.x, cy - hb.y) <= hb.r) {
+          if (hb.kind === "sab") {
+            if (!this.state.sabotage && (this.state.sabotage_cd || 0) <= 0) {
+              this._send({ action: "sabotage", kind: hb.sab });
+              this._closeAllModals();
+            }
+          } else if (hb.kind === "door") {
+            if (((this.state.door_cds || {})[hb.room] || 0) <= 0) {
+              this._send({ action: "close_doors", room: hb.room });
+              sfx.door();
+            }
+          }
+          return;
+        }
+      }
+      // 2. Also allow clicking ANYWHERE inside any of the 14 room rectangles to immediately close its doors!
+      const wx = (cx / c.width) * this.mapData.w;
+      const wy = (cy / c.height) * this.mapData.h;
+      for (const z of this.mapData.zones.slice(0, 14)) {
+        if (wx >= z.x && wx <= z.x + z.w && wy >= z.y && wy <= z.y + z.h) {
+          if ((this.mapData.door_rooms || {})[z.room] && ((this.state.door_cds || {})[z.room] || 0) <= 0) {
+            this._send({ action: "close_doors", room: z.room });
+            sfx.door();
+          }
+          return;
+        }
+      }
+    });
     $("btn-act-use").addEventListener("click", () => this._triggerUse());
     $("btn-act-report").addEventListener("click", () => this._send({ action: "report" }));
     $("btn-act-kill").addEventListener("click", () => this._send({ action: "kill" }));
@@ -650,6 +695,10 @@ class AmongUsApp {
     window.addEventListener("keydown", (e) => {
       if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
       if (e.code === "Escape" && this.activeModal) { e.preventDefault(); this._closeAllModals(); return; }
+      if (this.state?.phase === "meeting") {
+        if (e.code === "Tab") { e.preventDefault(); this._toggleMapModal("meeting_map"); }
+        return;
+      }
       if (this.state?.phase !== "playing") return;
 
       if (e.code === "Tab") { e.preventDefault(); this._toggleMapModal("map"); return; }
@@ -799,9 +848,11 @@ class AmongUsApp {
     this._closeAllModals();
     this.activeModal = mode;
     $("map-modal").classList.remove("hidden");
+    const lang = getLang();
     $("map-modal-title").textContent =
       mode === "sab_map" ? t("mapTitleSab")
       : mode === "admin" ? t("mapTitleAdmin")
+      : mode === "meeting_map" ? (lang === "zh" ? "🗺️ 骷髅飞船地图 — 你开会前最后所在位置" : "🗺️ THE SKELD — YOUR LAST LOCATION BEFORE MEETING")
       : t("mapTitleNormal");
 
     const sabBox = $("sabotage-controls");
@@ -816,28 +867,12 @@ class AmongUsApp {
 
   _renderSabotageButtons() {
     const box = $("sabotage-controls");
-    const st = this.state;
-    const sabDisabled = Boolean(st.sabotage) || (st.sabotage_cd || 0) > 0;
-    const cdTxt = (st.sabotage_cd || 0) > 0 ? ` (${Math.ceil(st.sabotage_cd)}s)` : "";
-    box.innerHTML = "";
-    const addBtn = (lbl, cls, disabled, fn) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = `au-btn sm ${cls}`; b.textContent = lbl; b.disabled = disabled;
-      b.addEventListener("click", fn);
-      box.appendChild(b);
-    };
-    addBtn(`${t("sabBtnReactor")}${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "reactor" }); this._closeAllModals(); });
-    addBtn(`${t("sabBtnO2")}${cdTxt}`, "danger", sabDisabled, () => { this._send({ action: "sabotage", kind: "o2" }); this._closeAllModals(); });
-    addBtn(`${t("sabBtnLights")}${cdTxt}`, "amber", sabDisabled, () => { this._send({ action: "sabotage", kind: "lights" }); this._closeAllModals(); });
-
-    const doorRooms = Object.keys(this.mapData?.door_rooms || {});
-    for (const r of doorRooms) {
-      const dcd = (st.door_cds || {})[r] || 0;
-      addBtn(`${t("sabBtnDoor", tRoom(r))}${dcd > 0 ? ` (${Math.ceil(dcd)}s)` : ""}`, "", dcd > 0, () => {
-        this._send({ action: "close_doors", room: r });
-        this._closeAllModals();
-      });
-    }
+    const lang = getLang();
+    box.innerHTML = `<div class="sab-map-hint">${
+      lang === "zh"
+        ? "直接点击地图上任意房间或 [✕] 图标即可关门（全14个房间均可关门！）· 点击 ☢️反应堆 / 💨氧气 / ⚡电力 触发破坏"
+        : "Click ANY room or [✕] door icon right on the map to slam doors (ALL 14 rooms!) · Click ☢️ Reactor / 💨 O2 / ⚡ Lights icons directly on the map"
+    }</div>`;
   }
 
   _drawSkeldMapOverlay() {
@@ -858,9 +893,9 @@ class AmongUsApp {
       const rLbl = tRoom(z.name);
       ctx.fillStyle = "rgba(5, 8, 16, 0.80)";
       const tw = ctx.measureText(rLbl).width + 14;
-      ctx.fillRect(rx - tw * 0.5, ry - 10, tw, 20);
+      ctx.fillRect(rx - tw * 0.5, ry - 26, tw, 18);
       ctx.fillStyle = "#f8fafc";
-      ctx.fillText(rLbl, rx, ry);
+      ctx.fillText(rLbl, rx, ry - 17);
 
       // Admin Map Live Crew Blobs!
       if (this.activeModal === "admin" && this.state?.admin_counts) {
@@ -868,17 +903,62 @@ class AmongUsApp {
         if (cnt > 0) {
           ctx.fillStyle = "#4ade80";
           ctx.font = "900 13px 'JetBrains Mono', monospace";
-          ctx.fillText(`👤 ×${cnt}`, rx, ry + 18);
+          ctx.fillText(`👤 ×${cnt}`, rx, ry + 8);
           ctx.font = "900 13px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
         }
       }
     }
 
+    // AUTHENTIC CLICKABLE SABOTAGE & DOOR [✕] ICONS DIRECTLY ON EVERY SINGLE ROOM!
+    this._sabMapHitboxes = [];
+    if (this.activeModal === "sab_map" && this.state?.you_role === "impostor") {
+      const st = this.state;
+      const sabDisabled = Boolean(st.sabotage) || (st.sabotage_cd || 0) > 0;
+      const sabCd = Math.ceil(st.sabotage_cd || 0);
+
+      const drawCircleBtn = (bx, by, r, bg, border, ico, cdNum, disabled) => {
+        ctx.save();
+        ctx.globalAlpha = disabled ? 0.45 : 1.0;
+        ctx.fillStyle = bg;
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `900 ${Math.round(r * 0.95)}px 'Plus Jakarta Sans', sans-serif`;
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(cdNum > 0 ? String(cdNum) : ico, bx, by + 1);
+        ctx.restore();
+      };
+
+      // 1. All 14 Room Clickable Door [✕] Buttons!
+      for (const z of this.mapData.zones.slice(0, 14)) {
+        if (!(this.mapData.door_rooms || {})[z.room]) continue;
+        const bx = (z.x + z.w * 0.5) * sx;
+        const by = (z.y + z.h * 0.5) * sy + 6;
+        const dcd = Math.ceil((st.door_cds || {})[z.room] || 0);
+        const isClosed = Boolean((st.closed_doors || {})[z.room]);
+        drawCircleBtn(bx, by, 16, isClosed ? "#991b1b" : "#1e293b", isClosed ? "#fca5a5" : "#f87171", "✕", dcd, dcd > 0);
+        this._sabMapHitboxes.push({ kind: "door", room: z.room, x: bx, y: by, r: 22 });
+      }
+
+      // 2. Major Sabotage Icons Directly on Reactor, O2, and Electrical (offset cleanly from door [✕] icons)!
+      const sabPins = [
+        { sab: "reactor", ico: "☢️", wx: 370,  wy: 1620, bg: "#991b1b", bd: "#fca5a5" },
+        { sab: "o2",      ico: "💨", wx: 3340, wy: 1200, bg: "#991b1b", bd: "#fca5a5" },
+        { sab: "lights",  ico: "⚡", wx: 1920, wy: 1985, bg: "#b45309", bd: "#fde047" },
+      ];
+      for (const sp of sabPins) {
+        const bx = sp.wx * sx, by = sp.wy * sy;
+        drawCircleBtn(bx, by, 21, sp.bg, sp.bd, sp.ico, sabCd, sabDisabled);
+        this._sabMapHitboxes.push({ kind: "sab", sab: sp.sab, x: bx, y: by, r: 25 });
+      }
+    }
+
     // Glowing Yellow Task Pins!
-    if (this.state?.you_role === "crewmate") {
-      for (const t of this.state.you_tasks || []) {
-        if (t.done) continue;
-        const step = t.steps[t.step_idx];
+    if (this.state?.you_role === "crewmate" && this.activeModal !== "sab_map") {
+      for (const tk of this.state.you_tasks || []) {
+        if (tk.done) continue;
+        const step = tk.steps[tk.step_idx];
         if (!step) continue;
         ctx.fillStyle = "#facc15";
         ctx.strokeStyle = "#090d16";
@@ -898,11 +978,28 @@ class AmongUsApp {
       }
     }
 
-    // Your Live Crewmate Position Dot!
+    // Your Live Position (or EXACT Last Location Before Meeting when opened during Discussion/Voting!)
+    const meetLast = this.activeModal === "meeting_map"
+      ? (this.state?.meeting?.my_last_pos || this.lastPreMeetingPos || this.local)
+      : this.local;
+    const px = meetLast.x * sx, py = meetLast.y * sy;
     ctx.fillStyle = COLOR_HEX[this.myColor] || "#38bdf8";
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(this.local.x * sx, this.local.y * sy, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    if (this.activeModal === "meeting_map") {
+      const lbl = getLang() === "zh"
+        ? `📍 上次位置${meetLast.room ? ` (${tRoom(meetLast.room)})` : ""}`
+        : `📍 LAST LOCATION${meetLast.room ? ` (${tRoom(meetLast.room)})` : ""}`;
+      ctx.font = "900 12px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
+      const tw = ctx.measureText(lbl).width + 14;
+      const by = py + 16;
+      ctx.fillStyle = "rgba(2, 132, 199, 0.95)";
+      ctx.strokeStyle = "#e0f2fe"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(px - tw * 0.5, by, tw, 22, 5); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(lbl, px, by + 11);
+    }
   }
 
   _closeAllModals() {
@@ -1147,12 +1244,6 @@ class AmongUsApp {
     $("hud-room-pill").textContent = locTxt;
     const miniLoc = $("hud-mini-loc");
     if (miniLoc) miniLoc.textContent = locTxt;
-    const alivePill = $("hud-alive-pill");
-    if (alivePill) {
-      const aliveCnt = (st.players || []).filter((p) => p.alive).length;
-      const totCnt = (st.players || []).length;
-      alivePill.textContent = t("aliveBadge", aliveCnt, totCnt);
-    }
 
     const sabEl = $("hud-sab-banner");
     if (st.sabotage) {
@@ -1281,6 +1372,8 @@ class AmongUsApp {
       } else if (this.activeModal === "map" || this.activeModal === "admin" || this.activeModal === "sab_map") {
         this._drawSkeldMapOverlay();
       }
+    } else if (this.state?.phase === "meeting" && this.activeModal === "meeting_map") {
+      this._drawSkeldMapOverlay();
     }
   }
 }

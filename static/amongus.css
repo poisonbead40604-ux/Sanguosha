@@ -146,8 +146,15 @@ html, body {
   padding: 8px 12px; min-width: 280px; max-width: 380px;
 }
 .task-bar-head { display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; color: #cbd5e1; margin-bottom: 5px; }
-.task-bar-track { height: 14px; background: #0f172a; border: 2px solid #334155; border-radius: 3px; overflow: hidden; }
-.task-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #16a34a, #4ade80); transition: width 0.25s ease; }
+.task-bar-track {
+  height: 16px; background: #1e293b; border: 2px solid #cbd5e1; border-radius: 3px; overflow: hidden;
+  position: relative; box-shadow: inset 0 2px 5px rgba(0,0,0,0.65);
+}
+.task-bar-track::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(90deg, transparent 0 9.6%, rgba(15,23,42,0.55) 9.6% 10%);
+}
+.task-bar-fill { height: 100%; width: 0%; background: linear-gradient(180deg, #4ade80, #16a34a); transition: width 0.35s ease; }
 
 .task-checklist {
   margin-top: 8px; display: flex; flex-direction: column; gap: 4px;
@@ -173,37 +180,44 @@ html, body {
 
 .hud-right-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 
-/* Bottom-Right Iconic Big Among Us Action Buttons! */
+/* Bottom-Right Authentic Regular Among Us Circular Steel-Ring Action Buttons (2-row cluster)! */
 .hud-actions {
-  position: absolute; bottom: 20px; right: 20px;
+  position: absolute; bottom: 18px; right: 18px;
+  max-width: 318px;
   display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; justify-content: flex-end;
 }
 .act-btn {
-  width: 96px; height: 96px; border-radius: 10px; border: 3px solid #cbd5e1;
-  background: rgba(15, 23, 42, 0.92); color: #f8fafc;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  width: 90px; height: 90px; border-radius: 50%; border: 4px solid #e2e8f0;
+  background: radial-gradient(circle at 32% 28%, rgba(51,65,85,0.95), rgba(15,23,42,0.96));
+  color: #f8fafc;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   cursor: pointer; font-family: inherit; position: relative;
-  box-shadow: 0 8px 22px rgba(0,0,0,0.65); transition: transform 0.08s;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.75), inset 0 3px 6px rgba(255,255,255,0.22), inset 0 -6px 10px rgba(0,0,0,0.55);
+  transition: transform 0.08s, filter 0.12s;
 }
-.act-btn:hover:not(:disabled) { transform: scale(1.05); }
-.act-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.act-btn .act-ico { font-size: 30px; line-height: 1; }
-.act-btn .act-lbl { font-size: 12px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; }
+.act-btn:hover:not(:disabled) { transform: scale(1.06); filter: brightness(1.12); }
+.act-btn:disabled { opacity: 0.34; cursor: not-allowed; filter: grayscale(0.45); }
+.act-btn .act-ico { font-size: 32px; line-height: 1; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.65)); }
+.act-btn .act-lbl {
+  font-size: 11px; font-weight: 900; letter-spacing: 0.07em; text-transform: uppercase;
+  text-shadow: 0 1.5px 2px #000, 0 0 6px rgba(0,0,0,0.85);
+}
 .act-btn .act-key {
-  position: absolute; top: 4px; right: 6px; font-size: 10px; font-weight: 800;
-  color: #94a3b8; font-family: "JetBrains Mono", monospace;
+  position: absolute; top: -4px; right: -2px; font-size: 11px; font-weight: 900;
+  color: #f8fafc; background: #0f172a; border: 2px solid #cbd5e1; border-radius: 5px;
+  padding: 1px 5px; font-family: "JetBrains Mono", monospace;
 }
 .act-btn .act-cd {
-  position: absolute; inset: 0; background: rgba(5,7,14,0.78); border-radius: 7px;
+  position: absolute; inset: 0; background: rgba(5,7,14,0.80); border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-family: "JetBrains Mono", monospace; font-size: 24px; font-weight: 900; color: #f87171;
+  font-family: "JetBrains Mono", monospace; font-size: 26px; font-weight: 900; color: #f87171;
 }
-.act-btn.use { border-color: #facc15; background: rgba(66, 48, 8, 0.92); }
-.act-btn.report { border-color: #f97316; background: rgba(76, 26, 8, 0.92); }
-.act-btn.kill { border-color: #ef4444; background: rgba(92, 14, 18, 0.94); }
-.act-btn.vent { border-color: #94a3b8; background: rgba(24, 34, 48, 0.94); }
-.act-btn.sab { border-color: #f43f5e; background: rgba(74, 12, 32, 0.92); }
-.act-btn.shift { border-color: #c084fc; background: rgba(59, 15, 84, 0.94); }
+.act-btn.use { border-color: #fde047; background: radial-gradient(circle at 35% 30%, #a16207, #422006); }
+.act-btn.report { border-color: #fb923c; background: radial-gradient(circle at 35% 30%, #c2410c, #431407); }
+.act-btn.kill { border-color: #f87171; background: radial-gradient(circle at 35% 30%, #b91c1c, #450a0a); }
+.act-btn.vent { border-color: #cbd5e1; background: radial-gradient(circle at 35% 30%, #475569, #0f172a); }
+.act-btn.sab { border-color: #fb7185; background: radial-gradient(circle at 35% 30%, #9f1239, #4c0519); }
+.act-btn.shift { border-color: #d8b4fe; background: radial-gradient(circle at 35% 30%, #7e22ce, #2e1065); }
 
 .hud-toast {
   position: absolute; bottom: 132px; left: 50%; transform: translateX(-50%);
@@ -358,7 +372,12 @@ html, body {
 .splash-sub { font-size: 18px; font-weight: 700; color: #e2e8f0; max-width: 620px; }
 
 /* Tactical Skeld Full Map & Sabotage / Doors Overlay */
-.skeld-map-canvas { width: 100%; height: auto; display: block; background: #060912; border: 2px solid #334155; border-radius: 4px; }
+.skeld-map-canvas { width: 100%; max-width: 880px; margin: 0 auto; height: auto; display: block; background: #060912; border: 2px solid #334155; border-radius: 4px; cursor: pointer; }
+.sab-map-hint {
+  text-align: center; font-size: 12.5px; font-weight: 800; color: #fca5a5;
+  background: rgba(127, 29, 29, 0.25); border: 1px solid rgba(248, 113, 113, 0.45);
+  padding: 7px 12px; border-radius: 5px; margin-top: 8px;
+}
 .sab-btn-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; justify-content: center; }
 .shift-wheel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .shift-pick {

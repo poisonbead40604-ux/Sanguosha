@@ -138,6 +138,8 @@ class BotBrain:
     sightings: list[Sighting] = field(default_factory=list)
     own_history: list[tuple[str, str, float]] = field(default_factory=list)  # (room, activity, ts)
     buddy_time: dict[str, list[Any]] = field(default_factory=dict)          # perceived_id -> [accum_sec, room, last_ts]
+    round_together_sec: dict[str, list[Any]] = field(default_factory=dict)  # perceived_id -> [total_sec_this_round, last_room, last_ts]
+    round_epoch: float = 0.0
     hard_cleared: set[str] = field(default_factory=set)
     suspicion: dict[str, float] = field(default_factory=dict)
     career_sus: dict[str, float] = field(default_factory=dict)
@@ -150,7 +152,7 @@ class BotBrain:
     vouched_for: set[str] = field(default_factory=set)                      # pids this bot previously vouched for (lingering "still clear" bias!)
     saw_own_doppelganger: tuple[str, float] | None = None                   # (room, ts) if bot literally saw someone disguised as THEM!
 
-    # Meeting state
+    # Meeting state (with STRICT anti-contradiction stance lock!)
     spoke_count: int = 0
     next_speak_at: float = 0.0
     voted: bool = False
@@ -159,6 +161,8 @@ class BotBrain:
     fake_alibi_room: str = ""
     defended_this_meeting: bool = False
     ss_suspected: bool = False
+    meeting_vote_pledge: str | None = None                                  # pid this bot publicly pledged to vote!
+    meeting_vouched_pids: set[str] = field(default_factory=set)             # pids this bot publicly defended THIS meeting!
     pending_replies: list[tuple[float, str]] = field(default_factory=list)
 
 
@@ -234,9 +238,9 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
 
     lights_out = room_obj.sabotage and room_obj.sabotage["kind"] == "lights"
     if bot.role == "impostor":
-        vis_r = 305.0 * room_obj.config.get("impostor_vision", 1.35)
+        vis_r = 325.0 * room_obj.config.get("impostor_vision", 1.35)
     else:
-        base_v = 98.0 if lights_out else 228.0
+        base_v = 110.0 if lights_out else 285.0
         vis_r = base_v * room_obj.config.get("crew_vision", 1.10)
 
     closed = room_obj.closed_door_rooms(now)
@@ -248,13 +252,15 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
             continue
         dist = math.hypot(other.x - bot.x, other.y - bot.y)
         seen_directly = dist <= vis_r and has_line_of_sight(bot.x, bot.y, other.x, other.y, closed)
+        # Nearby peripheral awareness (if someone is literally following right behind you around a doorway corner!)
+        near_follow = dist <= 165.0 and get_room_at(other.x, other.y) == my_room
         seen_on_cam = False
         if not seen_directly and bot.watching_cams:
             for cam in SECURITY_CAMS:
                 if math.hypot(other.x - cam["x"], other.y - cam["y"]) <= 240.0:
                     seen_on_cam = True
                     break
-        if not seen_directly and not seen_on_cam:
+        if not seen_directly and not near_follow and not seen_on_cam:
             continue
 
         perc_id = other.shifted_as_id or other.id
@@ -270,10 +276,19 @@ def perceive_world(room_obj: Any, bot: Any, dt: float, now: float):
                 b.ss_suspected = True
             continue
 
-        if seen_directly and dist <= 235.0:
+        if (seen_directly or near_follow) and dist <= 340.0:
+            # Cumulative round-wide following memory (NEVER wiped by a brief corner!)
+            rt = b.round_together_sec.get(perc_id)
+            if rt:
+                rt[0] = min(180.0, rt[0] + dt)
+                rt[1] = o_room
+                rt[2] = now
+            else:
+                b.round_together_sec[perc_id] = [dt, o_room, now]
+
             bt = b.buddy_time.get(perc_id)
-            if bt and (now - bt[2]) < 4.5:
-                bt[0] = min(30.0, bt[0] + dt)
+            if bt and (now - bt[2]) < 9.5:
+                bt[0] = min(60.0, bt[0] + dt)
                 bt[1] = o_room
                 bt[2] = now
             else:
@@ -467,11 +482,18 @@ def tick_bot_gameplay(room_obj: Any, bot: Any, dt: float, now: float):
         if bot.visual_task_active:
             bot.visual_task_active = None
         if b.goal_kind == "task" and b.goal_data.get("doing"):
+            # Realistic human task failure ONLY SOMETIMES (~22% on tricky tasks -> retry once cleanly!)
+            if b.goal_data.get("will_fail_once") and not b.goal_data.get("retried"):
+                b.goal_data["retried"] = True
+                b.pause_until = now + random.uniform(3.2, 5.4)
+                return
             b.goal_data["doing"] = False
             if bot.role == "crewmate":
                 room_obj.complete_bot_task_step(bot, b.goal_data.get("task_idx", 0))
             b.goal_kind = "idle"
             b.path = []
+            # Natural calm human breather after finishing a task (so bots don't frantically sprint nonstop!)
+            b.pause_until = now + random.uniform(2.0, 4.6)
         elif b.goal_kind == "sabotage" and b.goal_data.get("fixing"):
             b.goal_data["fixing"] = False
             if sab and sab["kind"] in ("o2", "lights"):
@@ -512,7 +534,7 @@ def tick_bot_gameplay(room_obj: Any, bot: Any, dt: float, now: float):
             b.stuck_timer = 0.0
         else:
             prev_x, prev_y = bot.x, bot.y
-            spd = 275.0 * room_obj.config.get("player_speed", 1.25)
+            spd = 242.0 * room_obj.config.get("player_speed", 1.25)
             step = min(dist, spd * dt)
             nx = bot.x + (dx / dist) * step
             ny = bot.y + (dy / dist) * step
@@ -554,23 +576,35 @@ def tick_bot_gameplay(room_obj: Any, bot: Any, dt: float, now: float):
             b.goal_kind = "idle"
         elif b.goal_kind == "task":
             b.goal_data["doing"] = True
-            b.pause_until = now + random.uniform(1.9, 3.4)
+            b.goal_data["retried"] = False
+            game_kind = b.goal_data.get("game", "")
+            # Realistic human task durations (NO instant 2s bot task-bar rush!)
+            if game_kind in ("download", "medscan", "simon", "asteroids"):
+                dur = random.uniform(8.0, 12.5)
+            elif game_kind in ("card_swipe", "distributor", "manifold", "sample"):
+                dur = random.uniform(5.8, 9.2)
+            else:
+                dur = random.uniform(4.8, 8.0)
+            # Fail tricky tasks ONLY SOMETIMES (24% card swipe/simon/distributor, 8% others -> human retry!)
+            fail_p = 0.24 if game_kind in ("card_swipe", "simon", "distributor", "manifold") else 0.08
+            b.goal_data["will_fail_once"] = (bot.role == "crewmate" and random.random() < fail_p)
+            b.pause_until = now + dur
         elif b.goal_kind == "buddy":
-            b.pause_until = now + random.uniform(0.6, 1.3)
+            b.pause_until = now + random.uniform(1.8, 3.6)
             b.goal_kind = "idle"
         elif b.goal_kind == "cams":
             bot.watching_cams = True
-            b.watching_cams_until = now + random.uniform(6.5, 11.5)
+            b.watching_cams_until = now + random.uniform(7.5, 13.5)
         elif b.goal_kind == "sabotage":
             st = b.goal_data.get("station")
             if st and sab:
                 if sab["kind"] != "reactor":
                     b.goal_data["fixing"] = True
-                    b.pause_until = now + random.uniform(1.8, 3.0)
+                    b.pause_until = now + random.uniform(2.8, 4.6)
             else:
                 b.goal_kind = "idle"
         else:
-            b.pause_until = now + random.uniform(0.3, 0.9)
+            b.pause_until = now + random.uniform(2.2, 5.2)
             b.goal_kind = "idle"
 
 
@@ -745,6 +779,8 @@ def init_bots_for_meeting(room_obj: Any, now: float):
     m["last_speaker_id"] = None
     m["last_accuser_by_target"] = {}  # target_id -> (bot_id, reason_str)
     m["human_claims"] = {}            # pid -> {"room": ..., "evidence": ...}
+    m["ss_framed_ids"] = set()        # pids proven framed by a shapeshifter!
+    m["elim_suspect_id"] = None       # pid deduced by strict process-of-elimination!
 
     body_room = m.get("body_room")
     reporter_id = m.get("reporter_id")
@@ -759,6 +795,8 @@ def init_bots_for_meeting(room_obj: Any, now: float):
         b.voted = False
         b.defended_this_meeting = False
         b.ss_suspected = False
+        b.meeting_vote_pledge = None
+        b.meeting_vouched_pids = set()
         b.pending_replies = []
         b.sus_reasons = {}
         b.suspicion = {
@@ -820,10 +858,15 @@ def init_bots_for_meeting(room_obj: Any, now: float):
                     b.suspicion[s.perceived_id] -= 22.0
 
         for pid, (sec_tog, broom, bts) in b.buddy_time.items():
-            if pid in b.suspicion and sec_tog >= 3.5 and (now - bts) < 20.0:
-                if body_room and broom != body_room and broom not in ROOM_NEIGHBORS.get(body_room, set()):
+            if pid in b.suspicion and sec_tog >= 3.0 and (now - bts) < 35.0:
+                if not body_room or (broom != body_room and broom not in ROOM_NEIGHBORS.get(body_room, set())):
                     b.suspicion[pid] -= 44.0
                     b.vouched_for.add(pid)
+        # Also honor full-round following memory (if someone walked with you the whole round!)
+        for pid, (tot_sec, broom, bts) in b.round_together_sec.items():
+            if pid in b.suspicion and tot_sec >= 6.0 and (now - bts) < 50.0:
+                b.suspicion[pid] -= min(38.0, tot_sec * 2.2)
+                b.vouched_for.add(pid)
 
         for pid, sc in b.suspicion.items():
             if sc > 18.0:
@@ -834,13 +877,54 @@ def init_bots_for_meeting(room_obj: Any, now: float):
                 if other.role == "impostor" and other.id in b.suspicion:
                     b.suspicion[other.id] = -120.0
 
+        # Slower, natural human-paced meeting discussion timing (no instant robotic spam!)
         if bot.id == reporter_id:
-            b.next_speak_at = now + random.uniform(0.7, 1.3)
+            b.next_speak_at = now + random.uniform(2.0, 3.6)
         else:
-            b.next_speak_at = now + random.uniform(1.5, 5.8) + idx * 0.38
+            b.next_speak_at = now + random.uniform(4.2, 8.8) + idx * 1.15
 
-        vote_delay = random.uniform(3.5, min(15.0, room_obj.config.get("voting_time", 45) * 0.44))
+        vote_delay = random.uniform(6.5, min(20.0, room_obj.config.get("voting_time", 45) * 0.50))
         b.vote_at = m["voting_starts_at"] + vote_delay
+
+    # Automatic Process-of-Elimination Check right at meeting start!
+    _run_auto_elimination_deduction(room_obj, now)
+
+
+def _run_auto_elimination_deduction(room_obj: Any, now: float):
+    """Deduce the ONLY remaining suspect when shapeshifter/alibi math narrows living players down!"""
+    m = room_obj.meeting
+    if not m:
+        return
+    living = [p for p in room_obj.players if p.alive]
+    living_ids = {p.id for p in living}
+    living_imps = sum(1 for p in living if p.role == "impostor")
+    zh = room_obj.config.get("lang") == "zh"
+
+    for bot in living:
+        if not bot.is_bot or bot.role != "crewmate":
+            continue
+        b: BotBrain = bot.brain
+        # Build this bot's verified-cleared set (self + hard_cleared + strong round buddies/visuals!)
+        cleared = {bot.id}
+        for pid in b.hard_cleared:
+            if pid in living_ids:
+                cleared.add(pid)
+        for pid, (tot_sec, _, bts) in b.round_together_sec.items():
+            if pid in living_ids and tot_sec >= 8.0 and (now - bts) < 35.0 and b.suspicion.get(pid, 0.0) < 40.0:
+                cleared.add(pid)
+        for pid in m.get("ss_framed_ids", set()):
+            if pid in living_ids:
+                cleared.add(pid)
+        # If there was a doppelgänger / shapeshift proven, or <= 4 players left, check exact elimination!
+        unaccounted = [p for p in living if p.id not in cleared]
+        if len(unaccounted) == living_imps and len(unaccounted) >= 1 and (len(living) <= 5 or b.ss_suspected or b.saw_own_doppelganger):
+            for u in unaccounted:
+                if u.id in b.suspicion:
+                    b.suspicion[u.id] = max(b.suspicion[u.id], 118.0)
+                    b.meeting_vote_pledge = u.id
+                    b.meeting_vouched_pids.discard(u.id)
+                    b.sus_reasons[u.id] = "排除法只剩他一个人不在场" if zh else "process of elimination — everyone else is accounted for together"
+                    m["elim_suspect_id"] = u.id
 
 
 def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
@@ -861,7 +945,7 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
                 b.pending_replies.remove((first_ts, msg_txt))
                 room_obj.post_chat(bot, msg_txt, from_ai=True)
                 # Direct replies to humans do NOT burn up spontaneous remarks!
-                b.next_speak_at = max(b.next_speak_at, now + random.uniform(4.5, 8.0))
+                b.next_speak_at = max(b.next_speak_at, now + random.uniform(6.5, 11.5))
                 changed = True
                 continue
 
@@ -871,7 +955,7 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
                 room_obj.post_chat(bot, line, from_ai=True)
                 changed = True
             b.spoke_count += 1
-            b.next_speak_at = now + random.uniform(7.5, 13.5)
+            b.next_speak_at = now + random.uniform(10.5, 16.5)
 
         if not b.voted and now >= m["voting_starts_at"] and now >= b.vote_at:
             target = choose_bot_vote(room_obj, bot, now)
@@ -995,7 +1079,7 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
 
         # Proactively defend someone accused if we trust them (marinated / they defended us / we vouched for them)!
         for pid in m.get("accused_ids", set()):
-            if pid == bot.id:
+            if pid == bot.id or b.meeting_vote_pledge == pid:
                 continue
             p_obj = room_obj.get_player(pid)
             if not p_obj or not p_obj.alive:
@@ -1005,18 +1089,21 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
             if bt and bt[0] >= 3.5 and (now - bt[2]) < 20.0 and body_room and bt[1] != body_room:
                 b.ss_suspected = True
                 b.vouched_for.add(pid)
+                b.meeting_vouched_pids.add(pid)
                 brm = _short_room(bt[1])
                 return _pick_fresh(m, [
                     f"wait pause {pn} was literally with me in {brm}, gotta be shapeshifter",
                     f"nah hold up {pn} never left {brm} with me, could be ss",
                 ])
-            if b.marinate_sec.get(pid, 0.0) >= 10.0 and b.suspicion.get(pid, 0.0) < 65.0:
+            if b.marinate_sec.get(pid, 0.0) >= 10.0 and b.suspicion.get(pid, 0.0) < 40.0:
                 b.vouched_for.add(pid)
+                b.meeting_vouched_pids.add(pid)
                 return _pick_fresh(m, [
                     f"wait nah i dont think its {pn}, they walked with me forever and never killed me",
                     f"honestly {pn} had like 5 chances to kill me earlier and didnt, im vouching for {pn}",
                 ])
-            if (b.defended_by.get(pid, 0) >= 1 or pid in b.vouched_for) and b.suspicion.get(pid, 0.0) < 60.0:
+            if (b.defended_by.get(pid, 0) >= 1 or pid in b.vouched_for) and b.suspicion.get(pid, 0.0) < 35.0:
+                b.meeting_vouched_pids.add(pid)
                 return _pick_fresh(m, [
                     f"idk guys {pn} had my back earlier, part of me still thinks {pn} is clear",
                     f"hold on im siding with {pn} here, i already vouched for them and they seem safe",
@@ -1090,9 +1177,10 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
 
     if b.spoke_count == 1:
         top_id, top_sc = _top_suspect(b)
-        if top_sc >= 44.0 and top_id:
+        if top_sc >= 44.0 and top_id and top_id not in b.meeting_vouched_pids:
             t_obj = room_obj.get_player(top_id)
             if t_obj and t_obj.alive:
+                b.meeting_vote_pledge = top_id
                 tn = t_obj.name.lower()
                 rsn = b.sus_reasons.get(top_id, "")
                 if rsn:
@@ -1158,11 +1246,12 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
             if crime.kind == "vent": return _pick_fresh(m, [f"{cn}在{cr}钻管道了，快投他"])
             return _pick_fresh(m, [f"抓到{cn}在{cr}变形！"])
         for pid in m.get("accused_ids", set()):
-            if pid == bot.id:
+            if pid == bot.id or b.meeting_vote_pledge == pid:
                 continue
             p_obj = room_obj.get_player(pid)
-            if p_obj and p_obj.alive and (b.marinate_sec.get(pid, 0.0) >= 10.0 or b.defended_by.get(pid, 0) >= 1 or pid in b.vouched_for) and b.suspicion.get(pid, 0.0) < 60.0:
+            if p_obj and p_obj.alive and (b.marinate_sec.get(pid, 0.0) >= 10.0 or b.defended_by.get(pid, 0) >= 1 or pid in b.vouched_for) and b.suspicion.get(pid, 0.0) < 38.0:
                 b.vouched_for.add(pid)
+                b.meeting_vouched_pids.add(pid)
                 return _pick_fresh(m, [f"等等我觉得{p_obj.name}挺安全的，跟我待了那么久都没刀我，我保{p_obj.name}", f"先别投{p_obj.name}，之前他帮过我我还是信他"])
         for pid in b.hard_cleared:
             p_obj = room_obj.get_player(pid)
@@ -1186,9 +1275,10 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
 
     if b.spoke_count == 1:
         top_id, top_sc = _top_suspect(b)
-        if top_sc >= 44.0 and top_id:
+        if top_sc >= 44.0 and top_id and top_id not in b.meeting_vouched_pids:
             t_obj = room_obj.get_player(top_id)
             if t_obj and t_obj.alive:
+                b.meeting_vote_pledge = top_id
                 return _pick_fresh(m, [f"我投{t_obj.name}", f"感觉还是{t_obj.name}嫌疑最大，我投他"])
         if random.random() < 0.42:
             return _pick_fresh(m, ["信息还不够，先过吧", "没实锤别乱投，下轮抱团走"])
@@ -1303,10 +1393,15 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
     }
 
 
-def _queue_reply(bot: Any, now: float, text: str, delay_min: float = 0.65, delay_max: float = 1.45):
+def _queue_reply(bot: Any, now: float, text: str, delay_min: float = 2.1, delay_max: float = 3.8):
+    """Realistic human typing speed scaled by message length (~2.2s–6.2s) so chat feels genuinely human!"""
     b: BotBrain = bot.brain
     if len(b.pending_replies) < 4 and text:
-        b.pending_replies.append((now + random.uniform(delay_min, delay_max), text))
+        base_min = max(2.0, delay_min)
+        type_time = max(base_min, min(6.2, 1.55 + len(text) * 0.046)) + random.uniform(0.15, max(0.75, delay_max - delay_min))
+        # Ensure sequential replies from the same bot never collide on the same timestamp
+        last_t = b.pending_replies[-1][0] if b.pending_replies else now
+        b.pending_replies.append((max(now + type_time, last_t + 2.4), text))
 
 
 def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
@@ -1353,10 +1448,13 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                         b.suspicion[t.id] += bump
                         b.sus_reasons.setdefault(t.id, f"{sp_nm}说你{ev_type or '可疑'}" if zh else f"{sp_nm} called u out")
 
-                        # Check if this crewmate bot wants to jump in and defend t in live chat
+                        # STRICT ANTI-CONTRADICTION LOCK:
+                        # NEVER jump in to defend someone we ALREADY pledged to vote or strongly suspect!
                         if (
                             bot.role == "crewmate"
                             and t.id != bot.id
+                            and b.meeting_vote_pledge != t.id
+                            and b.suspicion.get(t.id, 0.0) < 32.0
                             and (bot.id, t.id) not in defended_pairs
                             and not any(s.perceived_id == t.id and s.kind in ("kill", "vent", "shift") for s in b.sightings)
                         ):
@@ -1377,6 +1475,9 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             db: BotBrain = def_bot.brain
             defended_pairs.add((def_bot.id, t.id))
             db.vouched_for.add(t.id)
+            db.meeting_vouched_pids.add(t.id)
+            if db.meeting_vote_pledge == t.id:
+                db.meeting_vote_pledge = None
             tnm = t.name if zh else t.name.lower()
             t_mar = db.marinate_sec.get(t.id, 0.0)
             t_def = db.defended_by.get(t.id, 0)
@@ -1516,8 +1617,194 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             if zh else
             _pick_fresh(m, [f"bro {dn} is literally dead lol", f"uh {sp_nm} {dn} is already dead..."])
         )
-        _queue_reply(b1, now, rep, 0.65, 1.35)
+        _queue_reply(b1, now, rep, 1.8, 3.0)
         return
+
+    # --- 0c. DIRECT "YOU SAW ME / I WAS FOLLOWING YOU" RECALL CHECK! ---
+    low_t = info["low"]
+    living_all = [p for p in room_obj.players if p.alive]
+    living_imps = sum(1 for p in living_all if p.role == "impostor")
+    has_elim_word = any(w in low_t for w in (
+        "only 4", "4 left", "four left", "only 3", "3 left", "three left",
+        "has to be", "must be", "gotta be", "only one left", "process of elimination",
+        "by elimination", "shapeshifted into", "shifted into", "排除法", "只剩",
+    ))
+    if not has_elim_word and any(w in low_t for w in (
+        "saw me", "following u", "following you", "followed u", "followed you",
+        "right behind u", "right behind you", "whole round", "entire round",
+        "一直跟着你", "你看到我了", "一整局",
+    )):
+        check_bots = [t for t in targets if t.is_bot] if targets else living_bots
+        best_match = None  # (total_sec, bot, room)
+        for bot in check_bots:
+            b: BotBrain = bot.brain
+            rt = b.round_together_sec.get(speaker.id)
+            tot_s = rt[0] if rt else 0.0
+            last_s = next((s for s in reversed(b.sightings) if s.perceived_id == speaker.id and (now - s.ts) < 75.0), None)
+            if tot_s >= 2.2 or last_s:
+                rm = rt[1] if rt else last_s.room
+                if best_match is None or tot_s > best_match[0]:
+                    best_match = (tot_s, bot, rm)
+        if best_match:
+            tot_s, mbot, mrm = best_match
+            mb: BotBrain = mbot.brain
+            if speaker.id in mb.suspicion:
+                mb.suspicion[speaker.id] -= min(55.0, 28.0 + tot_s * 1.8)
+            mb.vouched_for.add(speaker.id)
+            mb.meeting_vouched_pids.add(speaker.id)
+            if mb.meeting_vote_pledge == speaker.id:
+                mb.meeting_vote_pledge = None
+            mrm_s = _zh_room(mrm) if zh else _short_room(mrm)
+            rep = (
+                f"哦对对！不好意思{sp_nm}，你刚才一直在{mrm_s}跟着我，你确实安全"
+                if zh else
+                f"oh yeah my bad {sp_nm} facts, u were literally right with me around {mrm_s} — ur clear to me"
+            )
+            _queue_reply(mbot, now, rep, 2.0, 3.3)
+            return
+
+    # --- 0d. GENUINE PROCESS-OF-ELIMINATION & SHAPESHIFTER GROUP DEDUCTION! ---
+    # Handles nuanced multi-player explanations like:
+    #   "A, B and C were together and someone shapeshifted into C so it has to be D"
+    #   "there's only 4 left, me nova and luna were together so it must be astro"
+    #   "me and vega were with orbit, only pixel wasn't there"
+    has_group_cue = bool(
+        re.search(r"\b(w\s+me|on\s+4|on\s+3)\b", low_t)
+        or any(w in low_t for w in (
+            "together", "with me", "were with", "was with", "all three", "all 3",
+            "only 4", "4 left", "four left", "only 3", "3 left", "three left",
+            "has to be", "must be", "gotta be", "only one left", "process of elimination", "by elimination",
+            "last one", "rest of us", "everyone else", "we were all", "在一起", "一起走", "排除法", "只剩", "肯定是", "只能是",
+        ))
+    )
+    if has_group_cue and (len(targets) >= 2 or (len(targets) >= 1 and len(living_all) <= 5)):
+        # Distinguish who is claimed CLEAR/TOGETHER vs who is accused/concluded ("has to be D" / "so it's D")!
+        concluded_target = None
+        for concl_match in re.finditer(
+            r"(?:has to be|must be|gotta be|so its|so it's|so it is|only|vote|then its|then it's|肯定是|只能是|一定是|只剩)\s+([a-z0-9_\u4e00-\u9fff]+)",
+            low_t,
+        ):
+            word = concl_match.group(1)
+            for p in living_all:
+                if p.id != speaker.id and (p.name.lower() == word or p.color.lower() == word or COLOR_ZH_AI.get(p.color, "") == word):
+                    concluded_target = p
+                    break
+            if concluded_target:
+                break
+        # Detect who was framed by shapeshifter ("shapeshifted into C" / "shifted into C" / "ss as C")
+        ss_framed_p = None
+        for ss_match in re.finditer(
+            r"(?:shapeshifted into|shifted into|ss into|ss as|disguised as|morphed into|fake|变形成|假扮|伪装成)\s+([a-z0-9_\u4e00-\u9fff]+)",
+            low_t,
+        ):
+            word = ss_match.group(1)
+            for p in living_all:
+                if p.name.lower() == word or p.color.lower() == word or COLOR_ZH_AI.get(p.color, "") == word:
+                    ss_framed_p = p
+                    m.setdefault("ss_framed_ids", set()).add(p.id)
+                    break
+            if ss_framed_p:
+                break
+
+        # Build the cleared group claimed together: speaker (if "me/i/we/us") + mentioned non-concluded living players!
+        group_ids: set[str] = set()
+        if any(w in low_t for w in ("me", "i ", "we ", "us", "my", "我", "咱")):
+            group_ids.add(speaker.id)
+        for p in targets:
+            if concluded_target and p.id == concluded_target.id:
+                continue
+            group_ids.add(p.id)
+        if ss_framed_p:
+            group_ids.add(ss_framed_p.id)
+
+        unaccounted = [p for p in living_all if p.id not in group_ids]
+        if concluded_target and concluded_target not in unaccounted:
+            unaccounted = [concluded_target]
+
+        # Cross-check with living crewmate bots! Did ANY bot in that group actually walk with them?
+        confirming_bots = []
+        for bot in living_bots:
+            if bot.role != "crewmate":
+                continue
+            b: BotBrain = bot.brain
+            in_group = bot.id in group_ids
+            saw_group = any(
+                (b.round_together_sec.get(gid, [0])[0] >= 2.5 or any(s.perceived_id == gid and (now - s.ts) < 60.0 for s in b.sightings))
+                for gid in group_ids if gid != bot.id
+            )
+            # Only reject if bot actually caught someone IN the group killing/venting directly without SS
+            saw_hard_crime_in_group = any(
+                s.perceived_id in group_ids and s.kind in ("kill", "vent") and (now - s.ts) < 75.0
+                and (not ss_framed_p or s.perceived_id != ss_framed_p.id)
+                for s in b.sightings
+            )
+            if not saw_hard_crime_in_group and (in_group or saw_group or len(unaccounted) == living_imps):
+                confirming_bots.append(bot)
+
+        if unaccounted and confirming_bots:
+            suspect = concluded_target or unaccounted[0]
+            sn = suspect.name if zh else suspect.name.lower()
+            framed_nm = (ss_framed_p.name if zh else ss_framed_p.name.lower()) if ss_framed_p else ""
+            # Apply strong mathematical deduction to ALL confirming crewmate bots!
+            for bot in confirming_bots:
+                b: BotBrain = bot.brain
+                b.ss_suspected = b.ss_suspected or bool(ss_framed_p or info["ev_shift"])
+                for gid in group_ids:
+                    if gid in b.suspicion:
+                        b.suspicion[gid] = min(b.suspicion[gid], -55.0)
+                        b.meeting_vouched_pids.add(gid)
+                        if b.meeting_vote_pledge == gid:
+                            b.meeting_vote_pledge = None
+                for u in unaccounted:
+                    if u.id in b.suspicion:
+                        boost = 130.0 if len(unaccounted) <= living_imps else 72.0
+                        b.suspicion[u.id] = max(b.suspicion[u.id], boost)
+                        b.meeting_vote_pledge = u.id
+                        b.meeting_vouched_pids.discard(u.id)
+                        b.sus_reasons[u.id] = (
+                            f"排除法，其他人都在一起，只剩{sn}不在场"
+                            if zh else
+                            f"process of elimination — everyone else was together so it has to be {sn}"
+                        )
+            m["elim_suspect_id"] = suspect.id
+
+            # Responder #1: Crewmate bot confirms the EXACT logic out loud!
+            cbot = next((b for b in confirming_bots if b.id in group_ids), confirming_bots[0])
+            if zh:
+                if ss_framed_p and len(unaccounted) <= living_imps:
+                    rep1 = f"对！！我刚确实跟大家在一起，既然有人变形成{framed_nm}，排除法就只能是{sn}了！别跳过直接投{sn}"
+                elif len(unaccounted) <= living_imps:
+                    rep1 = f"算得太准了{sp_nm}，我们就剩{len(living_all)}个人，其他人都在一起的话排除法100%是{sn}！我锁票投{sn}"
+                else:
+                    un_str = "和".join(p.name for p in unaccounted[:2])
+                    rep1 = f"有道理！既然那几位在一起，内鬼肯定在{un_str}里面，我先投{sn}"
+            else:
+                if ss_framed_p and len(unaccounted) <= living_imps:
+                    rep1 = f"wait ur 100% right!! we were literally together and someone shifted into {framed_nm}, so by process of elimination it HAS to be {sn} — dont skip, voting {sn}"
+                elif len(unaccounted) <= living_imps:
+                    rep1 = f"oh facts {sp_nm}!! theres only {len(living_all)} of us left and if we were together then literally only {sn} is left — locking in {sn}"
+                else:
+                    un_str = " or ".join(p.name.lower() for p in unaccounted[:2])
+                    rep1 = f"yeah that actually makes total sense {sp_nm}, that clears our group and narrows it down to {un_str} — voting {sn}"
+            _queue_reply(cbot, now, rep1, 2.0, 3.6)
+
+            # Responder #2: If the deduced suspect is a bot, let THEM panic / counter-argue realistically!
+            if suspect.is_bot and suspect.alive and suspect.id != cbot.id:
+                my_r = _zh_room(suspect.brain.fake_alibi_room if suspect.role == "impostor" else suspect.brain.claimed_alibi_room) if zh else _short_room(suspect.brain.fake_alibi_room if suspect.role == "impostor" else suspect.brain.claimed_alibi_room)
+                if suspect.role == "impostor":
+                    rep2 = (
+                        f"等等别听{sp_nm}带节奏啊！我一直在{my_r}做任务，说不定是你们抱团里有人自导自演呢"
+                        if zh else
+                        f"wait hold on dont fall for {sp_nm}'s math im literally crew, i was doing tasks in {my_r} — one of u in that group is lying!"
+                    )
+                else:
+                    rep2 = (
+                        f"不是我啊！我真一直在{my_r}做任务，你们抱团里肯定混了内鬼！"
+                        if zh else
+                        f"bro im actually innocent i was solo in {my_r}, someone in ur group has to be lying!"
+                    )
+                _queue_reply(suspect, now, rep2, 3.4, 5.0)
+            return
 
     # --- 1. HUMAN GAVE HARD EVIDENCE / ACCUSATION / DIRECT TRICK QUESTION AGAINST SPECIFIC TARGET(S)! ---
     if info["is_accuse"] and targets:
@@ -1683,6 +1970,9 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
         # Pick ONE highly correlated reaction from a third-party bot (contradict > corroborate > believe)!
         if contradictor:
             cbot, ckind, croom = contradictor
+            cbot.brain.meeting_vouched_pids.add(target.id)
+            if cbot.brain.meeting_vote_pledge == target.id:
+                cbot.brain.meeting_vote_pledge = None
             if zh:
                 cmsg = f"等等，{tn}刚做过可视化任务是铁好人啊" if ckind == "visual" else f"等等{sp_nm}，{tn}一直和我待在{_zh_room(croom)}，根本没去{rm_lbl}，肯定是变形者！"
             else:
@@ -1691,10 +1981,12 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                     if ckind == "visual" else
                     f"wait stop {sp_nm}, {tn} was literally next to me in {_short_room(croom)} — has to be shapeshifter"
                 )
-            _queue_reply(cbot, now, cmsg, 1.1, 2.0)
+            _queue_reply(cbot, now, cmsg, 2.0, 3.4)
             replies_sent += 1
         elif corroborator:
             cbot, croom = corroborator
+            cbot.brain.meeting_vote_pledge = target.id
+            cbot.brain.meeting_vouched_pids.discard(target.id)
             cr_lbl = _zh_room(croom) if zh else _short_room(croom)
             if zh:
                 cmsg = _pick_fresh(m, [f"对！我刚也在{cr_lbl}看到{tn}了，信{sp_nm}这轮投{tn}", f"时间线对得上，刚看到{tn}往{cr_lbl}走，我跟投{tn}"])
@@ -1703,7 +1995,7 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                     f"wait that actually lines up, i saw {tn} over by {cr_lbl} right before — voting {tn}",
                     f"oh yeah i literally passed {tn} near {cr_lbl} too, im backing {sp_nm} up voting {tn}",
                 ])
-            _queue_reply(cbot, now, cmsg, 1.1, 2.1)
+            _queue_reply(cbot, now, cmsg, 2.1, 3.5)
             replies_sent += 1
         elif believer:
             if believer.role == "impostor" and target.role == "impostor":
@@ -1713,12 +2005,16 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                     f"u sure it was actually {tn} and not a shapeshifter?"
                 )
             elif info["ev_5050"]:
+                believer.brain.meeting_vote_pledge = target.id
+                believer.brain.meeting_vouched_pids.discard(target.id)
                 bmsg = (
                     f"行，既然{sp_nm}拿命保这票我就投{tn}，投错下轮出你"
                     if zh else
                     f"alright bet {sp_nm} im voting {tn} with u, if hes crew ur getting voted next"
                 )
             elif strong_ev:
+                believer.brain.meeting_vote_pledge = target.id
+                believer.brain.meeting_vouched_pids.discard(target.id)
                 if zh:
                     act = {"kill": "刀人", "vent": "钻管道", "shift": "变形"}.get(ev_type or "", "动手")
                     bmsg = _pick_fresh(m, [f"亲眼看到{tn}{act}？行我信你，这轮投{tn}", f"有这实锤直接投{tn}吧，我跟你投"])
@@ -1729,6 +2025,8 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                         f"solid enough for me, if {tn} really did that in {rm_lbl} im voting {tn}",
                     ])
             elif med_ev:
+                believer.brain.meeting_vote_pledge = target.id
+                believer.brain.meeting_vouched_pids.discard(target.id)
                 if zh:
                     bmsg = _pick_fresh(m, [f"听起来挺实锤的，我也倾向投{tn}", f"{tn}确实解释不清楚，我跟投{tn}"])
                 else:
@@ -1742,7 +2040,7 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                     if zh else
                     f"alright keeping an eye on {tn}, anyone else see where {tn} went?"
                 )
-            _queue_reply(believer, now, bmsg, 1.2, 2.2)
+            _queue_reply(believer, now, bmsg, 2.2, 3.6)
             replies_sent += 1
         return
 
@@ -1767,17 +2065,28 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             tb.vouched_for.add(speaker.id)
             if speaker.id in tb.suspicion:
                 tb.suspicion[speaker.id] -= 34.0
-        # If human claimed "i was with <bot>", THAT SPECIFIC BOT checks their memory!
-        if t.is_bot and any(w in info["low"] for w in ("with", "w ", "together", "和我", "一起")):
+        # If human claimed "i was with <bot>", THAT SPECIFIC BOT checks FULL ROUND following memory!
+        if t.is_bot and any(w in info["low"] for w in ("with", "w ", "together", "follow", "和我", "一起", "跟着")):
             tb: BotBrain = t.brain
             bt = tb.buddy_time.get(speaker.id)
-            if bt and bt[0] >= 2.0 and (now - bt[2]) < 28.0:
+            rt = tb.round_together_sec.get(speaker.id)
+            last_s = next((s for s in reversed(tb.sightings) if s.perceived_id == speaker.id and (now - s.ts) < 70.0), None)
+            was_together = (
+                (bt and bt[0] >= 1.5 and (now - bt[2]) < 45.0)
+                or (rt and rt[0] >= 2.2)
+                or (last_s is not None)
+            )
+            if was_together:
                 if speaker.id in tb.suspicion:
-                    tb.suspicion[speaker.id] -= 42.0
-                tb.trust[speaker.id] = min(90.0, tb.trust.get(speaker.id, 0.0) + 22.0)
+                    tb.suspicion[speaker.id] -= 46.0
+                tb.trust[speaker.id] = min(90.0, tb.trust.get(speaker.id, 0.0) + 24.0)
                 tb.vouched_for.add(speaker.id)
-                br_t = _zh_room(bt[1]) if zh else _short_room(bt[1])
-                rep = f"对，我和{sp_nm}刚才一直在{br_t}，他也安全" if zh else f"yeah facts me and {sp_nm} were together in {br_t}, {sp_nm} is safe too"
+                tb.meeting_vouched_pids.add(speaker.id)
+                if tb.meeting_vote_pledge == speaker.id:
+                    tb.meeting_vote_pledge = None
+                rm_pick = (rt[1] if rt else (bt[1] if bt else last_s.room))
+                br_t = _zh_room(rm_pick) if zh else _short_room(rm_pick)
+                rep = f"对，我和{sp_nm}刚才一直在{br_t}一起，他也安全" if zh else f"yeah facts me and {sp_nm} were together around {br_t}, {sp_nm} is safe too"
             else:
                 if t.role == "crewmate" and speaker.id in tb.suspicion:
                     tb.suspicion[speaker.id] += 45.0
@@ -1786,7 +2095,7 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                     tb.sus_reasons[speaker.id] = "撒谎说和我在一起" if zh else "lied about being with me"
                 my_r = _zh_room(tb.claimed_alibi_room) if zh else _short_room(tb.claimed_alibi_room)
                 rep = f"啊？{sp_nm}你刚才没跟我一起啊，我一个人在{my_r}" if zh else f"wait huh?? {sp_nm} u were NOT with me i was over in {my_r}..."
-            _queue_reply(t, now, rep, 0.75, 1.5)
+            _queue_reply(t, now, rep, 1.8, 3.2)
             return
         # If you defended a bot (especially under accusation), THAT BOT thanks you & pledges loyalty!
         if t.is_bot and t.alive:
@@ -1852,12 +2161,20 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             saw_there = next((s for s in reversed(b.sightings) if s.room == room_m and (now - s.ts) < 40.0), None)
             if was_there and answered < 2:
                 tsk = _zh_task(room_m) if zh else _short_task(room_m)
-                if saw_there:
+                cur_alibi = b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room
+                cur_lbl = _zh_room(cur_alibi) if zh else _short_room(cur_alibi)
+                if cur_alibi != room_m:
+                    if saw_there:
+                        sn = saw_there.perceived_name if zh else saw_there.perceived_name.lower()
+                        rep = f"我早点路过{rm_s}去{cur_lbl}的时候看到{sn}了" if zh else f"i swung through {rm_s} earlier on my way to {cur_lbl}, saw {sn} there"
+                    else:
+                        rep = f"我早点顺路去过{rm_s}，后来去了{cur_lbl}，当时没看到别人" if zh else f"i passed through {rm_s} earlier before heading to {cur_lbl}, didnt see anyone there"
+                elif saw_there:
                     sn = saw_there.perceived_name if zh else saw_there.perceived_name.lower()
                     rep = f"我刚才在{rm_s}{tsk}，里面还看到{sn}了" if zh else f"i was in {rm_s} doing {tsk}, saw {sn} in there too"
                 else:
                     rep = f"我刚去过{rm_s}{tsk}，当时里面没别人" if zh else f"i was in {rm_s} doing {tsk}, didnt see anyone else there"
-                _queue_reply(bot, now, rep, 0.7, 1.5)
+                _queue_reply(bot, now, rep, 2.0, 3.3)
                 answered += 1
             elif saw_there and answered < 2:
                 sn = saw_there.perceived_name if zh else saw_there.perceived_name.lower()
@@ -2005,10 +2322,16 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
         _queue_reply(best_bot, now, rep, 0.7, 1.4)
         return
 
-    # --- 9. GUARANTEED CONTEXTUAL RESPONSE TO ANY CASUAL / SARCASTIC / FREEFORM MESSAGE! ---
-    b1 = living_bots[0]
+    # --- 9. SMART CONTEXT-AWARE CONVERSATIONAL RESPONSE (NEVER REPETITIVE CANNED SLOP!) ---
+    b1 = max(living_bots, key=lambda bt: _top_suspect(bt.brain)[1])
     tid, tsc = _top_suspect(b1.brain)
     top_obj = room_obj.get_player(tid) if (tid and tsc >= 22.0) else None
+    alive_names = [p.name if zh else p.name.lower() for p in living_all if p.id not in (speaker.id, b1.id)]
+    cleared_names = [
+        room_obj.get_player(pid).name if zh else room_obj.get_player(pid).name.lower()
+        for pid in (b1.brain.hard_cleared | b1.brain.meeting_vouched_pids)
+        if room_obj.get_player(pid) and room_obj.get_player(pid).alive and pid != b1.id
+    ]
     if info["is_sarcastic"]:
         rep = (
             _pick_fresh(m, [f"哈哈{sp_nm}别开玩笑了，快说你刚才在哪", f"笑死，不过认真点这轮到底投谁啊"])
@@ -2019,33 +2342,47 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                 f"lol bro this lobby is cooked, seriously tho skip or vote?",
             ])
         )
+    elif any(w in low_t for w in ("listen", "think", "math", "wrong", "no ", "wait", "actually", "听我说", "想想", "不对")):
+        if top_obj and top_obj.alive:
+            tn = top_obj.name if zh else top_obj.name.lower()
+            rsn = b1.brain.sus_reasons.get(top_obj.id, "")
+            if zh:
+                rep = f"行我听你的{sp_nm}，说说你的推理吧，我现在主要怀疑{tn}" + (f"（{rsn}）" if rsn else "")
+            else:
+                rep = f"ok im listening {sp_nm}, break it down for me — rn my biggest sus is {tn}" + (f" ({rsn})" if rsn else "")
+        else:
+            clr_str = (", ".join(cleared_names[:2]) if cleared_names else ("没人" if zh else "nobody"))
+            rep = (
+                f"行你说{sp_nm}，现在活着的还有{len(living_all)}个，我保的人是{clr_str}，你觉得该投谁？"
+                if zh else
+                f"alright im listening {sp_nm}, theres {len(living_all)} of us left and i only clear {clr_str} so far — who u pointing at?"
+            )
     elif top_obj and top_obj.alive:
         tn = top_obj.name if zh else top_obj.name.lower()
         rep = (
-            _pick_fresh(m, [f"确实，不过我还在盯着{tn}，{sp_nm}你觉得投他还是过？", f"嗯嗯，话说{sp_nm}你刚才有没有碰到{tn}？"])
+            _pick_fresh(m, [f"有道理，不过我还在盯着{tn}，{sp_nm}你觉得投他还是过？", f"嗯嗯，话说{sp_nm}你刚才有没有碰到{tn}？"])
             if zh else
             _pick_fresh(m, [
-                f"fr tho, {sp_nm} what do u think about {tn}?",
-                f"yeah idk this round is wild, im still kinda watching {tn} ngl",
-                f"true {sp_nm}, u voting {tn} or skipping?",
+                f"fair point {sp_nm}, what do u think about {tn} tho?",
+                f"hear u {sp_nm}, im still watching {tn} closely — u voting {tn} or someone else?",
+                f"gotcha {sp_nm}, between {tn} and skipping which way u leaning?",
             ])
         )
     else:
+        rand_other = random.choice(alive_names) if alive_names else ("someone" if not zh else "别人")
         rep = (
             _pick_fresh(m, [
-                f"确实哈哈，话说{sp_nm}你刚才在哪个房间？",
-                f"这局太乱了，{sp_nm}你觉得先过还是有人可疑？",
-                f"有道理，下轮大家别落单了",
+                f"明白，话说{sp_nm}你刚才在哪个房间？有看到{rand_other}吗？",
+                f"这局线索太少了，还剩{len(living_all)}个人，{sp_nm}你怀疑谁？",
             ])
             if zh else
             _pick_fresh(m, [
-                f"fr this round is chaotic, {sp_nm} where were u btw?",
-                f"yeah idk man someone in here is lying hard, who u leaning {sp_nm}?",
-                f"true, feels like nobody saw anything near {br} — skip or u got a read?",
-                f"lowkey {sp_nm} u got any leads or should we just skip and group up?",
+                f"gotcha {sp_nm}, did u happen to see {rand_other} anywhere near {br}?",
+                f"fair enough, theres {len(living_all)} alive rn — u got a read on anyone or skip?",
+                f"noted {sp_nm}, drop who u were with so we can narrow this down",
             ])
         )
-    _queue_reply(b1, now, rep, 0.7, 1.45)
+    _queue_reply(b1, now, rep, 1.8, 3.2)
 
 
 def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
@@ -2072,22 +2409,37 @@ def choose_bot_vote(room_obj: Any, bot: Any, now: float) -> str:
                 return top_id
         return "skip"
 
+    # 1. Honor public vote pledge (anti-contradiction consistency!) if target is still strongly suspected!
+    if b.meeting_vote_pledge:
+        p_obj = room_obj.get_player(b.meeting_vote_pledge)
+        if p_obj and p_obj.alive and b.suspicion.get(p_obj.id, 0.0) >= 35.0:
+            return p_obj.id
+
     scored = sorted(
-        [(p.id, b.suspicion.get(p.id, 0.0) + random.uniform(-3.5, 3.5)) for p in living],
+        [(p.id, b.suspicion.get(p.id, 0.0) + random.uniform(-2.5, 2.5)) for p in living],
         key=lambda kv: -kv[1],
     )
     top_id, top_sc = scored[0]
     second_sc = scored[1][1] if len(scored) > 1 else -50.0
 
+    # NEVER vote someone we publicly vouched for this meeting unless overwhelming fresh evidence (>95)!
+    if top_id in b.meeting_vouched_pids and top_sc < 95.0:
+        return "skip"
+
     living_imps = sum(1 for p in room_obj.players if p.alive and p.role == "impostor")
     living_crew = sum(1 for p in room_obj.players if p.alive and p.role == "crewmate")
-    critical_vote = living_crew <= living_imps + 1
+    elim_id = room_obj.meeting.get("elim_suspect_id")
+    if elim_id and elim_id != bot.id and b.suspicion.get(elim_id, 0.0) >= 65.0:
+        return elim_id
+
+    # Critical end-game (3 or 4 players left -> DO NOT foolishly skip when there's a clear suspect!)
+    critical_vote = (living_crew <= living_imps + 1) or (len(living) + 1 <= 4 and top_sc >= 32.0)
     if critical_vote:
-        threshold = 22.0
+        threshold = 20.0
     else:
-        threshold = 58.0 if b.ss_suspected else 44.0
+        threshold = 54.0 if b.ss_suspected else 44.0
         if top_id in b.vouched_for or b.trust.get(top_id, 0.0) >= 24.0:
             threshold += 12.0
-    if top_sc >= threshold and (top_sc - second_sc >= 11.0 or top_sc >= 78.0 or critical_vote):
+    if top_sc >= threshold and (top_sc - second_sc >= 10.0 or top_sc >= 75.0 or critical_vote):
         return top_id
     return "skip"
