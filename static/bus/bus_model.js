@@ -12,7 +12,7 @@ import {
   createContactShadowTexture,
   LiveFotonEVCluster,
   LiveBeijingDispatchDisplay,
-} from "./textures.js";
+} from "./textures.js?v=bj2";
 
 export class RealisticCityBus {
   constructor(scene) {

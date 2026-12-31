@@ -6,11 +6,11 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { loadSkyHDRI, setMaxAnisotropy } from "./textures.js";
-import { RoadWorld, BUS_STOPS } from "./road.js";
-import { RealisticCityBus } from "./bus_model.js";
-import { BusPhysics } from "./physics.js";
-import { BusAudioEngine } from "./audio.js";
+import { loadSkyHDRI, setMaxAnisotropy } from "./textures.js?v=bj2";
+import { RoadWorld, BUS_STOPS } from "./road.js?v=bj2";
+import { RealisticCityBus } from "./bus_model.js?v=bj2";
+import { BusPhysics } from "./physics.js?v=bj2";
+import { BusAudioEngine } from "./audio.js?v=bj2";
 
 const $ = (id) => document.getElementById(id);
 

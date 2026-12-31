@@ -1,5 +1,5 @@
 // Authentic 12m Foton AUV Pure-Electric Beijing City Bus Dynamics + Dongguan Bridge Elevation & Tight Traffic Collisions!
-import { ROAD_HALF, BUS_STOPS, getRoadElevation, getRoadSlopeDZ } from "./road.js";
+import { ROAD_HALF, BUS_STOPS, getRoadElevation, getRoadSlopeDZ } from "./road.js?v=bj2";
 
 export class BusPhysics {
   constructor(audio) {

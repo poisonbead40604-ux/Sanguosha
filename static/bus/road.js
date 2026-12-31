@@ -15,7 +15,7 @@ import {
   createWoodGrainPBR,
   createBrickConcreteNormal,
   createContactShadowTexture,
-} from "./textures.js";
+} from "./textures.js?v=bj2";
 
 function mulberry32(seed) {
   let a = seed >>> 0;
