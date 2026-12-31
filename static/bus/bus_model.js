@@ -1,12 +1,14 @@
-// Museum-Grade Hard-Surface 40ft Low-Floor ETS City Bus (Edmonton New Flyer Xcelsior XD40 Style)
-// Pearl-White + ETS Royal Blue + Sky-Blue/Gold Clearcoat Livery, Alberta Plate, Arc Card Reader,
-// Live 3D Side Mirror Cameras, Interactive Cockpit & Full 26-Seat Passenger Cabin!
+// ETS 40ft Low-Floor City Bus — Loaded from Real Beveled Hard-Surface GLB (/static/models/ets_bus.glb)!
+// Upgraded with Full Real-Life PBR Materials, Ground Contact AO Shadow, Live 3D Mirrors & Volumetric Headlight Beams!
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
   createETSBusBodyPBR,
   createAlbertaPlateTexture,
   createBusInteriorTextures,
   createDestinationBoardTexture,
+  createMetalScratchesNormal,
+  createContactShadowTexture,
   LiveDashboardCluster,
   LiveETSSmartBusDisplay,
 } from "./textures.js";
@@ -19,7 +21,8 @@ export class RealisticCityBus {
     this.root.add(this.bodyGroup);
     this.scene.add(this.root);
 
-    this.wheels = [];
+    this.ready = false;
+    this.wheels = [];       // { pivot, spin, isFront }
     this.steeringWheel = null;
     this.wiperL = null;
     this.wiperR = null;
@@ -30,7 +33,11 @@ export class RealisticCityBus {
     this.clickables = [];
     this.switchMeshes = {};
 
-    // Real-time 3D Side Mirror Cameras + RenderTargets!
+    // Volumetric Headlight Cones & Floating Dust Motes Inside the Beams!
+    this.beamMeshes = [];
+    this.beamDust = null;
+
+    // Live 3D Exterior Side Mirrors
     this.mirrorLeftRT = new THREE.WebGLRenderTarget(256, 384, { depthBuffer: true });
     this.mirrorRightRT = new THREE.WebGLRenderTarget(256, 384, { depthBuffer: true });
     this.mirrorLeftCam = new THREE.PerspectiveCamera(44, 256 / 384, 0.25, 190);
@@ -44,368 +51,163 @@ export class RealisticCityBus {
 
     this.cluster = new LiveDashboardCluster();
     this.ibis = new LiveETSSmartBusDisplay();
-
     this.headlightL = null;
     this.headlightR = null;
     this.cabinLights = [];
 
-    this._buildMaterials();
-    this._buildExteriorBody();
-    this._buildWheels();
-    this._buildDoors();
-    this._buildMirrorsAndWipers();
-    this._buildCockpit();
-    this._buildPassengerCabin();
-    this._buildLights();
+    this._buildCalibratedPBRMaterials();
+    this._buildContactShadow();
+    this._buildDynamicCockpitElements();
+    this._buildLightsAndVolumetricBeams();
+    this.loadPromise = this._loadBusGLB();
   }
 
-  _buildMaterials() {
+  // EVERY MATERIAL SET LIKE REAL LIFE — Unique Roughness per Surface + True Metalness 1.0 on Raw Metals!
+  _buildCalibratedPBRMaterials() {
     const bodyPBR = createETSBusBodyPBR();
     const plateTex = createAlbertaPlateTexture();
     const intTex = createBusInteriorTextures();
+    const metalNormal = createMetalScratchesNormal(2, 2);
     const destTex = createDestinationBoardTexture("4", "WEST EDMONTON MALL", "VIA JASPER AVE · UNIVERSITY");
 
     this.m = {
-      // Iconic Clearcoat Pearl-White + ETS Royal Blue + Sky Blue Side Livery!
+      // Clearcoat Automotive Painted Body Panels (glossy clear layer over metallic base!)
       paintSide: new THREE.MeshPhysicalMaterial({
-        map: bodyPBR.map,
-        normalMap: bodyPBR.normalMap,
-        normalScale: new THREE.Vector2(0.45, 0.45),
-        roughness: 0.22,
-        metalness: 0.16,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.05,
+        map: bodyPBR.map, normalMap: bodyPBR.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.23, metalness: 0.18, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.25,
       }),
       paintWhite: new THREE.MeshPhysicalMaterial({
-        color: 0xf1f5fa,
-        roughness: 0.20,
-        metalness: 0.14,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.05,
+        color: 0xf1f5fa, roughness: 0.19, metalness: 0.12, clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.2,
       }),
       etsBlue: new THREE.MeshPhysicalMaterial({
-        color: 0x004b87,
-        roughness: 0.22,
-        metalness: 0.22,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.06,
+        color: 0x004b87, roughness: 0.21, metalness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.055, envMapIntensity: 1.3,
       }),
       etsSky: new THREE.MeshPhysicalMaterial({
-        color: 0x00a3e0,
-        roughness: 0.22,
-        metalness: 0.18,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.06,
+        color: 0x00a3e0, roughness: 0.24, metalness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.2,
       }),
-      albertaPlate: new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.35, metalness: 0.12 }),
-      glossBlack: new THREE.MeshPhysicalMaterial({
-        color: 0x10141a, roughness: 0.14, metalness: 0.35, clearcoat: 1.0, clearcoatRoughness: 0.05,
-      }),
-      matteTrim: new THREE.MeshStandardMaterial({ color: 0x1b2028, roughness: 0.78, metalness: 0.12 }),
+      // Raw Metals (metalness = 1.0, distinct roughness + micro-scratch normals!)
       chrome: new THREE.MeshPhysicalMaterial({
-        color: 0xdce4ee, roughness: 0.12, metalness: 0.96, clearcoat: 0.85, clearcoatRoughness: 0.06,
+        color: 0xe2e8f0, normalMap: metalNormal, normalScale: new THREE.Vector2(0.18, 0.18),
+        roughness: 0.09, metalness: 1.0, clearcoat: 0.6, clearcoatRoughness: 0.04, envMapIntensity: 1.5,
       }),
       alloyRim: new THREE.MeshPhysicalMaterial({
-        color: 0xbac4d0, roughness: 0.24, metalness: 0.90, clearcoat: 0.7, clearcoatRoughness: 0.12,
+        color: 0xc2cbd6, normalMap: metalNormal, normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.24, metalness: 1.0, clearcoat: 0.45, clearcoatRoughness: 0.12, envMapIntensity: 1.35,
+      }),
+      // Glossy Piano-Black Glass Surround & Matte Plastic/Rubber (unique roughness per material!)
+      glossBlack: new THREE.MeshPhysicalMaterial({
+        color: 0x10141a, roughness: 0.13, metalness: 0.32, clearcoat: 1.0, clearcoatRoughness: 0.045, envMapIntensity: 1.35,
+      }),
+      matteTrim: new THREE.MeshStandardMaterial({
+        color: 0x1b2028, roughness: 0.81, metalness: 0.08,
       }),
       tireRubber: new THREE.MeshStandardMaterial({
-        color: 0x191b1f, normalMap: intTex.tireNormal, normalScale: new THREE.Vector2(1.4, 1.4), roughness: 0.86, metalness: 0.04,
+        color: 0x181a1e, normalMap: intTex.tireNormal, normalScale: new THREE.Vector2(1.5, 1.5),
+        roughness: 0.91, metalness: 0.0,
       }),
+      // Smooth Refractive-Look Safety Glass (envMap reflections!)
       windshieldGlass: new THREE.MeshPhysicalMaterial({
-        color: 0xdcf0ff, roughness: 0.05, metalness: 0.05, transparent: true, opacity: 0.19,
-        clearcoat: 1.0, clearcoatRoughness: 0.03, depthWrite: false,
+        color: 0xdcf0ff, roughness: 0.035, metalness: 0.0, transparent: true, opacity: 0.18,
+        clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.55, depthWrite: false,
       }),
       sideGlass: new THREE.MeshPhysicalMaterial({
-        color: 0x9ec5e0, roughness: 0.06, metalness: 0.08, transparent: true, opacity: 0.30,
-        clearcoat: 1.0, clearcoatRoughness: 0.04, depthWrite: false,
+        color: 0x9bc4e2, roughness: 0.045, metalness: 0.0, transparent: true, opacity: 0.28,
+        clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.45, depthWrite: false,
       }),
+      // Interior Fabrics, Leather, Molded Plastic, Powder-Coated Steel & Rubber Flooring
       busFloor: new THREE.MeshStandardMaterial({
-        map: intTex.floorMap, normalMap: intTex.floorNormal, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.68, metalness: 0.05,
+        map: intTex.floorMap, normalMap: intTex.floorNormal, normalScale: new THREE.Vector2(1.0, 1.0),
+        roughness: 0.71, metalness: 0.02,
       }),
       seatMoquette: new THREE.MeshStandardMaterial({
-        map: intTex.seatMap, normalMap: intTex.seatNormal, normalScale: new THREE.Vector2(0.85, 0.85), roughness: 0.88, metalness: 0.02,
+        map: intTex.seatMap, normalMap: intTex.seatNormal, normalScale: new THREE.Vector2(0.95, 0.95),
+        roughness: 0.94, metalness: 0.0,
       }),
-      seatShell: new THREE.MeshPhysicalMaterial({ color: 0x262e3a, roughness: 0.42, metalness: 0.1, clearcoat: 0.4, clearcoatRoughness: 0.22 }),
+      seatShell: new THREE.MeshPhysicalMaterial({
+        color: 0x262e3a, roughness: 0.43, metalness: 0.06, clearcoat: 0.32, clearcoatRoughness: 0.26,
+      }),
       dashLeather: new THREE.MeshPhysicalMaterial({
-        color: 0x1c2129, normalMap: intTex.dashNormal, normalScale: new THREE.Vector2(0.65, 0.65), roughness: 0.56, metalness: 0.08, clearcoat: 0.25, clearcoatRoughness: 0.32,
+        color: 0x1c2129, normalMap: intTex.dashNormal, normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: 0.59, metalness: 0.04, clearcoat: 0.22, clearcoatRoughness: 0.35,
       }),
       dashGrey: new THREE.MeshStandardMaterial({
-        color: 0x323a46, normalMap: intTex.dashNormal, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.52, metalness: 0.22,
+        color: 0x323a46, normalMap: intTex.dashNormal, normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.49, metalness: 0.20,
       }),
-      ceilingPanel: new THREE.MeshStandardMaterial({ color: 0xdce2ea, roughness: 0.72, metalness: 0.04 }),
+      ceilingPanel: new THREE.MeshStandardMaterial({ color: 0xdce2ea, roughness: 0.76, metalness: 0.02 }),
       poleYellow: new THREE.MeshPhysicalMaterial({
-        color: 0xfacc15, roughness: 0.22, metalness: 0.35, clearcoat: 0.9, clearcoatRoughness: 0.08,
+        color: 0xfacc15, roughness: 0.20, metalness: 0.55, clearcoat: 0.92, clearcoatRoughness: 0.07, envMapIntensity: 1.2,
       }),
-      arcTeal: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.15, 2.0, 2.1), toneMapped: false }),
-      destBoard: new THREE.MeshBasicMaterial({ map: destTex, color: new THREE.Color(1.45, 1.35, 1.15), toneMapped: false }),
+      albertaPlate: new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.34, metalness: 0.14 }),
+
+      // Emissives & Live Displays (Selective HDR Bloom!)
+      arcTeal:       new THREE.MeshBasicMaterial({ color: new THREE.Color(0.15, 2.0, 2.1), toneMapped: false }),
+      destBoard:     new THREE.MeshBasicMaterial({ map: destTex, color: new THREE.Color(1.45, 1.35, 1.15), toneMapped: false }),
       clusterScreen: new THREE.MeshBasicMaterial({ map: this.cluster.texture, color: new THREE.Color(1.18, 1.18, 1.18), toneMapped: false }),
-      ibisScreen: new THREE.MeshBasicMaterial({ map: this.ibis.texture, color: new THREE.Color(1.12, 1.12, 1.12), toneMapped: false }),
-      mirrorL: new THREE.MeshBasicMaterial({ map: this.mirrorLeftRT.texture }),
-      mirrorR: new THREE.MeshBasicMaterial({ map: this.mirrorRightRT.texture }),
+      ibisScreen:    new THREE.MeshBasicMaterial({ map: this.ibis.texture, color: new THREE.Color(1.12, 1.12, 1.12), toneMapped: false }),
+      mirrorL:       new THREE.MeshBasicMaterial({ map: this.mirrorLeftRT.texture }),
+      mirrorR:       new THREE.MeshBasicMaterial({ map: this.mirrorRightRT.texture }),
+      headlightLens: new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 3.0, 2.5), toneMapped: false }),
+      drl:           new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 2.2, 2.6), toneMapped: false }),
+      tailLight:     new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.14, 0.10), toneMapped: false }),
+      brakeLight:    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.04, 0.03), toneMapped: false }),
+      reverseLight:  new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 0.2, 0.22), toneMapped: false }),
+      blinkL:        new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.14, 0.02), toneMapped: false }),
+      blinkR:        new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.14, 0.02), toneMapped: false }),
+      cabinStrip:    new THREE.MeshBasicMaterial({ color: new THREE.Color(1.85, 1.92, 2.05), toneMapped: false }),
     };
 
-    this.headlightLensMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 3.0, 2.5), toneMapped: false });
-    this.drlMat           = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 2.2, 2.6), toneMapped: false });
-    this.tailLightMat     = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.14, 0.10), toneMapped: false });
-    this.brakeLightMat    = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.04, 0.03), toneMapped: false });
-    this.reverseLightMat  = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.2, 0.2, 0.22), toneMapped: false });
-    this.blinkLMat        = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.14, 0.02), toneMapped: false });
-    this.blinkRMat        = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 0.14, 0.02), toneMapped: false });
-    this.cabinStripMat    = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.85, 1.92, 2.05), toneMapped: false });
+    this.headlightLensMat = this.m.headlightLens;
+    this.drlMat = this.m.drl;
+    this.tailLightMat = this.m.tailLight;
+    this.brakeLightMat = this.m.brakeLight;
+    this.reverseLightMat = this.m.reverseLight;
+    this.blinkLMat = this.m.blinkL;
+    this.blinkRMat = this.m.blinkR;
+    this.cabinStripMat = this.m.cabinStrip;
   }
 
-  _addBox(parent, mat, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0, cast = true) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.set(rx, ry, rz);
-    mesh.castShadow = cast;
-    mesh.receiveShadow = true;
-    parent.add(mesh);
-    return mesh;
+  // Soft Dark Ambient-Occlusion Contact Shadow under Chassis & Tires (so the bus NEVER looks floating!)
+  _buildContactShadow() {
+    const tex = createContactShadowTexture();
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity: 0.86, depthWrite: false,
+    });
+    const underChassis = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 13.0), mat);
+    underChassis.rotation.x = -Math.PI / 2;
+    underChassis.position.set(0, 0.018, 0);
+    this.root.add(underChassis);
   }
 
-  _buildExteriorBody() {
-    const g = this.bodyGroup;
-    const W = 2.55;
-    const hw = W / 2;
-
-    // 1. LOW-FLOOR CHASSIS
-    this._addBox(g, this.m.matteTrim, 0, 0.29, 0, W - 0.08, 0.12, 11.75);
-    this._addBox(g, this.m.busFloor,  0, 0.36, -0.1, W - 0.16, 0.03, 11.55, 0, 0, 0, false);
-
-    // 2. PEARL-WHITE NEW FLYER XCELSIOR ROOF + ETS BLUE ROOF FAIRINGS + HVAC POD!
-    this._addBox(g, this.m.paintWhite,   0, 3.04, 0.10, W - 0.06, 0.14, 11.55);
-    this._addBox(g, this.m.ceilingPanel, 0, 2.95, 0.10, W - 0.22, 0.04, 11.35, 0, 0, 0, false);
-    for (const s of [-1, 1]) {
-      this._addBox(g, this.m.etsBlue, s * (hw - 0.07), 2.96, 0.1, 0.14, 0.18, 11.65, 0, 0, s * 0.24);
-    }
-    // Streamlined Rooftop HVAC & Zero-Emission Roof Fairing Pod
-    this._addBox(g, this.m.paintWhite, 0, 3.24, -0.6, 1.88, 0.28, 4.6);
-    this._addBox(g, this.m.etsSky,     0, 3.26, -0.6, 1.91, 0.06, 4.5);
-    this._addBox(g, this.m.matteTrim,  0, 3.39, -0.6, 1.56, 0.05, 4.1);
-    this._addBox(g, this.m.paintWhite, 0, 3.19, -3.15, 1.76, 0.22, 0.75, 0.32, 0, 0);
-    this._addBox(g, this.m.paintWhite, 0, 3.19,  1.95, 1.76, 0.22, 0.75, -0.32, 0, 0);
-    for (const fz of [-1.8, -0.6, 0.6]) {
-      const fan = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.06, 16), this.m.glossBlack);
-      fan.position.set(0, 3.41, fz);
-      g.add(fan);
-    }
-    this._addBox(g, this.m.glossBlack, 0, 3.13, -4.15, 0.85, 0.07, 0.75);
-    this._addBox(g, this.m.glossBlack, 0, 3.13,  3.75, 0.85, 0.07, 0.75);
-
-    // 3. LEFT SIDE WALL (ETS Pearl-White / Sky-Blue / Royal-Blue Livery!)
-    for (const [z0, z1] of [[-5.82, -4.12], [-2.58, 1.88], [3.42, 5.85]]) {
-      const len = z1 - z0, zm = (z0 + z1) * 0.5;
-      this._addBox(g, this.m.paintSide, -hw + 0.04, 0.88, zm, 0.08, 1.16, len);
-    }
-    for (const wz of [-3.35, 2.65]) {
-      this._addBox(g, this.m.paintWhite, -hw + 0.04, 1.32, wz, 0.08, 0.30, 1.62);
-      this._addBox(g, this.m.matteTrim,  -hw - 0.01, 1.16, wz, 0.07, 0.07, 1.56);
-      this._addBox(g, this.m.matteTrim,  -hw + 0.42, 0.72, wz, 0.64, 0.88, 1.48, 0, 0, 0, false);
-    }
-    this._addBox(g, this.m.glossBlack, -hw + 0.04, 2.86, 0.0, 0.08, 0.24, 11.75);
-    for (const pz of [-5.78, -3.95, -2.05, -0.15, 1.75, 3.65, 5.78]) {
-      this._addBox(g, this.m.glossBlack, -hw + 0.045, 2.15, pz, 0.09, 1.48, 0.14);
-    }
-    this._addBox(g, this.m.sideGlass, -hw + 0.02, 2.15, 0.0, 0.03, 1.36, 11.35, 0, 0, 0, false);
-
-    // 4. RIGHT SIDE WALL (Curbside with Open Doorways + Side LED Route Sign!)
-    for (const [z0, z1] of [[-4.30, -4.12], [-2.58, -1.00], [0.30, 1.88], [3.42, 5.85]]) {
-      const len = z1 - z0, zm = (z0 + z1) * 0.5;
-      this._addBox(g, this.m.paintSide, hw - 0.04, 0.88, zm, 0.08, 1.16, len);
-    }
-    for (const wz of [-3.35, 2.65]) {
-      this._addBox(g, this.m.paintWhite, hw - 0.04, 1.32, wz, 0.08, 0.30, 1.62);
-      this._addBox(g, this.m.matteTrim,  hw + 0.01, 1.16, wz, 0.07, 0.07, 1.56);
-      this._addBox(g, this.m.matteTrim,  hw - 0.42, 0.72, wz, 0.64, 0.88, 1.48, 0, 0, 0, false);
-    }
-    this._addBox(g, this.m.glossBlack, hw - 0.04, 2.86, 0.0, 0.08, 0.24, 11.75);
-    for (const pz of [-5.78, -4.28, -2.55, -1.02, 0.32, 2.10, 3.90, 5.78]) {
-      this._addBox(g, this.m.glossBlack, hw - 0.045, 2.15, pz, 0.09, 1.48, 0.14);
-    }
-    this._addBox(g, this.m.sideGlass, hw - 0.02, 2.15, -2.65, 0.03, 1.36, 3.22, 0, 0, 0, false);
-    this._addBox(g, this.m.sideGlass, hw - 0.02, 2.15,  3.06, 0.03, 1.36, 5.42, 0, 0, 0, false);
-    this._addBox(g, this.m.destBoard, hw - 0.05, 2.52, -3.35, 0.03, 0.28, 1.30, 0, 0, 0, false);
-
-    // 5. SCULPTED NEW FLYER XCELSIOR FRONT FASCIA (ETS Blue Lower Mask, Pearl White Chin, Alberta Plate & Bike Rack!)
-    this._addBox(g, this.m.etsBlue,    0, 0.54, -5.92, W, 0.44, 0.24);
-    this._addBox(g, this.m.matteTrim,  0, 0.34, -5.98, W - 0.14, 0.14, 0.16);
-    this._addBox(g, this.m.paintWhite, 0, 0.96, -5.92, W - 0.08, 0.46, 0.18);
-    this._addBox(g, this.m.etsSky,     0, 0.74, -6.015, W - 0.10, 0.055, 0.03); // Crisp ETS Sky-Blue front stripe!
-    for (const gy of [0.87, 0.95, 1.03]) {
-      this._addBox(g, this.m.chrome, 0, gy, -6.02, 1.05, 0.024, 0.03);
-    }
-    // Authentic Front Alberta License Plate ("Alberta · ETS-4820 · Wild Rose Country")!
-    this._addBox(g, this.m.albertaPlate, 0, 0.55, -6.05, 0.42, 0.20, 0.02);
-
-    // Dual Recessed LED Projector Headlights + DRLs + Front Turn Indicators + Bumper Fog Lamps
-    for (const s of [-1, 1]) {
-      this._addBox(g, this.m.glossBlack,     s * 0.95, 0.94, -5.98, 0.48, 0.28, 0.10);
-      this._addBox(g, this.headlightLensMat, s * 0.89, 0.95, -6.03, 0.24, 0.13, 0.03, 0, 0, 0, false);
-      this._addBox(g, this.drlMat,           s * 0.94, 0.84, -6.035, 0.42, 0.035, 0.02, 0, 0, 0, false);
-      this._addBox(g, s < 0 ? this.blinkLMat : this.blinkRMat, s * 1.14, 0.98, -6.03, 0.11, 0.14, 0.03, 0, 0, 0, false);
-      this._addBox(g, this.drlMat,           s * 0.96, 0.50, -6.04, 0.16, 0.08, 0.02, 0, 0, 0, false);
-    }
-
-    // Sloped A-Pillars + Panoramic Front Windshield + ETS Blue Brow Cap + Glowing LED Destination Sign!
-    for (const s of [-1, 1]) {
-      this._addBox(g, this.m.glossBlack, s * (hw - 0.06), 2.08, -5.85, 0.14, 1.88, 0.16, -0.07, 0, 0);
-    }
-    this._addBox(g, this.m.glossBlack,      0, 2.86, -5.82, W - 0.06, 0.42, 0.24, -0.08, 0, 0);
-    this._addBox(g, this.m.etsBlue,         0, 3.06, -5.75, W - 0.12, 0.12, 0.34, 0.18, 0, 0);
-    this._addBox(g, this.m.destBoard,       0, 2.84, -5.945, 2.12, 0.33, 0.02, -0.08, 0, 0, false);
-    this._addBox(g, this.m.windshieldGlass, 0, 1.94, -5.88, W - 0.22, 1.54, 0.03, -0.07, 0, 0, false);
-
-    // 6. REAR ENGINE BAY FASCIA (ETS Blue & Pearl-White Split + Alberta Plate + LED Brake/Tail/Reverse Bars!)
-    this._addBox(g, this.m.paintWhite,   0, 2.02, 5.90, W, 1.35, 0.22);
-    this._addBox(g, this.m.etsBlue,      0, 0.94, 5.90, W, 0.92, 0.22);
-    this._addBox(g, this.m.etsSky,       0, 1.40, 6.015, W - 0.08, 0.08, 0.02);
-    this._addBox(g, this.m.glossBlack,   0, 2.66, 5.90, W - 0.08, 0.62, 0.20);
-    this._addBox(g, this.m.matteTrim,    0, 0.44, 5.94, W, 0.32, 0.18);
-    this._addBox(g, this.m.albertaPlate, 0, 0.66, 6.03, 0.42, 0.20, 0.02);
-    for (let ry = 0.88; ry <= 1.32; ry += 0.11) {
-      this._addBox(g, this.m.matteTrim, 0, ry, 6.02, 1.42, 0.04, 0.04);
-    }
-    for (const s of [-1, 1]) {
-      this._addBox(g, this.m.glossBlack,    s * 1.05, 1.18, 6.01, 0.32, 0.78, 0.06);
-      this._addBox(g, this.tailLightMat,    s * 1.05, 1.38, 6.045, 0.24, 0.18, 0.02, 0, 0, 0, false);
-      this._addBox(g, this.brakeLightMat,   s * 1.05, 1.16, 6.045, 0.24, 0.20, 0.02, 0, 0, 0, false);
-      this._addBox(g, this.reverseLightMat, s * 1.05, 0.96, 6.045, 0.24, 0.12, 0.02, 0, 0, 0, false);
-      this._addBox(g, s < 0 ? this.blinkLMat : this.blinkRMat, s * 1.05, 0.82, 6.045, 0.24, 0.11, 0.02, 0, 0, 0, false);
-    }
-    this._addBox(g, this.brakeLightMat, 0, 2.94, 6.01, 0.75, 0.07, 0.03, 0, 0, 0, false);
-    const exh = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.45, 10), this.m.chrome);
-    exh.rotation.x = Math.PI / 2;
-    exh.position.set(-0.88, 0.26, 6.02);
-    g.add(exh);
-  }
-
-  _buildWheels() {
-    const makeWheel = (isDualRear) => {
-      const spin = new THREE.Group();
-      const tireW = isDualRear ? 0.56 : 0.31;
-      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.50, 0.50, tireW, 28), this.m.tireRubber);
-      tire.rotation.z = Math.PI / 2;
-      tire.castShadow = true;
-      spin.add(tire);
-
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.31, tireW + 0.02, 20), this.m.alloyRim);
-      rim.rotation.z = Math.PI / 2;
-      spin.add(rim);
-
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, tireW + 0.07, 14), this.m.matteTrim);
-      hub.rotation.z = Math.PI / 2;
-      spin.add(hub);
-
-      const lugGeo = new THREE.CylinderGeometry(0.018, 0.018, tireW + 0.05, 6);
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        const lug = new THREE.Mesh(lugGeo, this.m.chrome);
-        lug.rotation.z = Math.PI / 2;
-        lug.position.set(0, Math.cos(a) * 0.22, Math.sin(a) * 0.22);
-        spin.add(lug);
-      }
-      return spin;
-    };
-
-    for (const ws of [
-      { x: -1.10, z: -3.35, front: true },
-      { x:  1.10, z: -3.35, front: true },
-      { x: -0.98, z:  2.65, front: false },
-      { x:  0.98, z:  2.65, front: false },
-    ]) {
-      const pivot = new THREE.Group();
-      pivot.position.set(ws.x, 0.50, ws.z);
-      const spin = makeWheel(!ws.front);
-      pivot.add(spin);
-      this.root.add(pivot);
-      this.wheels.push({ pivot, spin, isFront: ws.front });
-    }
-  }
-
-  _buildDoors() {
-    const buildDoorLeaf = (width, hingeSide) => {
-      const pivot = new THREE.Group();
-      const offset = hingeSide * (width / 2);
-      this._addBox(pivot, this.m.glossBlack, 0, 1.15, offset, 0.06, 2.28, width - 0.02);
-      this._addBox(pivot, this.m.etsBlue,    0.01, 0.42, offset, 0.05, 0.62, width - 0.10);
-      this._addBox(pivot, this.m.sideGlass,  0, 1.48, offset, 0.025, 1.45, width - 0.12, 0, 0, 0, false);
-      this._addBox(pivot, this.m.poleYellow, -0.06, 1.25, offset, 0.03, 0.03, width - 0.20, 0, 0, 0, false);
-      return pivot;
-    };
-
-    const makePair = (zCenter) => {
-      const left = buildDoorLeaf(0.62, 1);
-      left.position.set(1.24, 0.38, zCenter - 0.62);
-      const right = buildDoorLeaf(0.62, -1);
-      right.position.set(1.24, 0.38, zCenter + 0.62);
-      this.bodyGroup.add(left);
-      this.bodyGroup.add(right);
-      return [left, right];
-    };
-
-    [this.frontDoorL, this.frontDoorR] = makePair(-4.95);
-    [this.rearDoorL,  this.rearDoorR]  = makePair(-0.35);
-  }
-
-  _buildMirrorsAndWipers() {
-    const g = this.bodyGroup;
-    for (const s of [-1, 1]) {
-      this._addBox(g, this.m.matteTrim, s * 1.38, 2.28, -5.88, 0.34, 0.06, 0.07);
-      this._addBox(g, this.m.matteTrim, s * 1.54, 2.02, -5.94, 0.06, 0.56, 0.07);
-      const housing = this._addBox(g, this.m.glossBlack, s * 1.54, 2.02, -5.95, 0.24, 0.56, 0.11, 0, s * -0.22, 0);
-      const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.20, 0.50), s < 0 ? this.m.mirrorL : this.m.mirrorR);
-      glass.position.set(0, 0, 0.058);
-      glass.scale.x = -1;
-      housing.add(glass);
-    }
-
-    const makeWiper = (xPivot) => {
-      const piv = new THREE.Group();
-      piv.position.set(xPivot, 1.22, -5.93);
-      this._addBox(piv, this.m.matteTrim, 0, 0.34, -0.02, 0.03, 0.72, 0.025, 0, 0, 0, false);
-      this._addBox(piv, this.m.glossBlack, 0, 0.64, -0.01, 0.025, 0.68, 0.02, 0, 0, 0, false);
-      g.add(piv);
-      return piv;
-    };
-    this.wiperL = makeWiper(-0.62);
-    this.wiperR = makeWiper(0.54);
-  }
-
-  _buildCockpit() {
+  // Live Interactive Screens, Mirror Glass & Clickable 3D Cockpit Switches mounted to bodyGroup
+  _buildDynamicCockpitElements() {
     const g = this.bodyGroup;
     const dx = -0.68;
 
-    // Driver Platform & Ergonomic Air-Suspended Seat
-    this._addBox(g, this.m.matteTrim,    dx, 0.54, -4.75, 0.92, 0.36, 1.25);
-    this._addBox(g, this.m.seatMoquette, dx, 0.98, -4.55, 0.54, 0.14, 0.52);
-    this._addBox(g, this.m.seatMoquette, dx, 1.44, -4.28, 0.52, 0.78, 0.12, -0.10, 0, 0);
-    // Clear Glass Protective Operator Shield Behind Seat (unobstructed right sightline to doors & SmartBus screen!)
-    this._addBox(g, this.m.matteTrim,       dx + 0.48, 1.38, -4.12, 0.06, 1.72, 0.10);
-    this._addBox(g, this.m.windshieldGlass, dx + 0.48, 1.65, -4.38, 0.025, 1.15, 0.48, 0, 0, 0, false);
-    this._addBox(g, this.m.windshieldGlass, dx,        1.75, -4.08, 0.94, 1.45, 0.03, 0, 0, 0, false);
-
-    // Wrap-Around New Flyer / VDV Cockpit Console
-    this._addBox(g, this.m.dashLeather, dx,        1.14, -5.54, 1.06, 0.54, 0.54);
-    this._addBox(g, this.m.dashLeather, dx + 0.66, 1.12, -5.34, 0.48, 0.52, 0.68, 0, -0.34, 0);
-    this._addBox(g, this.m.dashLeather, dx - 0.52, 1.08, -5.18, 0.24, 0.48, 0.88);
-    this._addBox(g, this.m.dashGrey,    dx,        1.62, -5.36, 0.76, 0.06, 0.36);
-    this._addBox(g, this.m.dashGrey,    dx - 0.36, 1.47, -5.36, 0.05, 0.28, 0.34);
-    this._addBox(g, this.m.dashGrey,    dx + 0.36, 1.47, -5.36, 0.05, 0.28, 0.34);
-
+    // Live VDV/New Flyer Instrument Cluster & ETS SmartBus GPS Screen
     const clusterPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.25), this.m.clusterScreen);
     clusterPlane.position.set(dx, 1.46, -5.23);
     clusterPlane.rotation.x = -0.26;
     g.add(clusterPlane);
 
-    // ETS SmartBus Route Computer & Live GPS Touchscreen
-    this._addBox(g, this.m.matteTrim, dx + 0.58, 1.54, -5.26, 0.34, 0.23, 0.05, -0.22, -0.34, 0);
     const ibisPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.30, 0.19), this.m.ibisScreen);
     ibisPlane.position.set(dx + 0.568, 1.545, -5.230);
     ibisPlane.rotation.set(-0.22, -0.34, 0);
     g.add(ibisPlane);
 
-    // Clickable 3D Rocker Switches
+    // Live 3D Side Mirror Reflective Glass mounted directly on the beveled GLB mirror housings!
+    for (const s of [-1, 1]) {
+      const mHolder = new THREE.Group();
+      mHolder.position.set(s * 1.54, 2.02, -5.95);
+      mHolder.rotation.y = s * -0.22;
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.20, 0.50), s < 0 ? this.m.mirrorL : this.m.mirrorR);
+      glass.position.set(0, 0, 0.058);
+      glass.scale.x = -1;
+      mHolder.add(glass);
+      g.add(mHolder);
+    }
+
+    // Clickable 3D Dashboard Rocker Switches
     const addSwitch = (id, label, x, y, z, onHex, offHex = 0x2a323e, rotY = -0.35) => {
       const mat = new THREE.MeshBasicMaterial({ color: onHex, toneMapped: false });
       const btn = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.036, 0.034), mat);
@@ -424,97 +226,148 @@ export class RealisticCityBus {
     addSwitch("cabin",   "Cabin Lights [I]", dx + 0.62, 1.31, -5.04, 0xfef08a);
     addSwitch("wipers",  "Wipers [R]",       dx + 0.70, 1.31, -5.01, 0x60a5fa);
     addSwitch("park",    "Park Brake [P]",   dx - 0.48, 1.32, -5.02, 0xef4444, 0x334155, 0);
-
-    // Steering Column & 4-Spoke Heavy Bus Steering Wheel
-    const colPivot = new THREE.Group();
-    colPivot.position.set(dx, 1.26, -5.06);
-    colPivot.rotation.x = 0.74;
-    g.add(colPivot);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.052, 0.34, 12), this.m.matteTrim);
-    shaft.position.set(0, -0.08, 0);
-    colPivot.add(shaft);
-    this._addBox(colPivot, this.m.matteTrim, -0.14, 0.02, 0, 0.18, 0.018, 0.018, 0, 0, -0.15, false);
-    this._addBox(colPivot, this.m.matteTrim,  0.14, 0.02, 0, 0.18, 0.018, 0.018, 0, 0,  0.15, false);
-
-    this.steeringWheel = new THREE.Group();
-    this.steeringWheel.position.set(0, 0.12, 0);
-    colPivot.add(this.steeringWheel);
-
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.022, 12, 32), this.m.dashLeather);
-    rim.rotation.x = Math.PI / 2;
-    this.steeringWheel.add(rim);
-    this.steeringWheel.add(new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.092, 0.045, 16), this.m.dashGrey));
-    this.steeringWheel.add(new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.052, 12), this.m.chrome));
-    for (const ang of [-0.35, Math.PI + 0.35, Math.PI * 0.5 - 0.38, Math.PI * 0.5 + 0.38]) {
-      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, 0.036), this.m.dashGrey);
-      sp.position.set(Math.cos(ang) * 0.11, -0.005, Math.sin(ang) * 0.11);
-      sp.rotation.y = -ang;
-      this.steeringWheel.add(sp);
-    }
-
-    this._addBox(g, this.m.glossBlack, dx, 2.58, -5.62, 0.72, 0.18, 0.03, 0.22, 0, 0, false);
-    this._addBox(g, this.m.glossBlack,  0, 2.58, -5.54, 0.38, 0.14, 0.04, 0.18, 0, 0, false);
-
-    // Authentic Edmonton ETS Cash Farebox + Glowing Teal ARC CARD Tap Validator at Front Steps!
-    this._addBox(g, this.m.dashGrey, 0.42, 0.88, -4.95, 0.28, 1.02, 0.34);
-    this._addBox(g, this.m.etsBlue,  0.42, 1.44, -4.95, 0.24, 0.20, 0.22);
-    this._addBox(g, this.m.arcTeal,  0.54, 1.46, -4.95, 0.03, 0.10, 0.12, 0, 0, 0, false); // Glowing Arc Tap Target!
   }
 
-  _buildPassengerCabin() {
+  // Real SpotLights + Soft-Edged Volumetric Headlight Light Beams + Floating Illuminated Dust Motes!
+  _buildLightsAndVolumetricBeams() {
     const g = this.bodyGroup;
-    const addSeat = (x, y, z, facing = -1) => {
-      this._addBox(g, this.m.seatShell,    x, y + 0.22, z, 0.42, 0.44, 0.06, 0, 0, 0, false);
-      this._addBox(g, this.m.seatMoquette, x, y + 0.46, z, 0.44, 0.08, 0.42, 0, 0, 0, false);
-      this._addBox(g, this.m.seatMoquette, x, y + 0.84, z - facing * 0.19, 0.44, 0.72, 0.08, facing * 0.08, 0, 0, false);
-      this._addBox(g, this.m.poleYellow,   x, y + 1.22, z - facing * 0.21, 0.34, 0.035, 0.035, 0, 0, 0, false);
-    };
 
-    for (const sz of [-3.1, -2.15, -1.2, -0.25, 0.75, 1.75, 2.85, 3.85, 4.85]) {
-      const yLift = (sz > 1.5 && sz < 3.6) ? 0.56 : 0.38;
-      addSeat(-0.96, yLift, sz, -1);
-      addSeat(-0.50, yLift, sz, -1);
-    }
-    for (const sz of [-3.1, -2.15, 0.95, 1.95, 2.95, 3.95, 4.85]) {
-      const yLift = (sz > 1.5 && sz < 3.6) ? 0.56 : 0.38;
-      addSeat(0.96, yLift, sz, -1);
-      addSeat(0.50, yLift, sz, -1);
-    }
-    for (const rx of [-0.94, -0.47, 0.0, 0.47, 0.94]) addSeat(rx, 0.62, 5.42, -1);
+    // Soft Volumetric Cone Shader (Fresnel edge fade + smooth distance fade — ZERO hard edges!)
+    const beamMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      uniforms: {
+        uColor: { value: new THREE.Color(1.0, 0.94, 0.80) },
+        uOpacity: { value: 0.16 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vViewDirW;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          vViewDirW = normalize(cameraPosition - wp.xyz);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vViewDirW;
+        void main() {
+          float fresnel = pow(max(0.0, abs(dot(normalize(vNormalW), normalize(vViewDirW)))), 1.85);
+          // Cone uv.y = 1 near tip (headlight lens), 0 at far end
+          float distFade = smoothstep(0.0, 0.85, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+          float alpha = fresnel * distFade * uOpacity;
+          gl_FragColor = vec4(uColor * alpha * 1.4, alpha);
+        }
+      `,
+    });
+    this.beamMat = beamMat;
 
-    const poleGeo = new THREE.CylinderGeometry(0.022, 0.022, 2.58, 8);
-    for (const pz of [-3.7, -1.6, 0.45, 2.4, 4.3]) {
-      for (const sx of [-0.36, 0.36]) {
-        const pole = new THREE.Mesh(poleGeo, this.m.poleYellow);
-        pole.position.set(sx, 1.66, pz);
-        g.add(pole);
-      }
-    }
-    for (const sx of [-0.36, 0.36]) this._addBox(g, this.m.poleYellow, sx, 2.38, 0.4, 0.036, 0.036, 8.8, 0, 0, 0, false);
-    for (const sx of [-0.52, 0.52]) this._addBox(g, this.cabinStripMat, sx, 2.91, 0.3, 0.10, 0.03, 9.6, 0, 0, 0, false);
-  }
+    const beamLen = 28.0;
+    const coneGeo = new THREE.CylinderGeometry(0.14, 3.4, beamLen, 24, 1, true);
+    coneGeo.translate(0, -beamLen * 0.5, 0);
+    coneGeo.rotateX(-Math.PI / 2); // Points cleanly along -Z forward!
 
-  _buildLights() {
-    const g = this.bodyGroup;
     const makeHeadlight = (x) => {
-      const sp = new THREE.SpotLight(0xfff4e0, 42, 85, Math.PI * 0.27, 0.58, 1.35);
+      const sp = new THREE.SpotLight(0xfff4e0, 52, 92, Math.PI * 0.28, 0.62, 1.32);
       sp.position.set(x, 0.96, -6.05);
       const tgt = new THREE.Object3D();
       tgt.position.set(x * 0.7, 0.0, -34.0);
       g.add(tgt);
       sp.target = tgt;
       g.add(sp);
+
+      const cone = new THREE.Mesh(coneGeo, beamMat);
+      cone.position.set(x, 0.95, -6.06);
+      cone.rotation.x = -0.045;
+      g.add(cone);
+      this.beamMeshes.push(cone);
       return sp;
     };
-    this.headlightL = makeHeadlight(-0.90);
-    this.headlightR = makeHeadlight(0.90);
+    this.headlightL = makeHeadlight(-0.89);
+    this.headlightR = makeHeadlight(0.89);
+
+    // Fine Drifting Dust / Mist Motes Floating Inside Both Headlight Beams!
+    const dustCount = 260;
+    const dPos = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      const z = -6.5 - Math.random() * 24.0;
+      const spread = 0.8 + ((-z - 6.5) / 24.0) * 3.8;
+      dPos[i * 3]     = (Math.random() - 0.5) * spread * 2.0;
+      dPos[i * 3 + 1] = 0.25 + Math.random() * (1.2 + spread * 0.45);
+      dPos[i * 3 + 2] = z;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute("position", new THREE.BufferAttribute(dPos, 3));
+    const dustMat = new THREE.PointsMaterial({
+      color: 0xfff5dc, size: 0.075, transparent: true, opacity: 0.36,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    this.beamDust = new THREE.Points(dustGeo, dustMat);
+    g.add(this.beamDust);
 
     for (const cz of [-3.2, 1.8]) {
-      const pt = new THREE.PointLight(0xfff2dc, 6.5, 11.5, 1.6);
+      const pt = new THREE.PointLight(0xfff2dc, 6.8, 12.0, 1.6);
       pt.position.set(0, 2.75, cz);
       g.add(pt);
       this.cabinLights.push(pt);
     }
+  }
+
+  async _loadBusGLB() {
+    const loader = new GLTFLoader();
+    const gltf = await loader.loadAsync("/static/models/ets_bus.glb");
+    const sceneRoot = gltf.scene;
+
+    // Bind every glTF material name directly to our calibrated PBR / HDR / dynamic CanvasTexture material!
+    sceneRoot.traverse((obj) => {
+      if (obj.isMesh) {
+        const matName = obj.material && obj.material.name;
+        if (matName && this.m[matName]) {
+          obj.material = this.m[matName];
+        }
+        const isGlass = matName === "windshieldGlass" || matName === "sideGlass" || matName === "destBoard" || matName === "cabinStrip";
+        obj.castShadow = !isGlass;
+        obj.receiveShadow = !isGlass;
+      }
+    });
+
+    // Extract BusBody + the 11 Separate Moving Parts!
+    const bodyNode = sceneRoot.getObjectByName("BusBody");
+    if (bodyNode) {
+      this.bodyGroup.add(bodyNode);
+    }
+
+    // Grab separate moving parts inside BusBody (steering wheel, 4 doors, 2 wipers)
+    this.steeringWheel = this.bodyGroup.getObjectByName("SteeringWheel");
+    this.frontDoorL    = this.bodyGroup.getObjectByName("Door_FL");
+    this.frontDoorR    = this.bodyGroup.getObjectByName("Door_FR");
+    this.rearDoorL     = this.bodyGroup.getObjectByName("Door_RL");
+    this.rearDoorR     = this.bodyGroup.getObjectByName("Door_RR");
+    this.wiperL        = this.bodyGroup.getObjectByName("Wiper_L");
+    this.wiperR        = this.bodyGroup.getObjectByName("Wiper_R");
+
+    // Mount the 4 separate wheel nodes on this.root (with steer pivots for front wheels!)
+    for (const [wName, isFront] of [["Wheel_FL", true], ["Wheel_FR", true], ["Wheel_RL", false], ["Wheel_RR", false]]) {
+      const wNode = sceneRoot.getObjectByName(wName);
+      if (!wNode) continue;
+      const pivot = new THREE.Group();
+      pivot.position.copy(wNode.position);
+      wNode.position.set(0, 0, 0);
+      pivot.add(wNode);
+      this.root.add(pivot);
+      this.wheels.push({ pivot, spin: wNode, isFront });
+    }
+
+    this.ready = true;
   }
 
   renderMirrors(renderer, scene, quality) {
@@ -522,15 +375,20 @@ export class RealisticCityBus {
     const prevTarget = renderer.getRenderTarget();
     const prevShadow = renderer.shadowMap.enabled;
     renderer.shadowMap.enabled = false;
+    // Hide volumetric headlight cones during mirror passes so they never clutter mirror views
+    for (const b of this.beamMeshes) b.visible = false;
+    if (this.beamDust) this.beamDust.visible = false;
+
     renderer.setRenderTarget(this.mirrorLeftRT);
     renderer.render(scene, this.mirrorLeftCam);
     renderer.setRenderTarget(this.mirrorRightRT);
     renderer.render(scene, this.mirrorRightCam);
+
     renderer.shadowMap.enabled = prevShadow;
     renderer.setRenderTarget(prevTarget);
   }
 
-  syncState(state, stops, nowMs, dt) {
+  syncState(state, stops, nowMs, dt, weatherPreset = "rain_dusk") {
     this.root.position.set(state.x, 0, state.z);
     this.root.rotation.y = state.heading;
 
@@ -544,33 +402,67 @@ export class RealisticCityBus {
       w.spin.rotation.x -= state.wheelSpinDelta;
       if (w.isFront) w.pivot.rotation.y = state.steerAngle;
     }
-    if (this.steeringWheel) this.steeringWheel.rotation.y = state.steerAngle * 7.8;
+    if (this.steeringWheel) {
+      this.steeringWheel.rotation.set(0.74, 0, 0);
+      this.steeringWheel.rotateY(state.steerAngle * 7.8);
+    }
 
     const fTarget = state.doorF ? 1 : 0;
     const rTarget = state.doorR ? 1 : 0;
     state._doorFAnim = (state._doorFAnim || 0) + (fTarget - (state._doorFAnim || 0)) * Math.min(1, dt * 4.2);
     state._doorRAnim = (state._doorRAnim || 0) + (rTarget - (state._doorRAnim || 0)) * Math.min(1, dt * 4.2);
     const maxOpen = Math.PI * 0.48;
-    this.frontDoorL.rotation.y = -state._doorFAnim * maxOpen;
-    this.frontDoorR.rotation.y =  state._doorFAnim * maxOpen;
-    this.rearDoorL.rotation.y  = -state._doorRAnim * maxOpen;
-    this.rearDoorR.rotation.y  =  state._doorRAnim * maxOpen;
-
-    if (state.wipers) {
-      state._wiperPhase = (state._wiperPhase || 0) + dt * 4.2;
-      const sweep = Math.sin(state._wiperPhase) * 0.62;
-      this.wiperL.rotation.z = -0.15 + sweep;
-      this.wiperR.rotation.z =  0.15 + sweep;
-    } else {
-      this.wiperL.rotation.z += (-0.75 - this.wiperL.rotation.z) * Math.min(1, dt * 6);
-      this.wiperR.rotation.z += ( 0.75 - this.wiperR.rotation.z) * Math.min(1, dt * 6);
+    if (this.frontDoorL && this.frontDoorR) {
+      this.frontDoorL.rotation.y = -state._doorFAnim * maxOpen;
+      this.frontDoorR.rotation.y =  state._doorFAnim * maxOpen;
+    }
+    if (this.rearDoorL && this.rearDoorR) {
+      this.rearDoorL.rotation.y  = -state._doorRAnim * maxOpen;
+      this.rearDoorR.rotation.y  =  state._doorRAnim * maxOpen;
     }
 
-    const headIntensity = !state.lights ? 0 : (state.highBeam ? 78 : 42);
+    if (this.wiperL && this.wiperR) {
+      if (state.wipers) {
+        state._wiperPhase = (state._wiperPhase || 0) + dt * 4.2;
+        const sweep = Math.sin(state._wiperPhase) * 0.62;
+        this.wiperL.rotation.z = -0.15 + sweep;
+        this.wiperR.rotation.z =  0.15 + sweep;
+      } else {
+        this.wiperL.rotation.z += (-0.75 - this.wiperL.rotation.z) * Math.min(1, dt * 6);
+        this.wiperR.rotation.z += ( 0.75 - this.wiperR.rotation.z) * Math.min(1, dt * 6);
+      }
+    }
+
+    // Headlights + Volumetric Beams + Drifting Dust Motes!
+    const headIntensity = !state.lights ? 0 : (state.highBeam ? 86 : 52);
     this.headlightL.intensity = headIntensity;
     this.headlightR.intensity = headIntensity;
     this.headlightL.target.position.y = state.highBeam ? 1.1 : 0.0;
     this.headlightR.target.position.y = state.highBeam ? 1.1 : 0.0;
+
+    const beamVis = !!state.lights;
+    const isDark = weatherPreset === "winter_snow" || weatherPreset === "rain_dusk";
+    const beamOp = !beamVis ? 0.0 : ((isDark ? 0.16 : 0.06) * (state.highBeam ? 1.45 : 1.0));
+    this.beamMat.uniforms.uOpacity.value = beamOp;
+    for (const bm of this.beamMeshes) {
+      bm.visible = beamVis;
+      bm.rotation.x = state.highBeam ? 0.01 : -0.045;
+    }
+    if (this.beamDust) {
+      this.beamDust.visible = beamVis && isDark;
+      if (this.beamDust.visible) {
+        const pos = this.beamDust.geometry.attributes.position.array;
+        const zMove = (Math.abs(state.speed) * 0.5 + 0.6) * dt;
+        for (let i = 0; i < pos.length; i += 3) {
+          pos[i] += Math.sin(nowMs * 0.001 + i) * 0.18 * dt;
+          pos[i + 1] += Math.cos(nowMs * 0.0008 + i) * 0.10 * dt;
+          pos[i + 2] += zMove;
+          if (pos[i + 2] > -6.5) pos[i + 2] = -30.5;
+        }
+        this.beamDust.geometry.attributes.position.needsUpdate = true;
+      }
+    }
+
     this.headlightLensMat.color.setRGB(
       state.lights ? (state.highBeam ? 4.4 : 3.0) : 0.28,
       state.lights ? (state.highBeam ? 4.2 : 2.8) : 0.28,
@@ -589,7 +481,7 @@ export class RealisticCityBus {
     this.blinkRMat.color.setRGB(bROn ? 3.4 : 0.24, bROn ? 1.7 : 0.12, bROn ? 0.05 : 0.02);
 
     const cabOn = !!state.cabinLights;
-    for (const pt of this.cabinLights) pt.intensity = cabOn ? 6.5 : 0.0;
+    for (const pt of this.cabinLights) pt.intensity = cabOn ? 6.8 : 0.0;
     this.cabinStripMat.color.setRGB(cabOn ? 1.85 : 0.15, cabOn ? 1.92 : 0.15, cabOn ? 2.05 : 0.18);
 
     const swMap = {
@@ -603,22 +495,11 @@ export class RealisticCityBus {
     }
 
     this.cluster.update({
-      speedKmh: Math.abs(state.speed) * 3.6,
-      rpm: state.rpm,
-      gear: state.gear,
-      airBar: state.airBar,
-      blinkL: bLOn,
-      blinkR: bROn,
-      lights: state.lights,
-      highBeam: state.highBeam,
-      parkBrake: state.parkBrake,
-      doorF: state.doorF,
-      doorR: state.doorR,
-      kneeling: state.kneeling,
-      clock: state.clockStr,
-      tempStr: state.tempStr,
+      speedKmh: Math.abs(state.speed) * 3.6, rpm: state.rpm, gear: state.gear, airBar: state.airBar,
+      blinkL: bLOn, blinkR: bROn, lights: state.lights, highBeam: state.highBeam,
+      parkBrake: state.parkBrake, doorF: state.doorF, doorR: state.doorR, kneeling: state.kneeling,
+      clock: state.clockStr, tempStr: state.tempStr,
     }, nowMs);
-
     this.ibis.update(state, stops, { x: state.x, z: state.z }, state.heading, nowMs);
   }
 }
