@@ -1,28 +1,40 @@
-// Foton AUV BJ6123EVCA 12m Pure-Electric Beijing City Bus (北京公交 322路)
-// Loaded from Curved Hard-Surface GLB (/static/models/foton_auv_bus.glb) with Full PBR,
-// Curved Arched Cockpit, Live 3D Side Mirrors, Ground Contact AO Shadow & Volumetric Headlight Beams!
+// 5-Bus Beijing Tongzhou Fleet Loader (322 6-Wheel EV, 342 Double-Decker EV, 804 Dark-Blue Floral Coach,
+// 808 Green Floral Coach, 552 Curved-Windshield EV) with Hot-Swapping, 6-Wheel Animation,
+// Bouncy Air-Suspension Body Rig, Live 3D Side Mirrors & Volumetric Headlight Beams!
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
-  createBeijingBusBodyPBR,
-  createBeijingEVPlateTexture,
+  createBusLiveryPBR,
+  createBeijingPlateTexture,
   createBusInteriorTextures,
   createDestinationBoardTexture,
   createMetalScratchesNormal,
   createContactShadowTexture,
   LiveFotonEVCluster,
   LiveBeijingDispatchDisplay,
-} from "./textures.js?v=bj2";
+} from "./textures.js?v=bj3";
+
+const LIVERY_PALETTES = {
+  ev_blue_gray:         { primary: 0xe2e8f0, accent: 0x0284c7, stripe: 0x38bdf8 },
+  ev_dd_blue_gray:      { primary: 0xdbeafe, accent: 0x1d4ed8, stripe: 0x60a5fa },
+  ev_lightblue_curved:  { primary: 0xe6edf5, accent: 0x0ea5e9, stripe: 0x7dd3fc },
+  coach_darkblue_floral:{ primary: 0x112f66, accent: 0xf1f5f9, stripe: 0x38bdf8 },
+  coach_green_floral:   { primary: 0x14633c, accent: 0xf1f8f4, stripe: 0x86efac },
+};
 
 export class RealisticCityBus {
-  constructor(scene) {
+  constructor(scene, initialRoute) {
     this.scene = scene;
     this.root = new THREE.Group();
     this.bodyGroup = new THREE.Group();
     this.root.add(this.bodyGroup);
     this.scene.add(this.root);
 
+    this.loader = new GLTFLoader();
+    this.routeSpec = initialRoute;
     this.ready = false;
+    this._currentBodyNode = null;
+    this._wheelPivots = [];
     this.wheels = [];
     this.steeringWheel = null;
     this.wiperL = null;
@@ -35,6 +47,7 @@ export class RealisticCityBus {
     this.switchMeshes = {};
     this.beamMeshes = [];
     this.beamDust = null;
+    this._loadSeq = 0;
 
     this.mirrorLeftRT = new THREE.WebGLRenderTarget(256, 384, { depthBuffer: true });
     this.mirrorRightRT = new THREE.WebGLRenderTarget(256, 384, { depthBuffer: true });
@@ -52,38 +65,43 @@ export class RealisticCityBus {
     this.headlightL = null;
     this.headlightR = null;
     this.cabinLights = [];
+    this.contactShadowMesh = null;
 
     this._buildCalibratedPBRMaterials();
     this._buildContactShadow();
     this._buildDynamicCockpitElements();
     this._buildLightsAndVolumetricBeams();
-    this.loadPromise = this._loadBusGLB();
+    this.loadPromise = this.loadRouteBus(initialRoute);
   }
 
   _buildCalibratedPBRMaterials() {
-    const bodyPBR = createBeijingBusBodyPBR();
-    const plateTex = createBeijingEVPlateTexture();
     const intTex = createBusInteriorTextures();
     const metalNormal = createMetalScratchesNormal(2, 2);
-    const destTex = createDestinationBoardTexture("322", "通州运河商务区 · CANAL CBD", "新华大街 · 东关大桥 · XINHUA ST");
+    const initLivery = createBusLiveryPBR(this.routeSpec.livery, this.routeSpec.id);
+    const plateTex = createBeijingPlateTexture(this.routeSpec.plate, this.routeSpec.isElectric);
+    const destTex = createDestinationBoardTexture(this.routeSpec.id, this.routeSpec.headsignZh, this.routeSpec.viaZh);
 
     this.m = {
       paintSide: new THREE.MeshPhysicalMaterial({
-        map: bodyPBR.map, normalMap: bodyPBR.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
-        roughness: 0.21, metalness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.045, envMapIntensity: 1.3,
+        map: initLivery.map, normalMap: initLivery.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.20, metalness: 0.18, clearcoat: 1.0, clearcoatRoughness: 0.045, envMapIntensity: 1.35,
       }),
-      paintWhite: new THREE.MeshPhysicalMaterial({
-        color: 0xf4f7fa, roughness: 0.18, metalness: 0.12, clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.25,
+      paintPrimary: new THREE.MeshPhysicalMaterial({
+        color: 0xe2e8f0, roughness: 0.18, metalness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.35,
+      }),
+      paintAccent: new THREE.MeshPhysicalMaterial({
+        color: 0x0284c7, roughness: 0.20, metalness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.35,
+      }),
+      paintStripe: new THREE.MeshPhysicalMaterial({
+        color: 0x38bdf8, normalMap: metalNormal, normalScale: new THREE.Vector2(0.18, 0.18),
+        roughness: 0.22, metalness: 0.65, clearcoat: 0.9, clearcoatRoughness: 0.06, envMapIntensity: 1.4,
       }),
       bptRed: new THREE.MeshPhysicalMaterial({
-        color: 0xc8102e, roughness: 0.20, metalness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.35,
+        color: 0xc8102e, roughness: 0.20, metalness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.05,
       }),
       bptGold: new THREE.MeshPhysicalMaterial({
         color: 0xd9a844, normalMap: metalNormal, normalScale: new THREE.Vector2(0.2, 0.2),
-        roughness: 0.24, metalness: 0.72, clearcoat: 0.85, clearcoatRoughness: 0.08, envMapIntensity: 1.4,
-      }),
-      evGreen: new THREE.MeshPhysicalMaterial({
-        color: 0x16a34a, roughness: 0.23, metalness: 0.18, clearcoat: 1.0, clearcoatRoughness: 0.06,
+        roughness: 0.24, metalness: 0.72, clearcoat: 0.85, clearcoatRoughness: 0.08,
       }),
       chrome: new THREE.MeshPhysicalMaterial({
         color: 0xe2e8f0, normalMap: metalNormal, normalScale: new THREE.Vector2(0.18, 0.18),
@@ -105,11 +123,11 @@ export class RealisticCityBus {
         color: 0x181a1e, normalMap: intTex.tireNormal, normalScale: new THREE.Vector2(1.5, 1.5), roughness: 0.91, metalness: 0.0,
       }),
       windshieldGlass: new THREE.MeshPhysicalMaterial({
-        color: 0xdcf0ff, roughness: 0.035, metalness: 0.0, transparent: true, opacity: 0.17,
+        color: 0xdcf0ff, roughness: 0.035, metalness: 0.0, transparent: true, opacity: 0.16,
         clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.55, depthWrite: false,
       }),
       sideGlass: new THREE.MeshPhysicalMaterial({
-        color: 0x9bc4e2, roughness: 0.045, metalness: 0.0, transparent: true, opacity: 0.27,
+        color: 0x9bc4e2, roughness: 0.045, metalness: 0.0, transparent: true, opacity: 0.26,
         clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.45, depthWrite: false,
       }),
       busFloor: new THREE.MeshStandardMaterial({
@@ -158,11 +176,41 @@ export class RealisticCityBus {
     this.cabinStripMat = this.m.cabinStrip;
   }
 
+  _applyRouteLivery(routeSpec) {
+    const pal = LIVERY_PALETTES[routeSpec.livery] || LIVERY_PALETTES.ev_blue_gray;
+    const liv = createBusLiveryPBR(routeSpec.livery, routeSpec.id);
+    if (this.m.paintSide.map) this.m.paintSide.map.dispose();
+    if (this.m.paintSide.normalMap) this.m.paintSide.normalMap.dispose();
+    this.m.paintSide.map = liv.map;
+    this.m.paintSide.normalMap = liv.normalMap;
+    this.m.paintSide.needsUpdate = true;
+
+    this.m.paintPrimary.color.setHex(pal.primary);
+    this.m.paintAccent.color.setHex(pal.accent);
+    this.m.paintStripe.color.setHex(pal.stripe);
+
+    const newPlate = createBeijingPlateTexture(routeSpec.plate, routeSpec.isElectric);
+    if (this.m.beijingPlate.map) this.m.beijingPlate.map.dispose();
+    this.m.beijingPlate.map = newPlate;
+    this.m.beijingPlate.needsUpdate = true;
+
+    const newDest = createDestinationBoardTexture(routeSpec.id, routeSpec.headsignZh, routeSpec.viaZh);
+    if (this.m.destBoard.map) this.m.destBoard.map.dispose();
+    this.m.destBoard.map = newDest;
+    this.m.destBoard.needsUpdate = true;
+
+    if (this.contactShadowMesh) {
+      this.contactShadowMesh.scale.set(1, routeSpec.length / 12.0, 1);
+      this.contactShadowMesh.position.z = (routeSpec.length - 12.0) * 0.5;
+    }
+  }
+
   _buildContactShadow() {
     const mat = new THREE.MeshBasicMaterial({ map: createContactShadowTexture(), transparent: true, opacity: 0.86, depthWrite: false });
     const under = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 13.0), mat);
     under.rotation.x = -Math.PI / 2;
     under.position.set(0, 0.025, 0);
+    this.contactShadowMesh = under;
     this.root.add(under);
   }
 
@@ -170,7 +218,6 @@ export class RealisticCityBus {
     const g = this.bodyGroup;
     const dx = -0.68;
 
-    // Live Foton AUV EV Cluster seated cleanly INSIDE our smooth curved arched binnacle hood!
     const clusterPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.64, 0.24), this.m.clusterScreen);
     clusterPlane.position.set(dx, 1.44, -5.26);
     clusterPlane.rotation.x = -0.24;
@@ -259,7 +306,7 @@ export class RealisticCityBus {
     this.headlightL = makeHeadlight(-0.89);
     this.headlightR = makeHeadlight(0.89);
 
-    const dustCount = 240, dPos = new Float32Array(dustCount * 3);
+    const dustCount = 220, dPos = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
       const z = -6.5 - Math.random() * 24.0, sp = 0.8 + ((-z - 6.5) / 24.0) * 3.8;
       dPos[i * 3] = (Math.random() - 0.5) * sp * 2.0;
@@ -278,8 +325,23 @@ export class RealisticCityBus {
     }
   }
 
-  async _loadBusGLB() {
-    const gltf = await new GLTFLoader().loadAsync("/static/models/foton_auv_bus.glb");
+  async loadRouteBus(routeSpec) {
+    const seq = ++this._loadSeq;
+    this.routeSpec = routeSpec;
+    this._applyRouteLivery(routeSpec);
+
+    const gltf = await this.loader.loadAsync(`${routeSpec.glb}?v=bj3`);
+    if (seq !== this._loadSeq) return;
+
+    // Remove previous bus body & wheels cleanly when switching routes!
+    if (this._currentBodyNode) {
+      this.bodyGroup.remove(this._currentBodyNode);
+      this._currentBodyNode = null;
+    }
+    for (const p of this._wheelPivots) this.root.remove(p);
+    this._wheelPivots = [];
+    this.wheels = [];
+
     const sceneRoot = gltf.scene;
     sceneRoot.traverse((obj) => {
       if (obj.isMesh) {
@@ -289,8 +351,12 @@ export class RealisticCityBus {
         obj.castShadow = !isGlass; obj.receiveShadow = !isGlass;
       }
     });
+
     const bodyNode = sceneRoot.getObjectByName("BusBody");
-    if (bodyNode) this.bodyGroup.add(bodyNode);
+    if (bodyNode) {
+      this._currentBodyNode = bodyNode;
+      this.bodyGroup.add(bodyNode);
+    }
 
     this.steeringWheel = this.bodyGroup.getObjectByName("SteeringWheel");
     this.frontDoorL    = this.bodyGroup.getObjectByName("Door_FL");
@@ -300,7 +366,13 @@ export class RealisticCityBus {
     this.wiperL        = this.bodyGroup.getObjectByName("Wiper_L");
     this.wiperR        = this.bodyGroup.getObjectByName("Wiper_R");
 
-    for (const [wName, isFront] of [["Wheel_FL", true], ["Wheel_FR", true], ["Wheel_RL", false], ["Wheel_RR", false]]) {
+    // Dynamically bind all 4 OR 6 wheels (Route 322 has 6 wheels: FL, FR, RL, RR, RL2, RR2!)
+    const wheelDefs = [
+      ["Wheel_FL", true], ["Wheel_FR", true],
+      ["Wheel_RL", false], ["Wheel_RR", false],
+      ["Wheel_RL2", false], ["Wheel_RR2", false],
+    ];
+    for (const [wName, isFront] of wheelDefs) {
       const wNode = sceneRoot.getObjectByName(wName);
       if (!wNode) continue;
       const pivot = new THREE.Group();
@@ -308,6 +380,7 @@ export class RealisticCityBus {
       wNode.position.set(0, 0, 0);
       pivot.add(wNode);
       this.root.add(pivot);
+      this._wheelPivots.push(pivot);
       this.wheels.push({ pivot, spin: wNode, isFront });
     }
     this.ready = true;
@@ -327,15 +400,16 @@ export class RealisticCityBus {
   }
 
   syncState(state, stops, nowMs, dt, weatherPreset = "beijing_dusk") {
-    // Follows exact Dongguan Bridge elevation (state.y) & bridge ramp pitch slope (state.roadPitch)!
     this.root.position.set(state.x, state.y || 0, state.z);
     this.root.rotation.order = "YXZ";
     this.root.rotation.y = state.heading;
     this.root.rotation.x = state.roadPitch || 0;
 
+    // Live Air-Suspension Bounce (state.bounceY) + Kneeling Height on bodyGroup while wheels stay glued to asphalt!
     const targetKneelY = state.kneeling ? -0.11 : 0.0;
     const targetKneelRoll = state.kneeling ? -0.048 : 0.0;
-    this.bodyGroup.position.y += (targetKneelY - this.bodyGroup.position.y) * Math.min(1, dt * 4.5);
+    state._kneelY = (state._kneelY || 0) + (targetKneelY - (state._kneelY || 0)) * Math.min(1, dt * 4.5);
+    this.bodyGroup.position.y = state._kneelY + (state.bounceY || 0);
     this.bodyGroup.rotation.x = state.pitch;
     this.bodyGroup.rotation.z = state.roll + targetKneelRoll;
 
@@ -345,7 +419,7 @@ export class RealisticCityBus {
     }
     if (this.steeringWheel) {
       this.steeringWheel.rotation.set(0.74, 0, 0);
-      this.steeringWheel.rotateY(state.steerAngle * 7.8);
+      this.steeringWheel.rotateY(state.steerAngle * 8.2);
     }
 
     const fTarget = state.doorF ? 1 : 0, rTarget = state.doorR ? 1 : 0;
@@ -417,7 +491,8 @@ export class RealisticCityBus {
     }
 
     this.cluster.update({
-      speedKmh: Math.abs(state.speed) * 3.6, throttle: state.throttle, brake: state.brake,
+      routeId: this.routeSpec.id, isElectric: this.routeSpec.isElectric,
+      speedKmh: Math.abs(state.speed) * 3.6, rpm: state.rpm, throttle: state.throttle, brake: state.brake,
       gear: state.gear, airBar: state.airBar, blinkL: bLOn, blinkR: bROn,
       lights: state.lights, highBeam: state.highBeam, parkBrake: state.parkBrake,
       doorF: state.doorF, doorR: state.doorR, kneeling: state.kneeling, clock: state.clockStr,

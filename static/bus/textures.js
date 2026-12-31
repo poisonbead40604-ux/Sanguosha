@@ -1,5 +1,6 @@
-// Procedural High-Res PBR Textures, Sobel Normal Maps, Max Anisotropy, Poly Haven HDRI Loader
-// & Authentic Beijing Public Transport (北京公交 Foton AUV EV) Cockpit Displays!
+// Procedural High-Res PBR Textures, Sobel Normal Maps, Max Anisotropy, Poly Haven HDRI Loader,
+// ALL 5 Authentic Beijing Bus Liveries (Blue/Gray EV, Dark-Blue White Floral 804, Green White Floral 808),
+// Named Bridge Overhead Gantry Signs, Community Landmark Signs & Live Cockpit Displays!
 import * as THREE from "three";
 import { RGBELoader } from "three/addons/loaders/RGBELoader.js";
 
@@ -70,9 +71,9 @@ function wrapTex(canvas, rx = 1, ry = 1, srgb = true) {
 }
 
 // =========================================================================
-// 1. BEIJING ASPHALT PBR + PROTECTED GREEN BIKE-LANE PAVEMENT + SIDEWALK + STONE/METAL/WOOD
+// 1. ROAD, BIKE LANE, SIDEWALK, WOOD, METAL, BRICK PBR MAPS
 // =========================================================================
-export function createAsphaltPBR(repeatX = 3, repeatY = 120) {
+export function createAsphaltPBR(repeatX = 3, repeatY = 85) {
   const S = 512, rng = mulberry32(101100);
   const alb = makeCanvas(S, S), hgt = makeCanvas(S, S), rgh = makeCanvas(S, S);
   const ga = alb.getContext("2d"), gh = hgt.getContext("2d"), gr = rgh.getContext("2d");
@@ -81,7 +82,7 @@ export function createAsphaltPBR(repeatX = 3, repeatY = 120) {
   gh.fillStyle = "#808080"; gh.fillRect(0, 0, S, S);
   gr.fillStyle = "#cfcfcf"; gr.fillRect(0, 0, S, S);
 
-  for (let m = 0; m < 24; m++) {
+  for (let m = 0; m < 22; m++) {
     const mx = rng() * S, my = rng() * S, mr = 45 + rng() * 105;
     const gM = ga.createRadialGradient(mx, my, 4, mx, my, mr);
     gM.addColorStop(0, rng() > 0.5 ? "rgba(12,14,18,0.22)" : "rgba(58,64,74,0.16)");
@@ -137,45 +138,38 @@ export function createAsphaltPBR(repeatX = 3, repeatY = 120) {
   };
 }
 
-// Authentic Beijing Emerald-Green Non-Motorized Bike Lane Pavement (非机动车道绿道 + White Bike Symbols!)
-export function createBeijingBikeLanePBR(repeatY = 48) {
+export function createBeijingBikeLanePBR(repeatY = 40) {
   const W = 256, H = 512, rng = mulberry32(804322);
   const alb = makeCanvas(W, H), hgt = makeCanvas(W, H);
   const ga = alb.getContext("2d"), gh = hgt.getContext("2d");
 
   ga.fillStyle = "#166548"; ga.fillRect(0, 0, W, H);
   gh.fillStyle = "#808080"; gh.fillRect(0, 0, W, H);
-  // Anti-slip colored ceramic-aggregate texture!
-  for (let i = 0; i < 6000; i++) {
+  for (let i = 0; i < 5500; i++) {
     const x = rng() * W, y = rng() * H;
     ga.fillStyle = rng() > 0.5 ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.08)";
     ga.fillRect(x, y, 2, 2);
     const hv = 110 + Math.floor(rng() * 38);
     gh.fillStyle = `rgb(${hv},${hv},${hv})`; gh.fillRect(x, y, 2, 2);
   }
-  // Crisp White Painted Chinese Bicycle Lane Icon & Forward Arrow!
   ga.strokeStyle = "rgba(241,245,249,0.88)";
   ga.fillStyle = "rgba(241,245,249,0.88)";
   ga.lineWidth = 8;
-  // Two bicycle wheels
   ga.beginPath(); ga.arc(128, 330, 26, 0, Math.PI * 2); ga.stroke();
   ga.beginPath(); ga.arc(128, 225, 26, 0, Math.PI * 2); ga.stroke();
-  // Frame & handlebars
   ga.beginPath(); ga.moveTo(128, 330); ga.lineTo(128, 225); ga.moveTo(92, 232); ga.lineTo(164, 232); ga.stroke();
-  // Directional arrow ahead of bike icon
   ga.beginPath(); ga.moveTo(128, 120); ga.lineTo(96, 165); ga.lineTo(116, 165); ga.lineTo(116, 188); ga.lineTo(140, 188); ga.lineTo(140, 165); ga.lineTo(160, 165); ga.closePath(); ga.fill();
 
   return { map: wrapTex(alb, 1, repeatY, true), normalMap: heightCanvasToNormalTexture(hgt, 2.0, 1, repeatY) };
 }
 
-export function createSidewalkPBR(repeatX = 2, repeatY = 140) {
+export function createSidewalkPBR(repeatX = 2, repeatY = 90) {
   const S = 512, rng = mulberry32(9981);
   const alb = makeCanvas(S, S), hgt = makeCanvas(S, S), rgh = makeCanvas(S, S);
   const ga = alb.getContext("2d"), gh = hgt.getContext("2d"), gr = rgh.getContext("2d");
   ga.fillStyle = "#959aa1"; ga.fillRect(0, 0, S, S);
   gh.fillStyle = "#c8c8c8"; gh.fillRect(0, 0, S, S);
   gr.fillStyle = "#c2c2c2"; gr.fillRect(0, 0, S, S);
-  // Classic Beijing square granite/brick sidewalk tiles (步砖) + tactile yellow strip
   const cols = 4, rows = 4, tw = S / cols, th = S / rows;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -248,62 +242,251 @@ export function createContactShadowTexture() {
 }
 
 // =========================================================================
-// 2. BEIJING PUBLIC TRANSPORT (北京公交) RED & WHITE LIVERY + GREEN EV PLATE
+// 2. ALL 5 AUTHENTIC BEIJING BUS LIVERIES!
+//    - 322 / 342 / 552: Blue & Silver-Gray / White Electric Bus Livery
+//    - 804: Deep Royal Dark-Blue with Iconic White Floral & Xiangyun Pattern (深蓝白花)
+//    - 808: Pastoral Emerald Green with Iconic White Floral & Xiangyun Pattern (田园绿白花)
 // =========================================================================
-export function createBeijingBusBodyPBR() {
-  const S = 512, rng = mulberry32(7719);
+function drawXiangyunFloralPattern(g, W, H, accentAlpha = 0.92) {
+  g.save();
+  g.strokeStyle = `rgba(255,255,255,${accentAlpha})`;
+  g.fillStyle = `rgba(255,255,255,${accentAlpha})`;
+
+  // Flowing Beijing Bus White Ribbon / Cloud Waves across the coach side!
+  g.lineWidth = 7;
+  g.beginPath();
+  g.moveTo(0, H * 0.42);
+  g.bezierCurveTo(W * 0.22, H * 0.16, W * 0.42, H * 0.68, W * 0.66, H * 0.34);
+  g.bezierCurveTo(W * 0.80, H * 0.14, W * 0.92, H * 0.56, W, H * 0.38);
+  g.stroke();
+
+  g.lineWidth = 3.5;
+  g.strokeStyle = `rgba(226,242,255,${accentAlpha * 0.72})`;
+  g.beginPath();
+  g.moveTo(0, H * 0.54);
+  g.bezierCurveTo(W * 0.26, H * 0.26, W * 0.46, H * 0.78, W * 0.70, H * 0.44);
+  g.bezierCurveTo(W * 0.84, H * 0.24, W * 0.94, H * 0.66, W, H * 0.50);
+  g.stroke();
+
+  // Detailed Beijing Peony / Lotus White Blossoms + Swirling Xiangyun Clouds!
+  const drawFlower = (cx, cy, r, petals = 6) => {
+    g.save();
+    g.translate(cx, cy);
+    for (let i = 0; i < petals; i++) {
+      g.save();
+      g.rotate((i / petals) * Math.PI * 2);
+      g.fillStyle = `rgba(255,255,255,${accentAlpha * 0.88})`;
+      g.beginPath();
+      g.ellipse(0, -r * 0.62, r * 0.34, r * 0.62, 0, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = "rgba(180,220,255,0.45)";
+      g.lineWidth = 1.6;
+      g.stroke();
+      g.restore();
+    }
+    // Inner blossom stamen ring
+    g.fillStyle = "rgba(255,255,255,0.98)";
+    g.beginPath(); g.arc(0, 0, r * 0.22, 0, Math.PI * 2); g.fill();
+    g.restore();
+  };
+
+  const drawCloudCurl = (cx, cy, r) => {
+    g.save();
+    g.strokeStyle = `rgba(255,255,255,${accentAlpha * 0.82})`;
+    g.lineWidth = 4.5;
+    g.beginPath();
+    g.arc(cx, cy, r, Math.PI * 0.2, Math.PI * 1.65);
+    g.stroke();
+    g.beginPath();
+    g.arc(cx + r * 0.85, cy + r * 0.2, r * 0.65, -Math.PI * 0.6, Math.PI * 0.95);
+    g.stroke();
+    g.restore();
+  };
+
+  drawFlower(W * 0.14, H * 0.36, 44, 6);
+  drawFlower(W * 0.31, H * 0.56, 32, 5);
+  drawFlower(W * 0.54, H * 0.42, 48, 6);
+  drawFlower(W * 0.74, H * 0.30, 36, 5);
+  drawFlower(W * 0.88, H * 0.54, 42, 6);
+  drawCloudCurl(W * 0.22, H * 0.26, 20);
+  drawCloudCurl(W * 0.42, H * 0.66, 22);
+  drawCloudCurl(W * 0.64, H * 0.28, 18);
+  drawCloudCurl(W * 0.82, H * 0.36, 20);
+  g.restore();
+}
+
+export function createBusLiveryPBR(liveryType = "ev_blue_gray", routeId = "322") {
+  const S = 512, rng = mulberry32(routeId.charCodeAt(0) * 1337 + 7719);
   const alb = makeCanvas(S, S), hgt = makeCanvas(S, S);
   const ga = alb.getContext("2d"), gh = hgt.getContext("2d");
-
-  // Crisp Pearl-White Upper Body + Iconic Beijing Bus Crimson Red Band & Lower Skirt + Gold Pinstripe!
-  const wGrad = ga.createLinearGradient(0, 0, 0, S * 0.45);
-  wGrad.addColorStop(0, "#f8fafc"); wGrad.addColorStop(1, "#eaeff4");
-  ga.fillStyle = wGrad; ga.fillRect(0, 0, S, S);
   gh.fillStyle = "#c0c0c0"; gh.fillRect(0, 0, S, S);
 
-  // Champagne-gold accent stripe + sweeping Beijing Crimson Red main belt!
-  ga.fillStyle = "#d4a644"; ga.fillRect(0, Math.floor(S * 0.36), S, 12);
-  const rGrad = ga.createLinearGradient(0, S * 0.38, 0, S - 36);
-  rGrad.addColorStop(0, "#cf152d"); rGrad.addColorStop(1, "#a60e22");
-  ga.fillStyle = rGrad; ga.fillRect(0, Math.floor(S * 0.385), S, S - Math.floor(S * 0.385));
-  ga.fillStyle = "#1c222b"; ga.fillRect(0, S - 36, S, 36);
+  if (liveryType === "coach_darkblue_floral") {
+    // ROUTE 804: Deep Royal Dark-Blue with White Floral / Xiangyun Pattern!
+    const bg = ga.createLinearGradient(0, 0, 0, S);
+    bg.addColorStop(0, "#173c7a"); bg.addColorStop(0.55, "#0e2959"); bg.addColorStop(1, "#091b3d");
+    ga.fillStyle = bg; ga.fillRect(0, 0, S, S);
+    // Pearl-white top trim & lower skirt stripe
+    ga.fillStyle = "#eef4fc"; ga.fillRect(0, 0, S, 48);
+    ga.fillStyle = "#38bdf8"; ga.fillRect(0, 48, S, 10);
+    drawXiangyunFloralPattern(ga, S, S, 0.94);
+    ga.fillStyle = "#0b1424"; ga.fillRect(0, S - 34, S, 34);
+    ga.fillStyle = "rgba(255,255,255,0.96)";
+    ga.font = "900 44px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+    ga.textAlign = "center"; ga.textBaseline = "middle";
+    ga.fillText(`北京公交 · ${routeId}`, S * 0.5, S * 0.78);
+    ga.fillStyle = "#bae6fd";
+    ga.font = "700 16px 'JetBrains Mono', monospace";
+    ga.fillText("BEIJING INTERURBAN EXPRESS COACH", S * 0.5, S * 0.87);
+  } else if (liveryType === "coach_green_floral") {
+    // ROUTE 808: Pastoral Emerald Green with White Floral / Xiangyun Pattern!
+    const bg = ga.createLinearGradient(0, 0, 0, S);
+    bg.addColorStop(0, "#1b7a4b"); bg.addColorStop(0.55, "#115e38"); bg.addColorStop(1, "#0a3d24");
+    ga.fillStyle = bg; ga.fillRect(0, 0, S, S);
+    ga.fillStyle = "#f1f8f4"; ga.fillRect(0, 0, S, 46);
+    ga.fillStyle = "#86efac"; ga.fillRect(0, 46, S, 10);
+    drawXiangyunFloralPattern(ga, S, S, 0.94);
+    ga.fillStyle = "#0b1c13"; ga.fillRect(0, S - 34, S, 34);
+    ga.fillStyle = "rgba(255,255,255,0.96)";
+    ga.font = "900 44px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+    ga.textAlign = "center"; ga.textBaseline = "middle";
+    ga.fillText(`北京公交 · ${routeId}`, S * 0.5, S * 0.78);
+    ga.fillStyle = "#bbf7d0";
+    ga.font = "700 16px 'JetBrains Mono', monospace";
+    ga.fillText("BEIJING SUBURBAN GREEN COACH", S * 0.5, S * 0.87);
+  } else {
+    // ELECTRIC BUSES (322 6-Wheel, 342 Double-Decker, 552 Curved-Glass):
+    // Clean Modern Beijing Electric Blue & Silver-Gray / Pearl-White Livery!
+    const isLight = liveryType === "ev_lightblue_curved";
+    const isDD    = liveryType === "ev_dd_blue_gray";
+    const topGrad = ga.createLinearGradient(0, 0, 0, S * 0.48);
+    topGrad.addColorStop(0, "#f1f5f9");
+    topGrad.addColorStop(1, "#cbd5e1"); // Crisp Silver-Gray upper panel!
+    ga.fillStyle = topGrad; ga.fillRect(0, 0, S, S);
 
-  // Authentic Beijing Public Transport Typography!
-  ga.fillStyle = "rgba(255,255,255,0.95)";
-  ga.font = "900 50px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
-  ga.textAlign = "center"; ga.textBaseline = "middle";
-  ga.fillText("北京公交", S * 0.5, S * 0.62);
-  ga.fillStyle = "#fde68a";
-  ga.font = "700 17px 'JetBrains Mono', monospace";
-  ga.fillText("BEIJING PUBLIC TRANSPORT · EV", S * 0.5, S * 0.74);
+    // Sweeping Sky/Cerulean Electric Blue lower wave + silver-white highlight ribbon!
+    const bGrad = ga.createLinearGradient(0, S * 0.36, 0, S - 34);
+    if (isLight) {
+      bGrad.addColorStop(0, "#38bdf8"); bGrad.addColorStop(0.55, "#0284c7"); bGrad.addColorStop(1, "#0369a1");
+    } else if (isDD) {
+      bGrad.addColorStop(0, "#2563eb"); bGrad.addColorStop(0.55, "#1d4ed8"); bGrad.addColorStop(1, "#1e3a8a");
+    } else {
+      bGrad.addColorStop(0, "#0ea5e9"); bGrad.addColorStop(0.55, "#0284c7"); bGrad.addColorStop(1, "#075985");
+    }
+    ga.fillStyle = bGrad;
+    ga.beginPath();
+    ga.moveTo(0, S * 0.40);
+    ga.bezierCurveTo(S * 0.32, S * 0.28, S * 0.68, S * 0.48, S, S * 0.34);
+    ga.lineTo(S, S - 34);
+    ga.lineTo(0, S - 34);
+    ga.closePath();
+    ga.fill();
 
-  // Subtle panel shutlines
-  ga.strokeStyle = "rgba(20,10,12,0.26)"; ga.lineWidth = 2;
+    // Crisp metallic silver-white wave accent line
+    ga.strokeStyle = "#f8fafc"; ga.lineWidth = 9;
+    ga.beginPath();
+    ga.moveTo(0, S * 0.40);
+    ga.bezierCurveTo(S * 0.32, S * 0.28, S * 0.68, S * 0.48, S, S * 0.34);
+    ga.stroke();
+
+    // Subtle green EV eco leaf/bolt accent bar
+    ga.fillStyle = "#34d399"; ga.fillRect(0, S - 42, S, 8);
+    ga.fillStyle = "#1e293b"; ga.fillRect(0, S - 34, S, 34);
+
+    ga.fillStyle = "rgba(255,255,255,0.96)";
+    ga.font = "900 46px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+    ga.textAlign = "center"; ga.textBaseline = "middle";
+    ga.fillText(`北京公交 · ${routeId}路`, S * 0.5, S * 0.64);
+    ga.fillStyle = "#e0f2fe";
+    ga.font = "700 16px 'JetBrains Mono', monospace";
+    ga.fillText(isDD ? "BEIJING ELECTRIC DOUBLE-DECKER" : "PURE ELECTRIC · ZERO EMISSION EV", S * 0.5, S * 0.76);
+  }
+
+  // Subtle body panel shutlines + metallic flake micro-grain
+  ga.strokeStyle = "rgba(10,18,30,0.22)"; ga.lineWidth = 2;
   gh.strokeStyle = "#353535"; gh.lineWidth = 3;
   for (const px of [128, 256, 384]) {
     ga.beginPath(); ga.moveTo(px, 0); ga.lineTo(px, S); ga.stroke();
     gh.beginPath(); gh.moveTo(px, 0); gh.lineTo(px, S); gh.stroke();
   }
-  for (let i = 0; i < 2500; i++) {
-    ga.fillStyle = rng() > 0.5 ? "rgba(255,255,255,0.04)" : "rgba(60,0,0,0.04)";
+  for (let i = 0; i < 2000; i++) {
+    ga.fillStyle = rng() > 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,15,35,0.035)";
     ga.fillRect(rng() * S, rng() * S, 1.5, 1.5);
   }
-  return { map: wrapTex(alb, 1, 1, true), normalMap: heightCanvasToNormalTexture(hgt, 1.8, 1, 1) };
+  const mapTex = wrapTex(alb, 1, 1, true);
+  mapTex.flipY = false;
+  const normTex = heightCanvasToNormalTexture(hgt, 1.7, 1, 1);
+  normTex.flipY = false;
+  return { map: mapTex, normalMap: normTex };
 }
 
-// Authentic Beijing New Energy Vehicle Green-Gradient License Plate ("京A·08621D")!
-export function createBeijingEVPlateTexture() {
+export function createBeijingPlateTexture(plateStr = "京A·03220D", isElectric = true) {
   const c = makeCanvas(320, 112), g = c.getContext("2d");
-  const grad = g.createLinearGradient(0, 0, 0, 112);
-  grad.addColorStop(0, "#f2fdf6");
-  grad.addColorStop(0.32, "#bbf7d0");
-  grad.addColorStop(1, "#22c55e");
-  g.fillStyle = grad; g.fillRect(0, 0, 320, 112);
-  g.strokeStyle = "#0f172a"; g.lineWidth = 5; g.strokeRect(4, 4, 312, 104);
-  g.fillStyle = "#090d14";
-  g.font = "900 46px 'Noto Sans SC', 'JetBrains Mono', monospace";
+  if (isElectric) {
+    // Authentic Beijing Green-Gradient EV Bus Plate
+    const grad = g.createLinearGradient(0, 0, 0, 112);
+    grad.addColorStop(0, "#f2fdf6"); grad.addColorStop(0.32, "#bbf7d0"); grad.addColorStop(1, "#22c55e");
+    g.fillStyle = grad; g.fillRect(0, 0, 320, 112);
+    g.strokeStyle = "#0f172a"; g.lineWidth = 5; g.strokeRect(4, 4, 312, 104);
+    g.fillStyle = "#090d14";
+  } else {
+    // Authentic Beijing Yellow Large-Coach License Plate!
+    g.fillStyle = "#facc15"; g.fillRect(0, 0, 320, 112);
+    g.strokeStyle = "#0f172a"; g.lineWidth = 5; g.strokeRect(4, 4, 312, 104);
+    g.fillStyle = "#090d14";
+  }
+  g.font = "900 44px 'Noto Sans SC', 'JetBrains Mono', monospace";
   g.textAlign = "center"; g.textBaseline = "middle";
-  g.fillText("京A·08621D", 160, 58);
+  g.fillText(plateStr, 160, 58);
+  const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
+  return tex;
+}
+
+// =========================================================================
+// 3. NAMED BRIDGE OVERHEAD GANTRY SIGNS & COMMUNITY LANDMARK SIGNS!
+// =========================================================================
+export function createBridgeGantrySignTexture(zhName, enName, roadSub) {
+  const c = makeCanvas(1024, 256), g = c.getContext("2d");
+  // Authentic Beijing Municipal Expressway Blue Road Sign (#0055a5) with Crisp White Border!
+  g.fillStyle = "#00529b"; g.fillRect(0, 0, 1024, 256);
+  g.strokeStyle = "#f8fafc"; g.lineWidth = 10; g.strokeRect(12, 12, 1000, 232);
+  g.fillStyle = "#facc15"; g.fillRect(28, 178, 968, 5);
+
+  g.fillStyle = "#ffffff";
+  g.font = "900 84px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(zhName, 512, 86);
+
+  g.fillStyle = "#e0f2fe";
+  g.font = "800 34px 'Plus Jakarta Sans', 'JetBrains Mono', sans-serif";
+  g.fillText(`${enName.toUpperCase()}  ·  ${roadSub}`, 512, 148);
+
+  g.fillStyle = "#fde047";
+  g.font = "800 28px 'Noto Sans SC', 'JetBrains Mono', monospace";
+  g.fillText("北运河 · NORTH GRAND CANAL · 限高 4.5m", 512, 214);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
+  return tex;
+}
+
+export function createCommunitySignTexture(zhTitle, enTitle, bgHex = "#1e293b", accentHex = "#f59e0b") {
+  const c = makeCanvas(768, 192), g = c.getContext("2d");
+  g.fillStyle = bgHex; g.fillRect(0, 0, 768, 192);
+  g.strokeStyle = accentHex; g.lineWidth = 8; g.strokeRect(8, 8, 752, 176);
+  g.fillStyle = accentHex; g.fillRect(0, 0, 22, 192); g.fillRect(746, 0, 22, 192);
+
+  g.fillStyle = "#ffffff";
+  g.font = "900 66px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(zhTitle, 384, 78);
+
+  g.fillStyle = accentHex;
+  g.font = "800 30px 'Plus Jakarta Sans', 'JetBrains Mono', sans-serif";
+  g.fillText(enTitle.toUpperCase(), 384, 144);
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
   return tex;
@@ -315,7 +498,7 @@ export function createBusInteriorTextures() {
   const gfa = fAlb.getContext("2d"), gfh = fHgt.getContext("2d");
   gfa.fillStyle = "#2b313a"; gfa.fillRect(0, 0, fS, fS);
   gfh.fillStyle = "#707070"; gfh.fillRect(0, 0, fS, fS);
-  const chips = ["#525b68", "#7d8794", "#f87171", "#38bdf8", "#1d2128"];
+  const chips = ["#525b68", "#7d8794", "#38bdf8", "#cbd5e1", "#1d2128"];
   for (let i = 0; i < 1600; i++) { gfa.fillStyle = chips[Math.floor(rng() * chips.length)]; gfa.fillRect(rng() * fS, rng() * fS, 2.2, 2.2); }
   for (let y = 8; y < fS; y += 16) for (let x = 8; x < fS; x += 16) { gfh.fillStyle = "#d8d8d8"; gfh.beginPath(); gfh.arc(x, y, 4.2, 0, Math.PI * 2); gfh.fill(); }
 
@@ -326,7 +509,7 @@ export function createBusInteriorTextures() {
   for (let y = 0; y < sS; y += 4) { gsh.fillStyle = (y % 8 === 0) ? "#9c9c9c" : "#6e6e6e"; gsh.fillRect(0, y, sS, 2); }
   for (let i = 0; i < 85; i++) {
     const x = rng() * sS, y = rng() * sS;
-    gsa.strokeStyle = ["#dc2626", "#38bdf8", "#f59e0b", "#cbd5e1"][Math.floor(rng() * 4)];
+    gsa.strokeStyle = ["#38bdf8", "#93c5fd", "#f59e0b", "#cbd5e1"][Math.floor(rng() * 4)];
     gsa.lineWidth = 2.4; gsa.beginPath(); gsa.moveTo(x, y); gsa.lineTo(x + (rng() - 0.5) * 26, y + (rng() - 0.5) * 26); gsa.stroke();
   }
 
@@ -347,83 +530,72 @@ export function createBusInteriorTextures() {
   };
 }
 
-// Glowing Beijing Bus Amber/Red LED Dot-Matrix Destination Sign ("322  通州北苑 → 运河商务区")!
-export function createDestinationBoardTexture(lineNum = "322", title = "通州运河商务区 · CANAL CBD", via = "新华大街 · 东关大桥 · XINHUA ST") {
+export function createDestinationBoardTexture(lineNum = "322", title = "古城西桥 ⇄ 八里桥", via = "新华大街 · 东关大桥 · 百合湾") {
   const c = makeCanvas(1024, 192), g = c.getContext("2d");
   g.fillStyle = "#08090c"; g.fillRect(0, 0, 1024, 192);
   g.fillStyle = "rgba(65,30,10,0.24)";
   for (let y = 10; y < 186; y += 8) for (let x = 10; x < 1016; x += 8) g.fillRect(x, y, 4, 4);
 
-  g.fillStyle = "#ff4d24"; g.shadowColor = "#ff2a00"; g.shadowBlur = 18;
+  g.fillStyle = "#ff5524"; g.shadowColor = "#ff2a00"; g.shadowBlur = 18;
   g.font = "900 112px 'JetBrains Mono', monospace"; g.textAlign = "center"; g.textBaseline = "middle";
   g.fillText(lineNum, 132, 100);
 
   g.fillStyle = "rgba(255,150,40,0.5)"; g.fillRect(262, 22, 4, 148);
   g.textAlign = "left"; g.fillStyle = "#ffbe26"; g.shadowColor = "#ff8800";
-  g.font = "800 50px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif"; g.fillText(title, 286, 70);
-  g.fillStyle = "#ff9d1c"; g.font = "700 32px 'Noto Sans SC', 'JetBrains Mono', monospace"; g.fillText(via, 288, 138);
+  g.font = "800 46px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif"; g.fillText(title, 286, 70);
+  g.fillStyle = "#ff9d1c"; g.font = "700 30px 'Noto Sans SC', 'JetBrains Mono', monospace"; g.fillText(via, 288, 138);
 
   g.shadowBlur = 0; g.fillStyle = "rgba(0,0,0,0.42)";
   for (let y = 0; y < 192; y += 6) g.fillRect(0, y, 1024, 2);
   for (let x = 0; x < 1024; x += 6) g.fillRect(x, 0, 2, 192);
   const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false;
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
   return tex;
 }
 
-// Authentic Beijing Bus Shelter Map Poster (通州大运河 322路公交线路图)!
 export function createBeijingShelterMapTexture() {
   const c = makeCanvas(512, 768), g = c.getContext("2d");
   g.fillStyle = "#eef2f7"; g.fillRect(0, 0, 512, 768);
-  g.fillStyle = "#c8102e"; g.fillRect(0, 0, 512, 98);
-  g.fillStyle = "#d4a644"; g.fillRect(0, 92, 512, 8);
-  g.fillStyle = "#ffffff"; g.font = "900 34px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+  g.fillStyle = "#0369a1"; g.fillRect(0, 0, 512, 98);
+  g.fillStyle = "#38bdf8"; g.fillRect(0, 92, 512, 8);
+  g.fillStyle = "#ffffff"; g.font = "900 32px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
   g.textAlign = "left"; g.textBaseline = "middle"; g.fillText("北京公交 · 通州", 22, 48);
-  g.fillStyle = "#fde68a"; g.font = "900 28px 'JetBrains Mono', monospace"; g.textAlign = "right"; g.fillText("322路", 488, 48);
+  g.fillStyle = "#fde68a"; g.font = "900 22px 'JetBrains Mono', monospace"; g.textAlign = "right"; g.fillText("322/342/804/808/552", 490, 48);
 
-  // City blocks + Blue North Grand Canal (北运河) flowing across the Tongzhou map!
-  g.fillStyle = "#dce3ec";
-  for (let y = 128; y < 640; y += 52) for (let x = 22; x < 480; x += 60) g.fillRect(x, y, 46, 36);
-  g.strokeStyle = "#86efac"; g.lineWidth = 72;
-  g.beginPath(); g.moveTo(0, 390); g.bezierCurveTo(180, 340, 340, 440, 512, 370); g.stroke();
-  g.strokeStyle = "#2563eb"; g.lineWidth = 34;
-  g.beginPath(); g.moveTo(0, 390); g.bezierCurveTo(180, 340, 340, 440, 512, 370); g.stroke();
-
-  // Route 322 red line crossing Dongguan Bridge + Subway Line 6 & Batong Line!
-  g.strokeStyle = "#c8102e"; g.lineWidth = 12;
-  g.beginPath(); g.moveTo(256, 130); g.lineTo(256, 635); g.stroke();
-  g.strokeStyle = "#d97706"; g.lineWidth = 7;
-  g.beginPath(); g.moveTo(35, 235); g.lineTo(475, 235); g.stroke(); // Metro Line 6!
-  for (const sy of [175, 285, 455, 575]) {
-    g.fillStyle = "#ffffff"; g.strokeStyle = "#c8102e"; g.lineWidth = 4;
-    g.beginPath(); g.arc(256, sy, 10, 0, Math.PI * 2); g.fill(); g.stroke();
-  }
+  // North–South North Grand Canal (blue vertical river) + 3 East-West bridges!
+  g.fillStyle = "#2563eb"; g.fillRect(228, 118, 56, 540);
+  g.strokeStyle = "#334155"; g.lineWidth = 10;
+  for (const ry of [210, 385, 560]) { g.beginPath(); g.moveTo(30, ry); g.lineTo(482, ry); g.stroke(); }
+  for (const rx of [125, 387]) { g.beginPath(); g.moveTo(rx, 130); g.lineTo(rx, 645); g.stroke(); }
+  g.fillStyle = "#f59e0b"; g.font = "800 18px 'Noto Sans SC', sans-serif"; g.textAlign = "center";
+  g.fillText("耿庄桥", 256, 194); g.fillText("东关大桥", 256, 369); g.fillText("玉带河大桥", 256, 544);
   g.fillStyle = "#111827"; g.fillRect(0, 676, 512, 92);
   g.fillStyle = "#fde68a"; g.font = "800 20px 'Noto Sans SC', 'JetBrains Mono', monospace";
-  g.textAlign = "center"; g.fillText("新华大街 · 东关大桥 · 运河商务区", 256, 724);
+  g.fillText("通州北苑 · 百合湾 · 武夷花园 · 运河湾", 256, 724);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
   return tex;
 }
 
-// Authentic Blue/White Beijing 公交站牌 Bus Stop Sign!
 export function createBeijingStopSignTexture() {
   const c = makeCanvas(256, 384), g = c.getContext("2d");
   g.fillStyle = "#f8fafc"; g.fillRect(0, 0, 256, 384);
-  g.fillStyle = "#0b4ea2"; g.fillRect(0, 0, 256, 128);
-  g.fillStyle = "#c8102e"; g.fillRect(0, 128, 256, 16);
-  g.fillStyle = "#ffffff"; g.font = "900 44px 'Noto Sans SC', sans-serif";
-  g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("北京公交", 128, 66);
-  g.fillStyle = "#c8102e"; g.font = "900 92px 'JetBrains Mono', monospace"; g.fillText("322", 128, 224);
-  g.fillStyle = "#0f172a"; g.font = "800 28px 'Noto Sans SC', sans-serif"; g.fillText("新华大街 · 通州", 128, 316);
-  g.fillStyle = "#475569"; g.font = "700 18px 'Plus Jakarta Sans', sans-serif"; g.fillText("TONGZHOU", 128, 354);
+  g.fillStyle = "#0b4ea2"; g.fillRect(0, 0, 256, 120);
+  g.fillStyle = "#0ea5e9"; g.fillRect(0, 120, 256, 14);
+  g.fillStyle = "#ffffff"; g.font = "900 42px 'Noto Sans SC', sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("北京公交", 128, 62);
+  g.fillStyle = "#0369a1"; g.font = "900 48px 'JetBrains Mono', monospace"; g.fillText("322·342", 128, 198);
+  g.fillStyle = "#15803d"; g.font = "900 42px 'JetBrains Mono', monospace"; g.fillText("804·808·552", 128, 258);
+  g.fillStyle = "#0f172a"; g.font = "800 26px 'Noto Sans SC', sans-serif"; g.fillText("通州 · 城市副中心", 128, 320);
+  g.fillStyle = "#475569"; g.font = "700 17px 'Plus Jakarta Sans', sans-serif"; g.fillText("TONGZHOU", 128, 356);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = MAX_ANISO;
   return tex;
 }
 
 // =========================================================================
-// 3. LIVE FOTON AUV ELECTRIC BUS DIGITAL CLUSTER & BEIJING DISPATCH TERMINAL
+// 4. LIVE DIGITAL CLUSTER & MULTI-ROAD TONGZHOU GPS DISPATCH SCREEN!
 // =========================================================================
 export class LiveFotonEVCluster {
   constructor() {
@@ -438,55 +610,59 @@ export class LiveFotonEVCluster {
     if (now && now - this._lastDraw < 45) return;
     this._lastDraw = now;
     const g = this.ctx, W = 1024, H = 384;
+    const isEV = s.isElectric !== false;
     g.fillStyle = "#060b14"; g.fillRect(0, 0, W, H);
-    g.strokeStyle = "#1e3a5f"; g.lineWidth = 6; g.strokeRect(4, 4, W - 8, H - 8);
+    g.strokeStyle = isEV ? "#0ea5e9" : "#22c55e"; g.lineWidth = 6; g.strokeRect(4, 4, W - 8, H - 8);
 
     const drawDial = (cx, cy, r, val, minV, maxV, step, label, unit, redFrom = null, isEvPower = false) => {
       const gr = g.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
       gr.addColorStop(0, "#0f1b2e"); gr.addColorStop(0.88, "#070c16"); gr.addColorStop(1, "#1e3a5f");
       g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = "#38bdf8"; g.lineWidth = 3; g.stroke();
+      g.strokeStyle = isEV ? "#38bdf8" : "#4ade80"; g.lineWidth = 3; g.stroke();
       const aStart = Math.PI * 0.78, aSpan = Math.PI * 1.44;
       for (let v = minV; v <= maxV; v += step / 2) {
         const frac = (v - minV) / (maxV - minV), a = aStart + frac * aSpan, major = Math.abs(v % step) < 0.01;
         let col = major ? "#f1f5f9" : "#64748b";
-        if (isEvPower && v < 0) col = "#22c55e"; // Regen green zone!
+        if (isEvPower && v < 0) col = "#22c55e";
         else if (redFrom !== null && v >= redFrom) col = "#ef4444";
         g.strokeStyle = col; g.lineWidth = major ? 3.5 : 1.8;
         const rIn = major ? r - 22 : r - 13;
         g.beginPath(); g.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn); g.lineTo(cx + Math.cos(a) * (r - 6), cy + Math.sin(a) * (r - 6)); g.stroke();
         if (major) {
-          g.fillStyle = col; g.font = "700 19px 'JetBrains Mono', monospace";
+          g.fillStyle = col; g.font = "700 18px 'JetBrains Mono', monospace";
           g.textAlign = "center"; g.textBaseline = "middle";
           g.fillText(String(v), cx + Math.cos(a) * (r - 40), cy + Math.sin(a) * (r - 40));
         }
       }
       g.fillStyle = "#94a3b8"; g.font = "700 15px 'Plus Jakarta Sans', sans-serif"; g.textAlign = "center"; g.fillText(label, cx, cy + r * 0.42);
-      g.fillStyle = isEvPower ? "#4ade80" : "#38bdf8"; g.font = "800 17px 'JetBrains Mono', monospace"; g.fillText(unit, cx, cy + r * 0.58);
+      g.fillStyle = isEvPower ? "#4ade80" : "#38bdf8"; g.font = "800 16px 'JetBrains Mono', monospace"; g.fillText(unit, cx, cy + r * 0.58);
       const clamped = Math.max(minV, Math.min(maxV, val)), na = aStart + ((clamped - minV) / (maxV - minV)) * aSpan;
       g.save(); g.strokeStyle = isEvPower && val < 0 ? "#22c55e" : "#ff3b30"; g.shadowColor = g.strokeStyle; g.shadowBlur = 12; g.lineWidth = 5; g.lineCap = "round";
       g.beginPath(); g.moveTo(cx - Math.cos(na) * 18, cy - Math.sin(na) * 18); g.lineTo(cx + Math.cos(na) * (r - 16), cy + Math.sin(na) * (r - 16)); g.stroke(); g.restore();
       g.fillStyle = "#334155"; g.beginPath(); g.arc(cx, cy, 14, 0, Math.PI * 2); g.fill();
     };
 
-    // Left: Speedometer (0–80 km/h city bus) | Right: Foton AUV EV Power / Regen Meter (-60 to +180 kW)!
-    drawDial(200, 200, 152, s.speedKmh, 0, 80, 10, "车速 SPEED", "km/h", 65, false);
-    const evKw = s.brake > 0.08 && s.speedKmh > 2 ? -Math.min(55, s.brake * 55) : (s.throttle * 165);
-    drawDial(824, 200, 152, evKw, -60, 180, 40, "功率 POWER", "kW / REGEN", 140, true);
+    drawDial(200, 200, 152, s.speedKmh, 0, 100, 20, "SPEED", "km/h", 80, false);
+    if (isEV) {
+      const evKw = s.brake > 0.08 && s.speedKmh > 2 ? -Math.min(55, s.brake * 55) : (s.throttle * 165);
+      drawDial(824, 200, 152, evKw, -60, 180, 40, "EV POWER", "kW / REGEN", 140, true);
+    } else {
+      drawDial(824, 200, 152, (s.rpm || 650) / 100, 0, 30, 5, "ENGINE", "x100 RPM", 24, false);
+    }
 
     const mx = 374, my = 28, mw = 276, mh = 328;
     g.fillStyle = "#0b1320"; g.fillRect(mx, my, mw, mh);
-    g.strokeStyle = "#c8102e"; g.lineWidth = 3; g.strokeRect(mx, my, mw, mh);
-    g.fillStyle = "#7f1d1d"; g.fillRect(mx + 2, my + 2, mw - 4, 38);
-    g.fillStyle = "#fde68a"; g.font = "800 18px 'Noto Sans SC', 'JetBrains Mono', monospace"; g.textAlign = "left"; g.fillText("京322路", mx + 10, my + 22);
+    g.strokeStyle = isEV ? "#0ea5e9" : "#22c55e"; g.lineWidth = 3; g.strokeRect(mx, my, mw, mh);
+    g.fillStyle = isEV ? "#075985" : "#14532d"; g.fillRect(mx + 2, my + 2, mw - 4, 38);
+    g.fillStyle = "#fde68a"; g.font = "800 18px 'Noto Sans SC', 'JetBrains Mono', monospace"; g.textAlign = "left"; g.fillText(`京${s.routeId || "322"}路`, mx + 10, my + 22);
     g.fillStyle = "#ffffff"; g.textAlign = "center"; g.fillText(s.clock || "18:10", mx + mw / 2, my + 22);
-    g.fillStyle = "#86efac"; g.textAlign = "right"; g.fillText("SOC 88%", mx + mw - 10, my + 22);
+    g.fillStyle = "#86efac"; g.textAlign = "right"; g.fillText(isEV ? "SOC 89%" : "FUEL 82%", mx + mw - 10, my + 22);
 
     g.fillStyle = s.blinkL ? "#22c55e" : "#1e293b"; g.font = "900 32px sans-serif"; g.textAlign = "left"; g.fillText("◀", mx + 16, my + 74);
     g.fillStyle = s.blinkR ? "#22c55e" : "#1e293b"; g.textAlign = "right"; g.fillText("▶", mx + mw - 16, my + 74);
 
     g.fillStyle = "#f8fafc"; g.font = "900 68px 'JetBrains Mono', monospace"; g.textAlign = "center"; g.fillText(String(Math.round(s.speedKmh)).padStart(2, "0"), mx + mw / 2, my + 124);
-    g.fillStyle = "#4ade80"; g.font = "700 15px 'JetBrains Mono', monospace"; g.fillText("EV PURE ELECTRIC", mx + mw / 2, my + 162);
+    g.fillStyle = isEV ? "#38bdf8" : "#4ade80"; g.font = "700 14px 'JetBrains Mono', monospace"; g.fillText(isEV ? "EV PURE ELECTRIC" : "INTERURBAN COACH", mx + mw / 2, my + 162);
 
     const gears = ["R", "N", "D"];
     for (let i = 0; i < 3; i++) {
@@ -498,19 +674,19 @@ export class LiveFotonEVCluster {
     }
 
     const mpa = (s.airBar * 0.1).toFixed(2);
-    g.fillStyle = "#94a3b8"; g.font = "700 14px 'JetBrains Mono', monospace"; g.textAlign = "left"; g.fillText(`气压 ${mpa} MPa`, mx + 16, my + 244);
+    g.fillStyle = "#94a3b8"; g.font = "700 14px 'JetBrains Mono', monospace"; g.textAlign = "left"; g.fillText(`AIR ${mpa} MPa`, mx + 16, my + 244);
     g.fillStyle = "#1e293b"; g.fillRect(mx + 16, my + 254, mw - 32, 12);
     g.fillStyle = "#38bdf8"; g.fillRect(mx + 16, my + 254, (mw - 32) * Math.min(1, s.airBar / 10), 12);
 
     const badges = [
-      { txt: "P", on: s.parkBrake, col: "#ef4444" }, { txt: "前门", on: s.doorF, col: "#f59e0b" },
-      { txt: "后门", on: s.doorR, col: "#f59e0b" }, { txt: "侧跪", on: s.kneeling, col: "#38bdf8" }, { txt: "远光", on: s.highBeam, col: "#3b82f6" },
+      { txt: "P", on: s.parkBrake, col: "#ef4444" }, { txt: "D1", on: s.doorF, col: "#f59e0b" },
+      { txt: "D2", on: s.doorR, col: "#f59e0b" }, { txt: "KNL", on: s.kneeling, col: "#38bdf8" }, { txt: "HI", on: s.highBeam, col: "#3b82f6" },
     ];
     for (let i = 0; i < badges.length; i++) {
       const bx = mx + 12 + i * 51, by = my + 282;
       g.fillStyle = badges[i].on ? badges[i].col : "#131c2b";
       g.beginPath(); g.roundRect(bx, by, 46, 32, 5); g.fill();
-      g.fillStyle = badges[i].on ? "#ffffff" : "#475569"; g.font = "800 13px 'Noto Sans SC', monospace"; g.textAlign = "center";
+      g.fillStyle = badges[i].on ? "#ffffff" : "#475569"; g.font = "800 13px 'JetBrains Mono', monospace"; g.textAlign = "center";
       g.fillText(badges[i].txt, bx + 23, by + 17);
     }
     this.texture.needsUpdate = true;
@@ -530,36 +706,48 @@ export class LiveBeijingDispatchDisplay {
     this._lastDraw = now;
     const g = this.ctx, W = 512, H = 320;
     g.fillStyle = "#08101c"; g.fillRect(0, 0, W, H);
-    g.fillStyle = "#991b1b"; g.fillRect(0, 0, W, 46);
-    g.fillStyle = "#ffffff"; g.font = "900 20px 'Noto Sans SC', 'JetBrains Mono', monospace"; g.textAlign = "left"; g.textBaseline = "middle"; g.fillText("北京公交调度 · 322路", 14, 24);
-    g.fillStyle = "#4ade80"; g.textAlign = "right"; g.fillText("准点", W - 14, 24);
+    g.fillStyle = "#0369a1"; g.fillRect(0, 0, W, 46);
+    g.fillStyle = "#ffffff"; g.font = "900 20px 'Noto Sans SC', 'JetBrains Mono', monospace"; g.textAlign = "left"; g.textBaseline = "middle";
+    g.fillText(`北京公交 · ${state.routeId || "322"}路`, 14, 24);
+    g.fillStyle = "#4ade80"; g.textAlign = "right"; g.fillText("GPS ON", W - 14, 24);
 
-    g.fillStyle = "#fde68a"; g.font = "700 14px 'Noto Sans SC', sans-serif"; g.textAlign = "left"; g.fillText("下一站 NEXT STOP", 16, 72);
-    g.fillStyle = "#f8fafc"; g.font = "800 21px 'Noto Sans SC', sans-serif"; g.fillText(state.nextStopName || "东关大桥", 16, 104);
-    g.fillStyle = "#38bdf8"; g.font = "800 20px 'JetBrains Mono', monospace"; g.fillText(`${Math.round(state.nextStopDist || 0)} m`, 16, 138);
+    g.fillStyle = "#fde68a"; g.font = "700 14px 'Noto Sans SC', sans-serif"; g.textAlign = "left"; g.fillText("NEXT STOP / 下一站", 16, 72);
+    g.fillStyle = "#f8fafc"; g.font = "800 19px 'Noto Sans SC', sans-serif"; g.fillText(state.nextStopName || "东关大桥", 16, 102);
+    g.fillStyle = "#38bdf8"; g.font = "800 20px 'JetBrains Mono', monospace"; g.fillText(`${Math.round(state.nextStopDist || 0)} m`, 16, 136);
     g.fillStyle = "#94a3b8"; g.font = "700 14px 'JetBrains Mono', monospace";
-    g.fillText(`前门:${state.doorF ? "开" : "关"}  后门:${state.doorR ? "开" : "关"}`, 16, 184);
-    g.fillText(`一卡通 / 刷码 READY`, 16, 214);
-    g.fillText(`通州 · 城市副中心`, 16, 244);
-    g.fillStyle = "#f87171"; g.fillText("BEIJING TONGZHOU · BPT", 16, 290);
+    g.fillText(`D1:${state.doorF ? "OPEN" : "SHUT"}  D2:${state.doorR ? "OPEN" : "SHUT"}`, 16, 180);
+    g.fillText(state.activeBridgeName ? `BRIDGE: ${state.activeBridgeName}` : `TONGZHOU · 北运河`, 16, 212);
+    g.fillStyle = "#38bdf8"; g.fillText(`PRESS [M] FOR FULL MAP`, 16, 286);
 
-    // Live Tongzhou Map with Blue North Grand Canal (北运河) band right across the center!
-    const mapX = 296, mapY = 62, mapW = 198, mapH = 240;
-    g.fillStyle = "#0d1829"; g.fillRect(mapX, mapY, mapW, mapH);
-    g.fillStyle = "#1d4ed8"; g.fillRect(mapX + 2, mapY + mapH * 0.41, mapW - 4, 34); // North Grand Canal river!
-    g.strokeStyle = "#dc2626"; g.lineWidth = 2; g.strokeRect(mapX, mapY, mapW, mapH);
-    g.strokeStyle = "#475569"; g.lineWidth = 10;
-    g.beginPath(); g.moveTo(mapX + mapW * 0.5, mapY + 18); g.lineTo(mapX + mapW * 0.5, mapY + mapH - 18); g.stroke();
-    for (const st of stops) {
-      const sy = mapY + mapH * 0.5 + (st.z / 760) * (mapH * 0.42);
-      const sx = mapX + mapW * 0.5 + (st.x / 40) * 26;
-      g.fillStyle = "#f59e0b"; g.beginPath(); g.arc(sx, Math.max(mapY + 12, Math.min(mapY + mapH - 12, sy)), 5, 0, Math.PI * 2); g.fill();
+    // Mini 3x2 Multi-Road Tongzhou Grid + North–South Grand Canal!
+    const mapX = 286, mapY = 58, mapW = 210, mapH = 246;
+    const toMX = (wx) => mapX + mapW * 0.5 + (wx / 560) * (mapW * 0.45);
+    const toMY = (wz) => mapY + mapH * 0.5 + (wz / 520) * (mapH * 0.45);
+
+    g.fillStyle = "#0c1728"; g.fillRect(mapX, mapY, mapW, mapH);
+    // North Grand Canal (vertical blue river along x = 0)
+    g.fillStyle = "#1d4ed8"; g.fillRect(toMX(-54), mapY + 2, toMX(54) - toMX(-54), mapH - 4);
+    g.strokeStyle = "#38bdf8"; g.lineWidth = 2; g.strokeRect(mapX, mapY, mapW, mapH);
+
+    // 3 East-West + 2 North-South roads
+    g.strokeStyle = "#64748b"; g.lineWidth = 5;
+    for (const rz of [-360, 0, 360]) {
+      g.beginPath(); g.moveTo(toMX(-500), toMY(rz)); g.lineTo(toMX(500), toMY(rz)); g.stroke();
     }
-    const by = mapY + mapH * 0.5 + (busPos.z / 760) * (mapH * 0.42);
-    const bx = mapX + mapW * 0.5 + (busPos.x / 40) * 26;
+    for (const rx of [-260, 260]) {
+      g.beginPath(); g.moveTo(toMX(rx), toMY(-470)); g.lineTo(toMX(rx), toMY(470)); g.stroke();
+    }
+
+    // Active route stops
+    for (const st of (stops || [])) {
+      g.fillStyle = "#f59e0b";
+      g.beginPath(); g.arc(toMX(st.x), toMY(st.z), 4.5, 0, Math.PI * 2); g.fill();
+    }
+
+    // Bus arrow
     g.save();
-    g.translate(Math.max(mapX + 12, Math.min(mapX + mapW - 12, bx)), Math.max(mapY + 12, Math.min(mapY + mapH - 12, by)));
-    g.rotate(-busHeading); g.fillStyle = "#ef4444";
+    g.translate(Math.max(mapX + 10, Math.min(mapX + mapW - 10, toMX(busPos.x))), Math.max(mapY + 10, Math.min(mapY + mapH - 10, toMY(busPos.z))));
+    g.rotate(-busHeading); g.fillStyle = "#38bdf8";
     g.beginPath(); g.moveTo(0, -10); g.lineTo(7, 8); g.lineTo(0, 4); g.lineTo(-7, 8); g.closePath(); g.fill();
     g.restore();
     this.texture.needsUpdate = true;
@@ -567,7 +755,7 @@ export class LiveBeijingDispatchDisplay {
 }
 
 // =========================================================================
-// 4. POLY HAVEN CC0 HDRI SKY LOADER + FLOAT32 BEIJING SKY FALLBACK
+// 5. POLY HAVEN CC0 HDRI SKY LOADER + FLOAT32 SKY FALLBACK
 // =========================================================================
 export const POLY_HAVEN_HDRIS = {
   beijing_dusk:  "/static/assets/hdri/kloppenheim_02_puresky_2k.hdr",

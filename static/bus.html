@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>北京公交 · 通州 322路 — Beijing Tongzhou Bus Simulator</title>
+  <title>北京通州实景公交模拟器 · Beijing Tongzhou Bus Simulator (322/342/804/808/552)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Noto+Sans+SC:wght@500;700;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/bus.css?v=bj2" />
+  <link rel="stylesheet" href="/static/bus.css?v=bj3" />
   <script type="importmap">
     {
       "imports": {
@@ -22,26 +22,34 @@
 
   <header class="bus-topbar">
     <div class="tb-left">
-      <a href="/" class="tb-pill">← Home</a>
-      <div class="tb-badge">
-        <span class="line-num">京 322</span>
+      <a id="btn-home" href="/" class="tb-pill">← Home</a>
+      <div class="tb-badge" id="route-badge-click" title="Click to switch Tongzhou Bus Route">
+        <span id="hud-line-num" class="line-num">京 322</span>
         <div class="line-meta">
-          <div class="line-title">北京公交 · 通州运河商务区 · TONGZHOU</div>
-          <div class="line-sub">下一站: <strong id="hud-stop-name">通州北苑 · Beiyuan</strong> · <span id="hud-stop-dist">5 m</span></div>
+          <div id="hud-line-title" class="line-title">Route 322 · 6-Wheel EV Bus</div>
+          <div class="line-sub">
+            <span id="lbl-next-stop" class="sub-lbl">Next Stop:</span>
+            <strong id="hud-stop-name">Tongzhou Beiyuan W</strong> ·
+            <span id="hud-stop-dist">10 m</span>
+            <span id="hud-bridge-chip" class="bridge-chip hidden"></span>
+          </div>
         </div>
       </div>
     </div>
 
     <div class="tb-right">
       <span id="hud-fps" class="tb-fps">60 FPS · 120 DC</span>
+      <button id="btn-fleet" class="tb-pill accent" type="button">🚌 Fleet &amp; Wheel</button>
+      <button id="btn-map" class="tb-pill accent" type="button">🗺 Map [M]</button>
+      <button id="btn-lang" class="tb-pill lang-btn" type="button">🌐 中文</button>
       <select id="select-weather" class="tb-select" title="Beijing Time of Day & Weather">
-        <option value="beijing_dusk" selected>🌧️ 北京暮雨 · Rainy Dusk</option>
-        <option value="beijing_night">🌙 运河夜景 · Canal Night</option>
-        <option value="golden_hour">🌇 晚霞落日 · Golden Sunset</option>
-        <option value="overcast_rain">☁️ 阴雨微雾 · Overcast Rain</option>
+        <option value="beijing_dusk" selected>🌧️ Beijing Rainy Dusk</option>
+        <option value="beijing_night">🌙 Grand Canal Night</option>
+        <option value="golden_hour">🌇 Golden Sunset</option>
+        <option value="overcast_rain">☁️ Overcast Rain</option>
       </select>
-      <button id="btn-cam" class="tb-pill accent" type="button">🎥 驾驶室 Cockpit</button>
-      <button id="btn-blur" class="tb-pill accent" type="button">💨 Blur: ON</button>
+      <button id="btn-cam" class="tb-pill" type="button">🎥 Cockpit</button>
+      <button id="btn-blur" class="tb-pill" type="button">💨 Blur: ON</button>
       <button id="btn-quality" class="tb-pill" type="button">GFX: ULTRA</button>
       <button id="btn-mute" class="tb-pill" type="button">🔊 Audio</button>
       <button id="btn-help" class="tb-pill" type="button">⌨️ Keys</button>
@@ -50,21 +58,70 @@
 
   <div id="hud-hint" class="hud-hint hidden"></div>
 
-  <aside id="controls-panel" class="controls-panel hidden">
-    <div class="cp-title">福田欧辉 Foton AUV 驾驶控制</div>
-    <div class="cp-grid">
-      <span><kbd>W</kbd> / <kbd>S</kbd></span><span>电门 / 刹车与倒车 · Throttle / Brake</span>
-      <span><kbd>A</kbd> / <kbd>D</kbd></span><span>转向 · Steer (12m EV Bus)</span>
-      <span><kbd>Space</kbd> / <kbd>P</kbd></span><span>制动 / 驻车制动 · Brake / Park</span>
-      <span><kbd>C</kbd> or <kbd>V</kbd></span><span>切换视角 · Cockpit / Chase / Curb / 360°</span>
-      <span><kbd>Drag</kbd> / <kbd>Q</kbd><kbd>E</kbd></span><span>观察后视镜与非机动车道 · Check Mirrors</span>
-      <span><kbd>Click Dash</kbd></span><span>直接点击驾驶台按键 · 3D Switches</span>
-      <span><kbd>1</kbd> / <kbd>2</kbd></span><span>前门 / 后门 · Front / Rear Doors</span>
-      <span><kbd>K</kbd></span><span>侧跪系统 · Kneeling Suspension</span>
-      <span><kbd>L</kbd> / <kbd>I</kbd></span><span>大灯 / 车厢灯 · Headlights / Cabin</span>
-      <span><kbd>R</kbd> / <kbd>H</kbd></span><span>雨刮 / 气喇叭 · Wipers / Horn</span>
-      <span><kbd>Z</kbd> / <kbd>B</kbd> / <kbd>X</kbd></span><span>左转向 / 右转向 / 双闪</span>
+  <!-- Live Corner GPS Minimap (Click to Expand Full Tongzhou Map!) -->
+  <div id="minimap-wrap" class="minimap-wrap" title="Click or press M for Full Tongzhou Map">
+    <canvas id="minimap-canvas" width="210" height="176"></canvas>
+    <div id="minimap-tag" class="minimap-tag">🗺 TONGZHOU GPS [M]</div>
+  </div>
+
+  <!-- Fullscreen Interactive Beijing Tongzhou Transit Map Modal -->
+  <div id="map-modal" class="modal-backdrop hidden">
+    <div class="modal-card map-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="map-title">Beijing Tongzhou Interactive Transit Map</h2>
+          <p id="map-sub" class="modal-sub">Click any route stop to jump there • Press M or Esc to close</p>
+        </div>
+        <button id="btn-close-map" class="tb-pill accent" type="button">Close</button>
+      </div>
+      <div class="map-stage">
+        <canvas id="fullmap-canvas" width="940" height="620"></canvas>
+      </div>
+      <div class="map-legend">
+        <span><i class="lg-dot" style="background:#2563eb"></i> <span id="lg-bridge">Named Canal Bridges</span></span>
+        <span><i class="lg-dot" style="background:#f59e0b"></i> <span id="lg-stop">Active Route Stops (Click to Jump)</span></span>
+        <span><i class="lg-dot" style="background:#22c55e"></i> <span id="lg-landmark">Communities &amp; Landmarks</span></span>
+        <span><i class="lg-dot" style="background:#38bdf8"></i> <span id="lg-you">YOUR BUS</span></span>
+      </div>
     </div>
+  </div>
+
+  <!-- 5-Bus Fleet Selector + Steering Wheel / Sensitivity / Suspension Physics Modal -->
+  <div id="fleet-modal" class="modal-backdrop hidden">
+    <div class="modal-card fleet-card">
+      <div class="modal-head">
+        <h2 id="fleet-title">Tongzhou Bus Fleet &amp; Steering Wheel Setup</h2>
+        <button id="btn-close-fleet" class="tb-pill accent" type="button">Close</button>
+      </div>
+      <div class="fleet-sec-label" id="fleet-choose-lbl">Select Authentic Tongzhou Bus Model</div>
+      <div id="fleet-grid" class="fleet-grid"></div>
+
+      <div class="fleet-sec-label" id="wheel-sec-lbl">Steering Wheel / Gamepad &amp; Physics</div>
+      <div class="wheel-box">
+        <div id="wheel-status" class="wheel-status">No USB Steering Wheel / Gamepad detected</div>
+        <div class="wheel-meter-wrap">
+          <div class="wheel-meter-center"></div>
+          <div id="wheel-meter-dot" class="wheel-meter-dot"></div>
+        </div>
+        <div class="slider-row">
+          <label for="slider-sens"><span id="lbl-sens">Steering Sensitivity</span> <strong id="val-sens">1.0x</strong></label>
+          <input id="slider-sens" type="range" min="0.4" max="2.5" step="0.05" value="1.0" />
+        </div>
+        <div class="slider-row">
+          <label for="slider-dz"><span id="lbl-dz">Wheel Deadzone</span> <strong id="val-dz">5%</strong></label>
+          <input id="slider-dz" type="range" min="0" max="0.25" step="0.01" value="0.05" />
+        </div>
+        <div class="slider-row">
+          <label for="slider-bounce"><span id="lbl-bounce">Suspension Bounce &amp; Interior Shake</span> <strong id="val-bounce">100%</strong></label>
+          <input id="slider-bounce" type="range" min="0" max="2.0" step="0.05" value="1.0" />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside id="controls-panel" class="controls-panel hidden">
+    <div id="cp-title" class="cp-title">Beijing Tongzhou Driving Controls</div>
+    <div id="cp-grid" class="cp-grid"></div>
   </aside>
 
   <footer class="bus-bottom">
@@ -72,7 +129,7 @@
       <div class="speed-top">
         <span id="hud-speed" class="speed-val">0</span>
         <div class="speed-unit-col">
-          <span class="speed-unit">KM/H · EV</span>
+          <span id="hud-unit" class="speed-unit">KM/H · EV</span>
           <span id="hud-gear" class="gear-pill">D</span>
         </div>
       </div>
@@ -84,17 +141,17 @@
       <button class="sw-btn" data-sys="hazards">⚠ [X]</button>
       <button class="sw-btn" data-sys="blinkR">▶ [B]</button>
       <div class="sw-sep"></div>
-      <button class="sw-btn" data-sys="doorF">🚪 前门 [1]</button>
-      <button class="sw-btn" data-sys="doorR">🚪 后门 [2]</button>
-      <button class="sw-btn" data-sys="kneel">⬇ 侧跪 [K]</button>
+      <button class="sw-btn" data-sys="doorF">🚪 Front [1]</button>
+      <button class="sw-btn" data-sys="doorR">🚪 Rear [2]</button>
+      <button class="sw-btn" data-sys="kneel">⬇ Kneel [K]</button>
       <div class="sw-sep"></div>
-      <button class="sw-btn" data-sys="lights">💡 灯光 [L]</button>
-      <button class="sw-btn" data-sys="cabin">🔆 车厢 [I]</button>
-      <button class="sw-btn" data-sys="wipers">🌧 雨刮 [R]</button>
-      <button class="sw-btn warn" data-sys="park">🅿 驻车 [P]</button>
+      <button class="sw-btn" data-sys="lights">💡 Lights [L]</button>
+      <button class="sw-btn" data-sys="cabin">🔆 Cabin [I]</button>
+      <button class="sw-btn" data-sys="wipers">🌧 Wipers [R]</button>
+      <button class="sw-btn warn" data-sys="park">🅿 Park [P]</button>
     </div>
   </footer>
 
-  <script type="module" src="/static/bus/app.js?v=bj2"></script>
+  <script type="module" src="/static/bus/app.js?v=bj3"></script>
 </body>
 </html>
