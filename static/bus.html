@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>THE BUS · Realistic City Transit Simulator — Wreavo</title>
+  <title>EDMONTON BUS · ETS Route 4 Simulator — Wreavo</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
@@ -20,26 +20,25 @@
 <body>
   <canvas id="bus-canvas"></canvas>
 
-  <!-- Minimalist Top Bar (The Bus / Transit Sim Style) -->
   <header class="bus-topbar">
     <div class="tb-left">
-      <a href="/" class="tb-pill">← Home</a>
+      <a href="/" class="tb-pill" id="btn-home">← Home</a>
       <div class="tb-badge">
-        <span class="line-num">100</span>
+        <span class="line-num">ETS 4</span>
         <div class="line-meta">
-          <div class="line-title">THE BUS · BERLIN</div>
-          <div class="line-sub">NEXT: <strong id="hud-stop-name">Unter den Linden</strong> · <span id="hud-stop-dist">320 m</span></div>
+          <div class="line-title">EDMONTON TRANSIT · JASPER AVE</div>
+          <div class="line-sub">NEXT: <strong id="hud-stop-name">Churchill Square</strong> · <span id="hud-stop-dist">5 m</span></div>
         </div>
       </div>
     </div>
 
     <div class="tb-right">
       <span id="hud-fps" class="tb-fps">60 FPS</span>
-      <select id="select-weather" class="tb-select" title="Time of Day & Weather">
-        <option value="rain_dusk" selected>🌧️ Rainy Dusk</option>
-        <option value="midnight">🌙 Midnight Wet Neon</option>
-        <option value="golden">🌇 Golden Hour</option>
-        <option value="overcast">☁️ Berlin Overcast</option>
+      <select id="select-weather" class="tb-select" title="Edmonton Time of Day & Weather">
+        <option value="rain_dusk" selected>🌧️ Edmonton Rainy Dusk</option>
+        <option value="winter_snow">❄️ Winter Snow Night (-9°C)</option>
+        <option value="golden">🌇 Alberta Golden Sunset</option>
+        <option value="overcast">☁️ Prairie Overcast</option>
       </select>
       <button id="btn-cam" class="tb-pill accent" type="button">🎥 Driver Cockpit</button>
       <button id="btn-quality" class="tb-pill" type="button">GFX: ULTRA</button>
@@ -48,15 +47,13 @@
     </div>
   </header>
 
-  <!-- Subtle Status Toast (Safety Interlocks, Camera Switches, Systems) -->
   <div id="hud-hint" class="hud-hint hidden"></div>
 
-  <!-- Collapsible Controls Reference Card -->
   <aside id="controls-panel" class="controls-panel hidden">
-    <div class="cp-title">Cockpit &amp; Driving Controls</div>
+    <div class="cp-title">ETS Cockpit &amp; Driving Controls</div>
     <div class="cp-grid">
       <span><kbd>W</kbd> / <kbd>S</kbd></span><span>Throttle / Brake &amp; Reverse</span>
-      <span><kbd>A</kbd> / <kbd>D</kbd></span><span>Steer (6m Wheelbase)</span>
+      <span><kbd>A</kbd> / <kbd>D</kbd></span><span>Steer (40ft Bus Wheelbase)</span>
       <span><kbd>Space</kbd> / <kbd>P</kbd></span><span>Brake / Parking Brake</span>
       <span><kbd>C</kbd> or <kbd>V</kbd></span><span>Cycle Camera (Cockpit / Chase / Curb / 360°)</span>
       <span><kbd>Drag</kbd> / <kbd>Q</kbd><kbd>E</kbd></span><span>Look Around / Check Mirrors</span>
@@ -69,7 +66,6 @@
     </div>
   </aside>
 
-  <!-- Clean Bottom Telemetry & Quick Switch Bar -->
   <footer class="bus-bottom">
     <div class="speed-pod">
       <div class="speed-top">

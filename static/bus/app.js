@@ -1,4 +1,4 @@
-// THE BUS · Ultra-Realistic 3D City Bus Simulator Main Client
+// EDMONTON BUS SIMULATOR (ETS Route 4 · Jasper Ave) — Ultra-Realistic 3D Client
 // Make-It-Real 4-Pillar Engine: Hard-Surface Modeling + Clear Coat + Planar Reflections + Selective HDR Bloom!
 import * as THREE from "three";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
@@ -15,7 +15,7 @@ const $ = (id) => document.getElementById(id);
 
 const WEATHER_PRESETS = {
   rain_dusk: {
-    label: "Rainy Dusk",
+    label: "Edmonton Rainy Dusk",
     bg: 0x162235,
     fog: 0x1a263a,
     fogDensity: 0.0046,
@@ -26,26 +26,26 @@ const WEATHER_PRESETS = {
     hemiGnd: 0x1d2330,
     hemiInt: 0.95,
     exposure: 1.08,
-    bloomStr: 0.56,
-    isRaining: true,
+    bloomStr: 0.54,
+    hasPrecip: true,
   },
-  midnight: {
-    label: "Midnight Wet Neon",
-    bg: 0x070d19,
-    fog: 0x091120,
-    fogDensity: 0.0054,
-    sunColor: 0x7aa4e8,
-    sunInt: 0.85,
+  winter_snow: {
+    label: "Winter Snow Night",
+    bg: 0x07101f,
+    fog: 0x0b1629,
+    fogDensity: 0.0052,
+    sunColor: 0x8cc2ff,
+    sunInt: 1.05,
     sunPos: [80, 65, -90],
-    hemiSky: 0x1f365c,
-    hemiGnd: 0x0c111a,
-    hemiInt: 0.62,
-    exposure: 1.05,
-    bloomStr: 0.68,
-    isRaining: false,
+    hemiSky: 0x2a4a78,
+    hemiGnd: 0x111824,
+    hemiInt: 0.72,
+    exposure: 1.06,
+    bloomStr: 0.64,
+    hasPrecip: true,
   },
   golden: {
-    label: "Golden Hour",
+    label: "Alberta Golden Sunset",
     bg: 0x4b74a8,
     fog: 0xc29e7e,
     fogDensity: 0.0028,
@@ -57,10 +57,10 @@ const WEATHER_PRESETS = {
     hemiInt: 1.15,
     exposure: 1.02,
     bloomStr: 0.44,
-    isRaining: false,
+    hasPrecip: false,
   },
   overcast: {
-    label: "Berlin Overcast",
+    label: "Prairie Overcast",
     bg: 0x7e8e9e,
     fog: 0x8b99a8,
     fogDensity: 0.0038,
@@ -72,21 +72,20 @@ const WEATHER_PRESETS = {
     hemiInt: 1.25,
     exposure: 1.00,
     bloomStr: 0.38,
-    isRaining: true,
+    hasPrecip: true,
   },
 };
 
 const CAM_NAMES = ["Driver Cockpit", "Exterior Chase", "Curb / Mirror View", "360° Showcase Orbit"];
 
-class TheBusApp {
+class EdmontonBusApp {
   constructor() {
     this.canvas = $("bus-canvas");
     this.weather = "rain_dusk";
-    this.quality = "ultra"; // "ultra" | "high" | "performance"
-    this.camMode = 0;       // 0=Cockpit, 1=Chase, 2=Curb, 3=Orbit
+    this.quality = "ultra";
+    this.camMode = 0;
     this.envTex = null;
 
-    // Cockpit mouse freelook & exterior orbit state (framed to show steering wheel + VDV dials + IBIS + mirrors + road!)
     this.lookYaw = 0;
     this.lookPitch = -0.15;
     this.orbitYaw = 0.58;
@@ -98,12 +97,7 @@ class TheBusApp {
 
     this.input = { forward: false, backward: false, left: false, right: false, handbrake: false, lookLeft: false, lookRight: false };
 
-    // 1. High-Precision WebGL2 Renderer with ACES Filmic Tone Mapping & Soft Shadows
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: true,
-      powerPreference: "high-performance",
-    });
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -111,9 +105,8 @@ class TheBusApp {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.10, 420);
+    this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.10, 420);
 
-    // 2. Main Lighting Rig (Dynamic Directional Sun/Moon Shadow Caster + Hemisphere Sky Bounce)
     this.hemiLight = new THREE.HemisphereLight(0x5c7ca6, 0x1d2330, 0.95);
     this.scene.add(this.hemiLight);
 
@@ -131,22 +124,18 @@ class TheBusApp {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // 3. Build World, Museum-Grade City Bus, Audio & Physics!
     this.audio = new BusAudioEngine();
     this.road = new RoadWorld(this.scene);
     this.bus = new RealisticCityBus(this.scene);
     this.physics = new BusPhysics(this.audio);
 
-    // 4. Selective HDR Post-Processing Composer (NaN-safe HalfFloat + UnrealBloom + OutputPass!)
     this._initPostProcessing();
     this._applyQuality();
     this._applyWeather(this.weather);
 
-    // 5. Raycaster for Clickable 3D Cockpit Dashboard Switches!
     this.raycaster = new THREE.Raycaster();
     this.pointerNDC = new THREE.Vector2();
 
-    // 6. Wire Controls, UI & Render Loop
     this._bindEvents();
     this._bindUI();
 
@@ -157,18 +146,13 @@ class TheBusApp {
     this._fpsTimer = 0;
     this._fps = 60;
 
-    // Expose live hook for inspection & debugging
-    window.__THE_BUS__ = this;
+    window.__EDMONTON_BUS__ = this;
     this._animate(performance.now());
   }
 
   _initPostProcessing() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const rt = new THREE.WebGLRenderTarget(w, h, {
-      type: THREE.HalfFloatType,
-      samples: 4,
-    });
+    const w = window.innerWidth, h = window.innerHeight;
+    const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
     this.composer = new EffectComposer(this.renderer, rt);
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.54, 0.42, 0.88);
@@ -199,7 +183,7 @@ class TheBusApp {
     if (this.envTex) this.envTex.dispose();
     this.envTex = createSkyEnvironment(this.renderer, presetKey);
     this.scene.environment = this.envTex;
-    this.scene.environmentIntensity = presetKey === "midnight" ? 0.72 : 1.05;
+    this.scene.environmentIntensity = presetKey === "winter_snow" ? 0.78 : 1.05;
 
     this.sunLight.color.setHex(p.sunColor);
     this.sunLight.intensity = p.sunInt;
@@ -212,9 +196,8 @@ class TheBusApp {
     this.bloomPass.strength = p.bloomStr;
     this.road.setWeatherVisuals(presetKey, this.quality);
 
-    // Auto-enable wipers & lights in rain/night!
-    if (p.isRaining && !this.physics.state.wipers) this.physics.state.wipers = true;
-    if (!p.isRaining && this.physics.state.wipers) this.physics.state.wipers = false;
+    if (p.hasPrecip && !this.physics.state.wipers) this.physics.state.wipers = true;
+    if (!p.hasPrecip && this.physics.state.wipers) this.physics.state.wipers = false;
 
     const sel = $("select-weather");
     if (sel) sel.value = presetKey;
@@ -226,8 +209,7 @@ class TheBusApp {
     window.addEventListener("keydown", startAudio, { once: true });
 
     window.addEventListener("resize", () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const w = window.innerWidth, h = window.innerHeight;
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
@@ -284,17 +266,13 @@ class TheBusApp {
       }
     });
 
-    // Mouse Drag Look (Cockpit & Exterior Orbit) + Clickable 3D Dashboard Switches!
     this.canvas.addEventListener("mousedown", (e) => {
       this.dragging = true;
-      this.lastMouseX = e.clientX;
-      this.lastMouseY = e.clientY;
-      this._downX = e.clientX;
-      this._downY = e.clientY;
+      this.lastMouseX = e.clientX; this.lastMouseY = e.clientY;
+      this._downX = e.clientX; this._downY = e.clientY;
     });
     window.addEventListener("mouseup", (e) => {
       if (this.dragging && Math.hypot(e.clientX - this._downX, e.clientY - this._downY) < 5 && this.camMode === 0) {
-        // Raycast 3D Cockpit Switches!
         const rect = this.canvas.getBoundingClientRect();
         this.pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         this.pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -309,10 +287,8 @@ class TheBusApp {
     });
     window.addEventListener("mousemove", (e) => {
       if (!this.dragging) return;
-      const dx = e.clientX - this.lastMouseX;
-      const dy = e.clientY - this.lastMouseY;
-      this.lastMouseX = e.clientX;
-      this.lastMouseY = e.clientY;
+      const dx = e.clientX - this.lastMouseX, dy = e.clientY - this.lastMouseY;
+      this.lastMouseX = e.clientX; this.lastMouseY = e.clientY;
       if (this.camMode === 0) {
         this.lookYaw = Math.max(-1.45, Math.min(1.45, this.lookYaw - dx * 0.0042));
         this.lookPitch = Math.max(-0.52, Math.min(0.45, this.lookPitch - dy * 0.0036));
@@ -322,9 +298,7 @@ class TheBusApp {
       }
     });
     this.canvas.addEventListener("wheel", (e) => {
-      if (this.camMode !== 0) {
-        this.orbitDist = Math.max(7.5, Math.min(26.0, this.orbitDist + e.deltaY * 0.01));
-      }
+      if (this.camMode !== 0) this.orbitDist = Math.max(7.5, Math.min(26.0, this.orbitDist + e.deltaY * 0.01));
     }, { passive: true });
   }
 
@@ -340,10 +314,7 @@ class TheBusApp {
       this._updateCamBtn();
       e.currentTarget.blur();
     });
-    const onWeatherChange = (e) => {
-      this._applyWeather(e.target.value);
-      e.target.blur();
-    };
+    const onWeatherChange = (e) => { this._applyWeather(e.target.value); e.target.blur(); };
     $("select-weather").addEventListener("change", onWeatherChange);
     $("select-weather").addEventListener("input", onWeatherChange);
     $("btn-quality").addEventListener("click", (e) => {
@@ -362,8 +333,6 @@ class TheBusApp {
       $("controls-panel").classList.toggle("hidden");
       e.currentTarget.blur();
     });
-
-    // Quick clickable bottom cockpit switch deck (mirrors the real 3D dash buttons!)
     document.querySelectorAll("[data-sys]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         this.audio.init();
@@ -379,46 +348,31 @@ class TheBusApp {
     body.updateWorldMatrix(true, false);
 
     if (this.camMode === 0) {
-      // 1. FIRST-PERSON DRIVER COCKPIT VIEW (Exact "The Bus" Eye Position showing wheel, glowing VDV gauges, IBIS & live mirrors!)
       if (this.input.lookLeft)  this.lookYaw += ( 1.05 - this.lookYaw) * Math.min(1, dt * 7);
       else if (this.input.lookRight) this.lookYaw += (-1.05 - this.lookYaw) * Math.min(1, dt * 7);
       else if (!this.dragging && Math.abs(s.speed) > 1.0) {
-        // Gentle auto-return when driving if not holding mouse!
         this.lookYaw += (0 - this.lookYaw) * Math.min(1, dt * 2.5);
         this.lookPitch += (-0.15 - this.lookPitch) * Math.min(1, dt * 2.5);
       }
-
-      // Driver head subtle suspension inertia
       const localEye = new THREE.Vector3(-0.68 + s.roll * 0.45, 1.92, -4.38 - s.pitch * 0.35);
       const worldEye = localEye.applyMatrix4(body.matrixWorld);
       this.camera.position.copy(worldEye);
 
-      // Compute look target forward along bus heading + freelook offsets
       const totalYaw = s.heading + this.lookYaw;
       const cosP = Math.cos(this.lookPitch);
-      const dir = new THREE.Vector3(
-        -Math.sin(totalYaw) * cosP,
-        Math.sin(this.lookPitch),
-        -Math.cos(totalYaw) * cosP
-      );
+      const dir = new THREE.Vector3(-Math.sin(totalYaw) * cosP, Math.sin(this.lookPitch), -Math.cos(totalYaw) * cosP);
       this.camera.lookAt(worldEye.clone().add(dir.multiplyScalar(20)));
       this.camera.fov = 72;
       this.camera.updateProjectionMatrix();
     } else if (this.camMode === 1) {
-      // 2. SMOOTH EXTERIOR CHASE CAM
       const yaw = s.heading + (this.dragging ? this.orbitYaw : 0);
       const dist = 14.2;
-      const camPos = new THREE.Vector3(
-        s.x + Math.sin(yaw) * dist,
-        4.3 + Math.sin(this.orbitPitch) * 2.5,
-        s.z + Math.cos(yaw) * dist
-      );
+      const camPos = new THREE.Vector3(s.x + Math.sin(yaw) * dist, 4.3 + Math.sin(this.orbitPitch) * 2.5, s.z + Math.cos(yaw) * dist);
       this.camera.position.lerp(camPos, Math.min(1, dt * 8));
       this.camera.lookAt(s.x - Math.sin(s.heading) * 3.0, 1.8, s.z - Math.cos(s.heading) * 3.0);
       this.camera.fov = 56;
       this.camera.updateProjectionMatrix();
     } else if (this.camMode === 2) {
-      // 3. CURBSIDE WHEEL & WET-REFLECTION SHOWCASE CAM (Great for parking & admiring realism!)
       const localPos = new THREE.Vector3(4.2, 1.45, -7.8);
       const worldPos = localPos.applyMatrix4(this.bus.root.matrixWorld);
       this.camera.position.lerp(worldPos, Math.min(1, dt * 7));
@@ -427,7 +381,6 @@ class TheBusApp {
       this.camera.fov = 50;
       this.camera.updateProjectionMatrix();
     } else {
-      // 4. FREE 360° CINEMATIC SHOWCASE ORBIT
       if (!this.dragging) this.orbitYaw += dt * 0.16;
       const r = this.orbitDist;
       const cx = s.x + Math.sin(this.orbitYaw) * Math.cos(this.orbitPitch) * r;
@@ -450,14 +403,9 @@ class TheBusApp {
     $("hud-fps").textContent = `${this._fps} FPS`;
 
     const hintEl = $("hud-hint");
-    if (s.statusHint) {
-      hintEl.textContent = s.statusHint;
-      hintEl.classList.remove("hidden");
-    } else {
-      hintEl.classList.add("hidden");
-    }
+    if (s.statusHint) { hintEl.textContent = s.statusHint; hintEl.classList.remove("hidden"); }
+    else hintEl.classList.add("hidden");
 
-    // Highlight active toolbar pills
     const activeMap = {
       doorF: s.doorF, doorR: s.doorR, kneel: s.kneeling, park: s.parkBrake,
       lights: s.lights, cabin: s.cabinLights, wipers: s.wipers,
@@ -474,40 +422,27 @@ class TheBusApp {
     this._lastTs = nowMs;
     this._elapsed += dt;
 
-    // 1. Physics & Bus Systems Step
     this.physics.step(dt, this.input, nowMs, this.weather);
     const s = this.physics.state;
-
-    // 2. Sync Bus Model, Wheels, Doors, Wipers, Lights & Live Cockpit Screens
     this.bus.syncState(s, BUS_STOPS, nowMs, dt);
 
-    // 3. Move Shadow-Casting Sun/Moon along with the Bus for razor-sharp shadows everywhere!
     this.sunLight.position.set(s.x + this._sunOffset.x, this._sunOffset.y, s.z + this._sunOffset.z);
     this.sunLight.target.position.set(s.x, 0, s.z);
     this.sunLight.target.updateMatrixWorld();
 
-    // 4. Update Road Traffic Lights, Rain & Planar Reflector Position
     this.road.update(dt, this._elapsed, { x: s.x, z: s.z });
-
-    // 5. Update Camera & WebAudio Diesel Engine
     this._updateCamera(dt);
     const p = WEATHER_PRESETS[this.weather];
-    this.audio.update(s.rpm, s.throttle, Math.abs(s.speed) * 3.6, p.isRaining, this.camMode === 0);
+    this.audio.update(s.rpm, s.throttle, Math.abs(s.speed) * 3.6, p.hasPrecip, this.camMode === 0);
 
-    // 6. Render Live 3D Side Mirrors (in Cockpit view at 30Hz — crisp reflections with near-zero cost!)
     this._mirrorFrame++;
     if (this.camMode === 0 && (this._mirrorFrame % 2 === 0)) {
       this.bus.renderMirrors(this.renderer, this.scene, this.quality);
     }
 
-    // 7. Render Main Frame (Selective HDR Bloom Composer in Ultra/High, raw renderer in Performance!)
-    if (this.quality === "performance") {
-      this.renderer.render(this.scene, this.camera);
-    } else {
-      this.composer.render();
-    }
+    if (this.quality === "performance") this.renderer.render(this.scene, this.camera);
+    else this.composer.render();
 
-    // 8. FPS Counter & HUD Sync
     this._fpsFrames++;
     this._fpsTimer += dt;
     if (this._fpsTimer >= 0.45) {
@@ -520,5 +455,5 @@ class TheBusApp {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  new TheBusApp();
+  new EdmontonBusApp();
 });

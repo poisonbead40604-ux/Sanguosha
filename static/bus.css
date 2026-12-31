@@ -22,7 +22,6 @@ html, body {
 }
 #bus-canvas:active { cursor: grabbing; }
 
-/* Top Transit HUD Bar */
 .bus-topbar {
   position: fixed;
   top: 12px;
@@ -47,41 +46,41 @@ html, body {
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(9, 14, 24, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(9, 14, 24, 0.80);
+  border: 1px solid rgba(56, 189, 248, 0.25);
   backdrop-filter: blur(12px);
   padding: 6px 12px 6px 8px;
   border-radius: 8px;
 }
 .line-num {
-  background: #f4ba14;
-  color: #111827;
+  background: linear-gradient(135deg, #004b87, #00a3e0);
+  color: #ffffff;
   font-family: 'JetBrains Mono', monospace;
   font-weight: 800;
-  font-size: 16px;
+  font-size: 15px;
   padding: 4px 9px;
   border-radius: 5px;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
 }
 .line-title {
   font-size: 12px;
   font-weight: 800;
-  letter-spacing: 1px;
+  letter-spacing: 0.8px;
   color: #f8fafc;
 }
 .line-sub {
   font-size: 11.5px;
   color: #94a3b8;
 }
-.line-sub strong { color: #fde047; }
+.line-sub strong { color: #7dd3fc; }
 .line-sub span {
   font-family: 'JetBrains Mono', monospace;
-  color: #38bdf8;
+  color: #fbbf24;
   font-weight: 700;
 }
 
 .tb-pill, .tb-select {
-  background: rgba(9, 14, 24, 0.78);
+  background: rgba(9, 14, 24, 0.80);
   border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(12px);
   color: #e2e8f0;
@@ -95,13 +94,13 @@ html, body {
   transition: background 0.14s, border-color 0.14s;
 }
 .tb-pill:hover, .tb-select:hover {
-  background: rgba(24, 36, 56, 0.9);
-  border-color: rgba(244, 186, 20, 0.65);
+  background: rgba(20, 34, 56, 0.92);
+  border-color: rgba(0, 163, 224, 0.72);
 }
 .tb-pill.accent {
-  background: rgba(244, 186, 20, 0.18);
-  border-color: rgba(244, 186, 20, 0.55);
-  color: #fef08a;
+  background: rgba(0, 163, 224, 0.22);
+  border-color: rgba(56, 189, 248, 0.62);
+  color: #bae6fd;
 }
 .tb-select option {
   background: #0f172a;
@@ -118,15 +117,14 @@ html, body {
   border-radius: 7px;
 }
 
-/* Status Toast */
 .hud-hint {
   position: fixed;
   top: 72px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(11, 18, 30, 0.88);
-  border: 1px solid rgba(244, 186, 20, 0.6);
-  color: #fef08a;
+  background: rgba(11, 18, 30, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
   font-size: 13px;
   font-weight: 700;
   padding: 8px 18px;
@@ -138,7 +136,6 @@ html, body {
 }
 .hidden { display: none !important; }
 
-/* Controls Card */
 .controls-panel {
   position: fixed;
   top: 66px;
@@ -157,7 +154,7 @@ html, body {
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.9px;
-  color: #f4ba14;
+  color: #38bdf8;
   margin-bottom: 10px;
 }
 .cp-grid {
@@ -178,7 +175,6 @@ html, body {
   color: #f8fafc;
 }
 
-/* Bottom Telemetry & Cockpit Switch Deck */
 .bus-bottom {
   position: fixed;
   bottom: 14px;
@@ -230,7 +226,7 @@ html, body {
   font-family: 'JetBrains Mono', monospace;
   font-size: 13px;
   font-weight: 800;
-  background: #16a34a;
+  background: #0284c7;
   color: #ffffff;
   padding: 2px 8px;
   border-radius: 4px;
@@ -245,7 +241,7 @@ html, body {
 .rpm-fill {
   height: 100%;
   width: 24%;
-  background: linear-gradient(90deg, #38bdf8, #f4ba14, #ef4444);
+  background: linear-gradient(90deg, #38bdf8, #00a3e0, #f59e0b);
   transition: width 0.06s linear;
 }
 
@@ -284,10 +280,10 @@ html, body {
   color: #ffffff;
 }
 .sw-btn.active {
-  background: rgba(244, 186, 20, 0.25);
-  border-color: #f4ba14;
-  color: #fef08a;
-  box-shadow: 0 0 12px rgba(244, 186, 20, 0.28);
+  background: rgba(0, 163, 224, 0.28);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.30);
 }
 .sw-btn.warn.active {
   background: rgba(239, 68, 68, 0.28);
