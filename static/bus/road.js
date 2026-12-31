@@ -280,11 +280,13 @@ export class RoadWorld {
     // Solid concrete bridge deck underside & pier columns standing in the Grand Canal
     for (let bz = -112; bz <= 112; bz += 16) {
       const yDeck = getRoadElevation(bz);
-      bankBatch.add("archConcrete", 0, yDeck - 0.55, bz, 36.5, 1.05, 16.4);
+      const slope = -Math.atan(getRoadSlopeDZ(bz));
+      // Tilted along the exact bridge slope & seated cleanly below the asphalt ribbon so ZERO concrete pokes through!
+      bankBatch.add("archConcrete", 0, yDeck - 0.72, bz, 36.5, 1.05, 16.4, 0, slope);
       // Glowing cyan/gold Tongzhou bridge deck edge accent strip!
       for (const s of [-1, 1]) {
-        bankBatch.add("shopSignGold", s * 18.35, yDeck - 0.25, bz, 0.18, 0.22, 15.6);
-        bankBatch.add("marbleWhite",  s * 18.10, yDeck + 0.65, bz, 0.36, 1.15, 16.1); // Bridge outer stone/steel balustrade!
+        bankBatch.add("shopSignGold", s * 18.35, yDeck - 0.28, bz, 0.18, 0.22, 15.8, 0, slope);
+        bankBatch.add("marbleWhite",  s * 18.10, yDeck + 0.62, bz, 0.36, 1.15, 16.2, 0, slope); // Bridge outer stone/steel balustrade!
       }
       if (Math.abs(bz) < 62 && Math.abs(bz) % 32 === 0) {
         for (const px of [-14, -5, 5, 14]) {
