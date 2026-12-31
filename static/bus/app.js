@@ -7,12 +7,12 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { BUS_ROUTES, ROUTE_ORDER, BRIDGES, LANDMARKS, ROADS_META, ROAD_NET, I18N } from "./routes.js?v=bj3";
-import { loadSkyHDRI, setMaxAnisotropy } from "./textures.js?v=bj3";
-import { RoadWorld } from "./road.js?v=bj3";
-import { RealisticCityBus } from "./bus_model.js?v=bj3";
-import { BusPhysics } from "./physics.js?v=bj3";
-import { BusAudioEngine } from "./audio.js?v=bj3";
+import { BUS_ROUTES, ROUTE_ORDER, BRIDGES, LANDMARKS, ROADS_META, ROAD_NET, I18N } from "./routes.js?v=bj4";
+import { loadSkyHDRI, setMaxAnisotropy } from "./textures.js?v=bj4";
+import { RoadWorld } from "./road.js?v=bj4";
+import { RealisticCityBus } from "./bus_model.js?v=bj4";
+import { BusPhysics } from "./physics.js?v=bj4";
+import { BusAudioEngine } from "./audio.js?v=bj4";
 
 const $ = (id) => document.getElementById(id);
 
@@ -61,7 +61,7 @@ const MotionBlurShader = {
       float mask = uCockpitMode > 0.5
         ? smoothstep(0.36, 0.52, vUv.y) * smoothstep(0.06, 0.44, rDist)
         : smoothstep(0.16, 0.46, length((vUv - vec2(0.5, 0.44)) * vec2(1.15, 1.0)));
-      vec2 vel = (radial * 0.055 + vec2(uYawShift * 0.022, 0.0)) * uStrength * mask;
+      vec2 vel = (radial * 0.024 + vec2(uYawShift * 0.011, 0.0)) * uStrength * mask;
       if (length(vel) < 0.0004) { gl_FragColor = base; return; }
       vec3 acc = base.rgb * 0.20;
       acc += texture2D(tDiffuse, clamp(vUv - vel * 0.25, 0.001, 0.999)).rgb * 0.16;
@@ -93,6 +93,14 @@ class BeijingTongzhouBusApp {
     this._prevHeading = 0;
     this._mapDrawTick = 0;
     this._fullMapStopHits = [];
+    // Interactive Map Zoom & Pan State (Scroll to Zoom 0.65x..5.5x, Drag to Pan!)
+    this.mapZoom = 1.0;
+    this.mapPanX = 0.0; // World-space X center
+    this.mapPanZ = 0.0; // World-space Z center
+    this._mapDrag = false;
+    this._mapDragMoved = false;
+    this._mapLastX = 0;
+    this._mapLastY = 0;
 
     this.input = { forward: false, backward: false, left: false, right: false, handbrake: false, lookLeft: false, lookRight: false };
 
@@ -107,7 +115,7 @@ class BeijingTongzhouBusApp {
 
     this.scene = new THREE.Scene();
     this.scene.backgroundBlurriness = 0.03;
-    this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.10, 560);
+    this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.10, 680);
 
     this.hemiLight = new THREE.HemisphereLight(0x5c7ca6, 0x1d2330, 0.92);
     this.scene.add(this.hemiLight);
@@ -275,6 +283,7 @@ class BeijingTongzhouBusApp {
     $("lg-stop").textContent = T.mapLegendStop;
     $("lg-landmark").textContent = T.mapLegendLandmark;
     $("lg-you").textContent = T.mapYou;
+    if ($("btn-map-center")) $("btn-map-center").textContent = T.mapCenter;
     $("btn-close-map").textContent = T.close;
     $("btn-close-fleet").textContent = T.close;
     $("fleet-title").textContent = T.fleetTitle;
@@ -325,67 +334,90 @@ class BeijingTongzhouBusApp {
     el.classList.toggle("hidden", !willOpen);
     if (willOpen) {
       $("fleet-modal").classList.add("hidden");
+      if ($("map-zoom-pct")) $("map-zoom-pct").textContent = `${Math.round(this.mapZoom * 100)}%`;
       this._drawTongzhouMap($("fullmap-canvas"), true);
     }
   }
 
   // =========================================================================
-  // INTERACTIVE BEIJING TONGZHOU TRANSIT MAP RENDERER (Full Modal + Live Minimap!)
+  // HIGH-VISIBILITY ZOOMABLE & PANNABLE TONGZHOU MAP + BUS-CENTERED GPS RADAR!
+  // (When you zoom IN, landmark & bridge labels smoothly scale SMALLER so roads stay crystal clear!)
   // =========================================================================
   _drawTongzhouMap(canvas, isFull = false) {
     if (!canvas) return;
     const g = canvas.getContext("2d");
     const W = canvas.width, H = canvas.height;
-    const pad = isFull ? 44 : 12;
-    const toX = (wx) => pad + ((wx + 560) / 1120) * (W - pad * 2);
-    const toY = (wz) => pad + ((wz + 520) / 1040) * (H - pad * 2);
+    const s = this.physics.state;
 
-    // Background urban blocks
-    g.fillStyle = "#081221"; g.fillRect(0, 0, W, H);
-    g.fillStyle = "#0d1b30";
-    for (let gx = -480; gx <= 480; gx += 80) {
-      for (let gz = -440; gz <= 440; gz += 80) {
-        if (Math.abs(gx) < 75) continue;
-        g.fillRect(toX(gx - 28), toY(gz - 28), (56 / 1120) * (W - pad * 2), (56 / 1040) * (H - pad * 2));
+    // Coordinate mapping:
+    // - Corner Minimap: Bus-centered local navigation radar (±680m view so roads/bridges/stops are super clear!)
+    // - Full Interactive Map: Zoomable (0.65x..5.5x) & Pannable across the entire 4,200m × 3,600m Tongzhou District!
+    const z = isFull ? this.mapZoom : 1.0;
+    const baseSpanX = isFull ? (4600 / z) : 1360;
+    const baseSpanZ = isFull ? (3900 / z) : 1140;
+    const cxWorld = isFull ? this.mapPanX : s.x;
+    const czWorld = isFull ? this.mapPanZ : s.z;
+    const pxPerMX = W / baseSpanX;
+    const pxPerMZ = H / baseSpanZ;
+    const toX = (wx) => W * 0.5 + (wx - cxWorld) * pxPerMX;
+    const toY = (wz) => H * 0.5 + (wz - czWorld) * pxPerMZ;
+
+    // Clean high-contrast Amap-inspired dark-navy urban backdrop
+    g.fillStyle = "#0e1d33"; g.fillRect(0, 0, W, H);
+
+    // Subtle city block tiles
+    g.fillStyle = "#152944";
+    for (let gx = -2000; gx <= 2000; gx += 160) {
+      for (let gz = -1700; gz <= 1700; gz += 160) {
+        if (Math.abs(gx) < 110) continue;
+        const bx = toX(gx - 55), by = toY(gz - 55);
+        const bw = 110 * pxPerMX, bh = 110 * pxPerMZ;
+        if (bx + bw < 0 || bx > W || by + bh < 0 || by > H) continue;
+        g.fillRect(bx, by, bw, bh);
       }
     }
 
-    // North Grand Canal (北运河) running North-South along x = 0 + green parks!
-    const parkL = toX(-84), parkR = toX(84);
-    g.fillStyle = "#112b22"; g.fillRect(parkL, 0, parkR - parkL, H);
-    const canalL = toX(-54), canalR = toX(54);
+    // North Grand Canal (北运河) + Emerald Greenway Parks!
+    const parkL = toX(-118), parkR = toX(118);
+    g.fillStyle = "#143b2d"; g.fillRect(parkL, 0, parkR - parkL, H);
+    const canalL = toX(-68), canalR = toX(68);
     const wGrad = g.createLinearGradient(canalL, 0, canalR, 0);
-    wGrad.addColorStop(0, "#1d4ed8"); wGrad.addColorStop(0.5, "#0284c7"); wGrad.addColorStop(1, "#1d4ed8");
+    wGrad.addColorStop(0, "#1d4ed8"); wGrad.addColorStop(0.5, "#0ea5e9"); wGrad.addColorStop(1, "#1d4ed8");
     g.fillStyle = wGrad; g.fillRect(canalL, 0, canalR - canalL, H);
 
     if (isFull) {
       g.save();
-      g.translate((canalL + canalR) * 0.5, toY(180));
+      g.translate((canalL + canalR) * 0.5, toY(360));
       g.rotate(-Math.PI / 2);
-      g.fillStyle = "rgba(224,242,254,0.65)";
-      g.font = "800 15px 'Noto Sans SC', sans-serif";
+      const canalFont = Math.max(10, Math.min(15, 14 / Math.pow(z, 0.25)));
+      g.fillStyle = "rgba(224,242,254,0.82)";
+      g.font = `900 ${canalFont.toFixed(1)}px 'Noto Sans SC', sans-serif`;
       g.textAlign = "center";
-      g.fillText(this.lang === "zh" ? "北 运 河 · NORTH GRAND CANAL" : "NORTH GRAND CANAL · 北运河", 0, 5);
+      g.fillText(this.lang === "zh" ? "北 运 河 · NORTH GRAND CANAL" : "NORTH GRAND CANAL · 北运河", 0, 4);
       g.restore();
     }
 
-    // Draw all 3 East-West & 2 North-South Roads
-    g.strokeStyle = "#334155";
-    g.lineWidth = isFull ? 11 : 4.5;
-    g.lineCap = "round";
-    for (const rz of ROAD_NET.EW_ZS) {
-      g.beginPath(); g.moveTo(toX(ROAD_NET.EW_MIN_X), toY(rz)); g.lineTo(toX(ROAD_NET.EW_MAX_X), toY(rz)); g.stroke();
-    }
-    for (const rx of ROAD_NET.NS_XS) {
-      g.beginPath(); g.moveTo(toX(rx), toY(ROAD_NET.NS_MIN_Z)); g.lineTo(toX(rx), toY(ROAD_NET.NS_MAX_Z)); g.stroke();
-    }
+    // High-Visibility 6-Lane Arterials (Dark casing + bright road core + yellow centerline!)
+    const roadW = isFull ? Math.max(7, Math.min(24, 9.5 * Math.pow(z, 0.55))) : 7;
+    const drawAllRoads = (stroke, width) => {
+      g.strokeStyle = stroke; g.lineWidth = width; g.lineCap = "round";
+      for (const rz of ROAD_NET.EW_ZS) {
+        g.beginPath(); g.moveTo(toX(ROAD_NET.EW_MIN_X), toY(rz)); g.lineTo(toX(ROAD_NET.EW_MAX_X), toY(rz)); g.stroke();
+      }
+      for (const rx of ROAD_NET.NS_XS) {
+        g.beginPath(); g.moveTo(toX(rx), toY(ROAD_NET.NS_MIN_Z)); g.lineTo(toX(rx), toY(ROAD_NET.NS_MAX_Z)); g.stroke();
+      }
+    };
+    drawAllRoads("#334155", roadW + 3.5);
+    drawAllRoads("#64748b", roadW);
+    drawAllRoads("rgba(250, 204, 21, 0.45)", Math.max(1, roadW * 0.12));
 
-    // Highlight active route polyline!
+    // Active Route Glowing Path
     const route = BUS_ROUTES[this.routeId];
     if (route && route.stops.length > 1) {
       g.strokeStyle = route.mapColor || "#38bdf8";
-      g.lineWidth = isFull ? 4.5 : 2.5;
-      g.setLineDash(isFull ? [10, 6] : [4, 3]);
+      g.lineWidth = isFull ? Math.max(3.5, 4.8 / Math.pow(z, 0.15)) : 3.0;
+      g.setLineDash(isFull ? [12, 6] : [6, 4]);
       g.beginPath();
       route.stops.forEach((st, idx) => {
         const sx = toX(st.x), sy = toY(st.z);
@@ -395,34 +427,42 @@ class BeijingTongzhouBusApp {
       g.setLineDash([]);
     }
 
-    // Draw Named Canal Bridges (with clear badges!)
+    // Smart Zoom-Shrinking Label Font Sizes (As you zoom IN, labels get cleanly SMALLER so map details stay uncluttered!)
+    const bridgeFont = Math.max(8.5, Math.min(12.5, 12.2 / Math.pow(z, 0.36)));
+    const lmFont     = Math.max(8.0, Math.min(12.5, 12.2 / Math.pow(z, 0.38)));
+    const stopFont   = Math.max(8.5, Math.min(12.0, 11.5 / Math.pow(z, 0.32)));
+    const roadFont   = Math.max(8.5, Math.min(11.5, 11.2 / Math.pow(z, 0.30)));
+
+    // Named Canal Bridges
     for (const br of BRIDGES) {
       const bx = toX(0), by = toY(br.z);
-      g.fillStyle = br.pedestrianOnly ? "#a855f7" : "#0ea5e9";
-      g.fillRect(toX(-64), by - (isFull ? 7 : 3), toX(64) - toX(-64), isFull ? 14 : 6);
+      const bSpanL = toX(-90), bSpanR = toX(90);
+      g.fillStyle = br.pedestrianOnly ? "#c084fc" : "#38bdf8";
+      g.fillRect(bSpanL, by - (isFull ? 5 : 3), bSpanR - bSpanL, isFull ? 10 : 6);
       if (isFull) {
-        const txt = this.lang === "zh" ? `${br.zh} (${br.en})` : `${br.en} · ${br.zh}`;
-        g.font = "800 12px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
-        const tw = g.measureText(txt).width + 14;
-        g.fillStyle = "rgba(2, 62, 118, 0.94)";
-        g.strokeStyle = "#38bdf8"; g.lineWidth = 1.5;
-        g.beginPath(); g.roundRect(bx - tw * 0.5, by - 28, tw, 20, 5); g.fill(); g.stroke();
+        const txt = this.lang === "zh" ? br.zh : `${br.en}`;
+        g.font = `800 ${bridgeFont.toFixed(1)}px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif`;
+        const tw = g.measureText(txt).width + 10;
+        const bh = bridgeFont + 7;
+        g.fillStyle = "rgba(3, 68, 128, 0.94)";
+        g.strokeStyle = "#7dd3fc"; g.lineWidth = 1.2;
+        g.beginPath(); g.roundRect(bx - tw * 0.5, by - bh - 7, tw, bh, 4); g.fill(); g.stroke();
         g.fillStyle = "#ffffff"; g.textAlign = "center"; g.textBaseline = "middle";
-        g.fillText(txt, bx, by - 18);
+        g.fillText(txt, bx, by - bh * 0.5 - 7);
       }
     }
 
-    // Draw Road Name labels on Full Map
+    // Crisp Road Name Tags
     if (isFull) {
-      g.font = "700 11px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
-      g.fillStyle = "#94a3b8"; g.textAlign = "left";
+      g.font = `700 ${roadFont.toFixed(1)}px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif`;
+      g.fillStyle = "#cbd5e1"; g.textAlign = "left";
       for (const rm of ROADS_META) {
         const lbl = this.lang === "zh" ? rm.zh : rm.en;
         if (rm.type === "ew") {
-          g.fillText(lbl, toX(-505), toY(rm.pos) - 12);
+          g.fillText(lbl, Math.max(12, toX(-2040)), toY(rm.pos) - roadW * 0.7 - 4);
         } else {
           g.save();
-          g.translate(toX(rm.pos) - 12, toY(180));
+          g.translate(toX(rm.pos) - roadW * 0.7 - 4, toY(320));
           g.rotate(-Math.PI / 2);
           g.fillText(lbl, 0, 0);
           g.restore();
@@ -430,55 +470,65 @@ class BeijingTongzhouBusApp {
       }
     }
 
-    // Draw Communities & Landmarks (K2 百合湾小区, 武夷花园, 燃灯塔, 运河商务区, etc.)
+    // Communities, Exercise Parks & Landmarks (with zoom-shrinking labels!)
     for (const lm of LANDMARKS) {
       const lx = toX(lm.x), ly = toY(lm.z);
+      if (lx < -40 || lx > W + 40 || ly < -40 || ly > H + 40) continue;
+      const dotR = isFull ? Math.max(4.5, 6.8 / Math.pow(z, 0.25)) : 3.5;
       g.fillStyle = lm.color;
-      g.beginPath(); g.arc(lx, ly, isFull ? 6.5 : 3.2, 0, Math.PI * 2); g.fill();
-      if (isFull) {
-        const txt = this.lang === "zh" ? lm.zh : `${lm.en} (${lm.zh})`;
-        g.font = "800 11.5px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif";
+      g.strokeStyle = "#081221"; g.lineWidth = 1.5;
+      g.beginPath(); g.arc(lx, ly, dotR, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (isFull || Math.hypot(lm.x - s.x, lm.z - s.z) < 550) {
+        const txt = this.lang === "zh" ? lm.zh : lm.en;
+        const fSz = isFull ? lmFont : 9.0;
+        g.font = `800 ${fSz.toFixed(1)}px 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif`;
+        const tw = g.measureText(txt).width + 8;
+        g.fillStyle = "rgba(8, 18, 34, 0.80)";
+        g.beginPath(); g.roundRect(lx - tw * 0.5, ly - dotR - fSz - 6, tw, fSz + 4, 3); g.fill();
         g.fillStyle = "#f8fafc"; g.textAlign = "center"; g.textBaseline = "bottom";
-        g.fillText(txt, lx, ly - 9);
+        g.fillText(txt, lx, ly - dotR - 3);
       }
     }
 
-    // Draw Active Route Clickable Bus Stops!
+    // Active Route Clickable Bus Stops!
     if (isFull) this._fullMapStopHits = [];
     if (route) {
+      const stR = isFull ? Math.max(6.0, 8.8 / Math.pow(z, 0.22)) : 4.2;
       route.stops.forEach((st, idx) => {
         const sx = toX(st.x), sy = toY(st.z);
+        if (sx < -30 || sx > W + 30 || sy < -30 || sy > H + 30) return;
         g.fillStyle = "#f59e0b";
-        g.strokeStyle = "#0f172a"; g.lineWidth = isFull ? 2.5 : 1.2;
-        g.beginPath(); g.arc(sx, sy, isFull ? 8.5 : 3.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.strokeStyle = "#0f172a"; g.lineWidth = isFull ? 2.2 : 1.4;
+        g.beginPath(); g.arc(sx, sy, stR, 0, Math.PI * 2); g.fill(); g.stroke();
         if (isFull) {
           this._fullMapStopHits.push({ st, sx, sy });
-          g.fillStyle = "#0f172a"; g.font = "900 10px 'JetBrains Mono', monospace";
+          g.fillStyle = "#0f172a"; g.font = `900 ${Math.max(8, stR * 1.05).toFixed(1)}px 'JetBrains Mono', monospace`;
           g.textAlign = "center"; g.textBaseline = "middle";
           g.fillText(String(idx + 1), sx, sy);
 
-          g.fillStyle = "#fde68a"; g.font = "700 11px 'Noto Sans SC', sans-serif";
+          g.fillStyle = "#fde68a"; g.font = `800 ${stopFont.toFixed(1)}px 'Noto Sans SC', sans-serif`;
           g.textBaseline = "top";
-          g.fillText(this.lang === "zh" ? st.zh : st.en, sx, sy + 11);
+          g.fillText(this.lang === "zh" ? st.zh : st.en, sx, sy + stR + 3);
         }
       });
     }
 
-    // Live AI traffic dots
-    g.fillStyle = "rgba(148,163,184,0.55)";
+    // Live AI traffic cars (super visible on zoomed map & local radar!)
+    g.fillStyle = "rgba(226, 232, 240, 0.72)";
     for (const c of this.road.aiCars) {
-      g.beginPath(); g.arc(toX(c.x), toY(c.z), isFull ? 2.8 : 1.6, 0, Math.PI * 2); g.fill();
+      const cx = toX(c.x), cy = toY(c.z);
+      if (cx < 0 || cx > W || cy < 0 || cy > H) continue;
+      g.beginPath(); g.arc(cx, cy, isFull ? Math.max(2.0, 2.8 * Math.pow(z, 0.25)) : 2.0, 0, Math.PI * 2); g.fill();
     }
 
-    // Live Player Bus Position & Heading Arrow!
-    const s = this.physics.state;
+    // Live Player Bus Position & Glowing Heading Arrow!
     const bx = toX(s.x), by = toY(s.z);
     g.save();
     g.translate(bx, by);
     g.rotate(-s.heading);
     g.fillStyle = "#38bdf8";
-    g.strokeStyle = "#ffffff"; g.lineWidth = isFull ? 2.2 : 1.2;
-    const sz = isFull ? 13 : 6.5;
+    g.strokeStyle = "#ffffff"; g.lineWidth = isFull ? 2.2 : 1.5;
+    const sz = isFull ? Math.max(9.5, 13.5 / Math.pow(z, 0.2)) : 7.5;
     g.beginPath(); g.moveTo(0, -sz); g.lineTo(sz * 0.72, sz * 0.75); g.lineTo(0, sz * 0.35); g.lineTo(-sz * 0.72, sz * 0.75); g.closePath();
     g.fill(); g.stroke();
     g.restore();
@@ -599,8 +649,45 @@ class BeijingTongzhouBusApp {
     $("btn-close-map").addEventListener("click", () => this._toggleMapModal(false));
     $("map-modal").addEventListener("click", (e) => { if (e.target.id === "map-modal") this._toggleMapModal(false); });
 
-    // Click any stop on the Interactive Full Map to teleport your bus right to that stop!
-    $("fullmap-canvas").addEventListener("click", (e) => {
+    // Interactive Full Map: Scroll-to-Zoom, Drag-to-Pan & Click-Stop-to-Teleport!
+    const setMapZoom = (nextZ) => {
+      this.mapZoom = Math.max(0.65, Math.min(5.5, nextZ));
+      if ($("map-zoom-pct")) $("map-zoom-pct").textContent = `${Math.round(this.mapZoom * 100)}%`;
+      this._drawTongzhouMap($("fullmap-canvas"), true);
+    };
+    $("btn-map-zoom-in").addEventListener("click", () => setMapZoom(this.mapZoom * 1.35));
+    $("btn-map-zoom-out").addEventListener("click", () => setMapZoom(this.mapZoom / 1.35));
+    $("btn-map-center").addEventListener("click", () => {
+      this.mapPanX = this.physics.state.x;
+      this.mapPanZ = this.physics.state.z;
+      setMapZoom(Math.max(1.8, this.mapZoom));
+    });
+
+    const fmc = $("fullmap-canvas");
+    fmc.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      setMapZoom(this.mapZoom * factor);
+    }, { passive: false });
+    fmc.addEventListener("mousedown", (e) => {
+      this._mapDrag = true; this._mapDragMoved = false;
+      this._mapLastX = e.clientX; this._mapLastY = e.clientY;
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!this._mapDrag) return;
+      const dx = e.clientX - this._mapLastX, dy = e.clientY - this._mapLastY;
+      if (Math.hypot(dx, dy) > 3) this._mapDragMoved = true;
+      this._mapLastX = e.clientX; this._mapLastY = e.clientY;
+      const rect = fmc.getBoundingClientRect();
+      const spanX = 4600 / this.mapZoom, spanZ = 3900 / this.mapZoom;
+      this.mapPanX = Math.max(-2100, Math.min(2100, this.mapPanX - (dx / rect.width) * spanX));
+      this.mapPanZ = Math.max(-1800, Math.min(1800, this.mapPanZ - (dy / rect.height) * spanZ));
+      this._drawTongzhouMap(fmc, true);
+    });
+    window.addEventListener("mouseup", () => { this._mapDrag = false; });
+
+    fmc.addEventListener("click", (e) => {
+      if (this._mapDragMoved) return;
       const c = e.currentTarget, rect = c.getBoundingClientRect();
       const cx = (e.clientX - rect.left) * (c.width / rect.width);
       const cy = (e.clientY - rect.top) * (c.height / rect.height);
@@ -667,8 +754,8 @@ class BeijingTongzhouBusApp {
     this.bus.root.updateWorldMatrix(true, true);
 
     const speedKmh = Math.abs(s.speed) * 3.6;
-    const speedFrac = Math.max(0, Math.min(1, (speedKmh - 12) / 62));
-    const fovBoost = this.motionBlurEnabled ? speedFrac * 8.5 : 0.0;
+    const speedFrac = Math.max(0, Math.min(1, (speedKmh - 24) / 62));
+    const fovBoost = this.motionBlurEnabled ? speedFrac * 4.5 : 0.0;
 
     if (this.camMode === 0) {
       if (this.input.lookLeft)       this.lookYaw += ( 1.05 - this.lookYaw) * Math.min(1, dt * 7);
@@ -726,8 +813,8 @@ class BeijingTongzhouBusApp {
     const yawVel = (s.heading - this._prevHeading) / Math.max(0.001, dt);
     this._prevHeading = s.heading;
     const mbActive = this.motionBlurEnabled && this.camMode !== 3;
-    this.motionBlurPass.uniforms.uStrength.value = mbActive ? (speedFrac * 1.15) : 0.0;
-    this.motionBlurPass.uniforms.uYawShift.value = mbActive ? Math.max(-1.2, Math.min(1.2, yawVel * 0.9)) : 0.0;
+    this.motionBlurPass.uniforms.uStrength.value = mbActive ? (speedFrac * 0.46) : 0.0;
+    this.motionBlurPass.uniforms.uYawShift.value = mbActive ? Math.max(-0.8, Math.min(0.8, yawVel * 0.45)) : 0.0;
     this.motionBlurPass.uniforms.uCockpitMode.value = this.camMode === 0 ? 1.0 : 0.0;
   }
 

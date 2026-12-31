@@ -73,14 +73,40 @@ function wrapTex(canvas, rx = 1, ry = 1, srgb = true) {
 // =========================================================================
 // 1. ROAD, BIKE LANE, SIDEWALK, WOOD, METAL, BRICK PBR MAPS
 // =========================================================================
-export function createAsphaltPBR(repeatX = 3, repeatY = 85) {
+export function createAsphaltPBR(repeatX = 4, repeatY = 140) {
   const S = 512, rng = mulberry32(101100);
   const alb = makeCanvas(S, S), hgt = makeCanvas(S, S), rgh = makeCanvas(S, S);
   const ga = alb.getContext("2d"), gh = hgt.getContext("2d"), gr = rgh.getContext("2d");
 
-  ga.fillStyle = "#24282f"; ga.fillRect(0, 0, S, S);
+  ga.fillStyle = "#262a31"; ga.fillRect(0, 0, S, S);
   gh.fillStyle = "#808080"; gh.fillRect(0, 0, S, S);
   gr.fillStyle = "#cfcfcf"; gr.fillRect(0, 0, S, S);
+
+  // Authentic Beijing Urban Street Dirt, Sand/Dust Drifts & Curb Grime (中国城市路面尘土/落叶/油渍!)
+  for (let d = 0; d < 36; d++) {
+    const dx = rng() * S, dy = rng() * S, dr = 28 + rng() * 92;
+    const isEdge = dx < S * 0.16 || dx > S * 0.84;
+    const gD = ga.createRadialGradient(dx, dy, 3, dx, dy, dr);
+    gD.addColorStop(0, isEdge ? "rgba(116,96,70,0.44)" : "rgba(96,82,62,0.24)");
+    gD.addColorStop(1, "rgba(0,0,0,0)");
+    ga.fillStyle = gD; ga.fillRect(dx - dr, dy - dr, dr * 2, dr * 2);
+  }
+  // Dusty gritty sand bands hugging road shoulders & occasional iron manhole cover (井盖)!
+  for (const sx of [0, S - 46]) {
+    const sg = ga.createLinearGradient(sx, 0, sx + 46, 0);
+    sg.addColorStop(sx === 0 ? 0 : 1, "rgba(128,108,82,0.46)");
+    sg.addColorStop(sx === 0 ? 1 : 0, "rgba(128,108,82,0)");
+    ga.fillStyle = sg; ga.fillRect(sx, 0, 46, S);
+  }
+  // Recessed cast-iron Chinese municipal manhole cover (北京市政井盖)
+  ga.fillStyle = "#3a3d42"; ga.beginPath(); ga.arc(92, 256, 17, 0, Math.PI * 2); ga.fill();
+  ga.strokeStyle = "#191c20"; ga.lineWidth = 3; ga.stroke();
+  gh.fillStyle = "#454545"; gh.beginPath(); gh.arc(92, 256, 17, 0, Math.PI * 2); gh.fill();
+  // Scattered dry poplar leaves & roadside pebbles
+  for (let l = 0; l < 110; l++) {
+    ga.fillStyle = rng() > 0.5 ? "rgba(138,104,58,0.65)" : "rgba(92,78,56,0.58)";
+    ga.fillRect(rng() * S, rng() * S, 2 + rng() * 3.5, 2 + rng() * 2.5);
+  }
 
   for (let m = 0; m < 22; m++) {
     const mx = rng() * S, my = rng() * S, mr = 45 + rng() * 105;
@@ -163,7 +189,7 @@ export function createBeijingBikeLanePBR(repeatY = 40) {
   return { map: wrapTex(alb, 1, repeatY, true), normalMap: heightCanvasToNormalTexture(hgt, 2.0, 1, repeatY) };
 }
 
-export function createSidewalkPBR(repeatX = 2, repeatY = 90) {
+export function createSidewalkPBR(repeatX = 3, repeatY = 120) {
   const S = 512, rng = mulberry32(9981);
   const alb = makeCanvas(S, S), hgt = makeCanvas(S, S), rgh = makeCanvas(S, S);
   const ga = alb.getContext("2d"), gh = hgt.getContext("2d"), gr = rgh.getContext("2d");
@@ -173,16 +199,32 @@ export function createSidewalkPBR(repeatX = 2, repeatY = 90) {
   const cols = 4, rows = 4, tw = S / cols, th = S / rows;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const shade = 145 + Math.floor((rng() - 0.5) * 22);
-      const warm = Math.floor((rng() - 0.5) * 12);
-      ga.fillStyle = `rgb(${shade + warm},${shade + 1},${shade})`;
+      const shade = 142 + Math.floor((rng() - 0.5) * 24);
+      const warm = Math.floor((rng() - 0.5) * 14);
+      ga.fillStyle = `rgb(${shade + warm},${shade},${shade - 4})`;
       ga.fillRect(c * tw + 3, r * th + 3, tw - 6, th - 6);
       gh.fillStyle = "#d8d8d8"; gh.fillRect(c * tw + 4, r * th + 4, tw - 8, th - 8);
       gh.strokeStyle = "#2c2c2c"; gh.lineWidth = 4; gh.strokeRect(c * tw + 1, r * th + 1, tw - 2, th - 2);
-      ga.strokeStyle = "#4d5259"; ga.lineWidth = 3; ga.strokeRect(c * tw + 1, r * th + 1, tw - 2, th - 2);
+      ga.strokeStyle = "#524d46"; ga.lineWidth = 3; ga.strokeRect(c * tw + 1, r * th + 1, tw - 2, th - 2);
       const rv = 165 + Math.floor((rng() - 0.5) * 44);
       gr.fillStyle = `rgb(${rv},${rv},${rv})`; gr.fillRect(c * tw + 3, r * th + 3, tw - 6, th - 6);
     }
+  }
+  // Classic Chinese Yellow Blind-Guide Tactile Paving Strip (盲道) + Sidewalk Dust & Fallen Leaves!
+  ga.fillStyle = "#c9a234"; ga.fillRect(S * 0.42, 0, S * 0.14, S);
+  for (let y = 0; y < S; y += 16) {
+    ga.fillStyle = "#9b7a1e"; ga.fillRect(S * 0.42 + 4, y, S * 0.14 - 8, 4);
+    gh.fillStyle = "#f2f2f2"; gh.fillRect(S * 0.42 + 4, y, S * 0.14 - 8, 5);
+  }
+  for (let d = 0; d < 28; d++) {
+    const dx = rng() * S, dy = rng() * S, dr = 20 + rng() * 64;
+    const dg = ga.createRadialGradient(dx, dy, 2, dx, dy, dr);
+    dg.addColorStop(0, "rgba(108,90,64,0.34)"); dg.addColorStop(1, "rgba(0,0,0,0)");
+    ga.fillStyle = dg; ga.fillRect(dx - dr, dy - dr, dr * 2, dr * 2);
+  }
+  for (let l = 0; l < 90; l++) {
+    ga.fillStyle = rng() > 0.5 ? "rgba(128,94,48,0.58)" : "rgba(74,64,50,0.48)";
+    ga.fillRect(rng() * S, rng() * S, 2.5 + rng() * 3.5, 2 + rng() * 2.5);
   }
   return {
     map: wrapTex(alb, repeatX, repeatY, true),
@@ -719,23 +761,21 @@ export class LiveBeijingDispatchDisplay {
     g.fillText(state.activeBridgeName ? `BRIDGE: ${state.activeBridgeName}` : `TONGZHOU · 北运河`, 16, 212);
     g.fillStyle = "#38bdf8"; g.fillText(`PRESS [M] FOR FULL MAP`, 16, 286);
 
-    // Mini 3x2 Multi-Road Tongzhou Grid + North–South Grand Canal!
+    // Mini 5x4 Multi-Road Tongzhou Grid + North–South Grand Canal!
     const mapX = 286, mapY = 58, mapW = 210, mapH = 246;
-    const toMX = (wx) => mapX + mapW * 0.5 + (wx / 560) * (mapW * 0.45);
-    const toMY = (wz) => mapY + mapH * 0.5 + (wz / 520) * (mapH * 0.45);
+    const toMX = (wx) => mapX + mapW * 0.5 + (wx / 2250) * (mapW * 0.45);
+    const toMY = (wz) => mapY + mapH * 0.5 + (wz / 1950) * (mapH * 0.45);
 
     g.fillStyle = "#0c1728"; g.fillRect(mapX, mapY, mapW, mapH);
-    // North Grand Canal (vertical blue river along x = 0)
-    g.fillStyle = "#1d4ed8"; g.fillRect(toMX(-54), mapY + 2, toMX(54) - toMX(-54), mapH - 4);
+    g.fillStyle = "#1d4ed8"; g.fillRect(toMX(-68), mapY + 2, Math.max(8, toMX(68) - toMX(-68)), mapH - 4);
     g.strokeStyle = "#38bdf8"; g.lineWidth = 2; g.strokeRect(mapX, mapY, mapW, mapH);
 
-    // 3 East-West + 2 North-South roads
-    g.strokeStyle = "#64748b"; g.lineWidth = 5;
-    for (const rz of [-360, 0, 360]) {
-      g.beginPath(); g.moveTo(toMX(-500), toMY(rz)); g.lineTo(toMX(500), toMY(rz)); g.stroke();
+    g.strokeStyle = "#64748b"; g.lineWidth = 3.5;
+    for (const rz of [-1440, -720, 0, 720, 1440]) {
+      g.beginPath(); g.moveTo(toMX(-2050), toMY(rz)); g.lineTo(toMX(2050), toMY(rz)); g.stroke();
     }
-    for (const rx of [-260, 260]) {
-      g.beginPath(); g.moveTo(toMX(rx), toMY(-470)); g.lineTo(toMX(rx), toMY(470)); g.stroke();
+    for (const rx of [-1440, -640, 640, 1440]) {
+      g.beginPath(); g.moveTo(toMX(rx), toMY(-1750)); g.lineTo(toMX(rx), toMY(1750)); g.stroke();
     }
 
     // Active route stops

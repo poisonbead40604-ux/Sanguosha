@@ -12,7 +12,7 @@ import {
   createContactShadowTexture,
   LiveFotonEVCluster,
   LiveBeijingDispatchDisplay,
-} from "./textures.js?v=bj3";
+} from "./textures.js?v=bj4";
 
 const LIVERY_PALETTES = {
   ev_blue_gray:         { primary: 0xe2e8f0, accent: 0x0284c7, stripe: 0x38bdf8 },
@@ -123,13 +123,18 @@ export class RealisticCityBus {
         color: 0x181a1e, normalMap: intTex.tireNormal, normalScale: new THREE.Vector2(1.5, 1.5), roughness: 0.91, metalness: 0.0,
       }),
       windshieldGlass: new THREE.MeshPhysicalMaterial({
-        color: 0xdcf0ff, roughness: 0.035, metalness: 0.0, transparent: true, opacity: 0.16,
-        clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.55, depthWrite: false,
+        color: 0x0d1520, roughness: 0.03, metalness: 0.05, transparent: true, opacity: 0.18,
+        clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.65, depthWrite: false,
       }),
       sideGlass: new THREE.MeshPhysicalMaterial({
-        color: 0x9bc4e2, roughness: 0.045, metalness: 0.0, transparent: true, opacity: 0.26,
-        clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.45, depthWrite: false,
+        color: 0x05080e, roughness: 0.03, metalness: 0.10, transparent: true, opacity: 0.56,
+        clearcoat: 1.0, clearcoatRoughness: 0.025, envMapIntensity: 1.80, depthWrite: false,
       }),
+      sunbandTint: new THREE.MeshPhysicalMaterial({
+        color: 0x040b16, roughness: 0.04, metalness: 0.05, transparent: true, opacity: 0.62,
+        clearcoat: 1.0, depthWrite: false,
+      }),
+      dashStitch: new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.55, metalness: 0.1 }),
       busFloor: new THREE.MeshStandardMaterial({
         map: intTex.floorMap, normalMap: intTex.floorNormal, normalScale: new THREE.Vector2(1.0, 1.0), roughness: 0.71, metalness: 0.02,
       }),
@@ -330,7 +335,7 @@ export class RealisticCityBus {
     this.routeSpec = routeSpec;
     this._applyRouteLivery(routeSpec);
 
-    const gltf = await this.loader.loadAsync(`${routeSpec.glb}?v=bj3`);
+    const gltf = await this.loader.loadAsync(`${routeSpec.glb}?v=bj4`);
     if (seq !== this._loadSeq) return;
 
     // Remove previous bus body & wheels cleanly when switching routes!
@@ -347,7 +352,7 @@ export class RealisticCityBus {
       if (obj.isMesh) {
         const matName = obj.material && obj.material.name;
         if (matName && this.m[matName]) obj.material = this.m[matName];
-        const isGlass = matName === "windshieldGlass" || matName === "sideGlass" || matName === "destBoard" || matName === "cabinStrip";
+        const isGlass = matName === "windshieldGlass" || matName === "sideGlass" || matName === "sunbandTint" || matName === "destBoard" || matName === "cabinStrip";
         obj.castShadow = !isGlass; obj.receiveShadow = !isGlass;
       }
     });

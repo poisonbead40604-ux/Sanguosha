@@ -2,8 +2,8 @@
 // - Real Spring-Damper Air-Suspension Bounce & Interior Cabin Shake (Bridge Expansion Joints + Road Undulation + Braking Dive!)
 // - USB Steering Wheel & Gamepad API Support + Adjustable Steering Sensitivity & Deadzone
 // - Multi-Road Tongzhou Containment, 3 Named Canal Bridge Elevation/Slope Tracking & Tight Beijing Traffic Collisions!
-import { BUS_ROUTES, I18N } from "./routes.js?v=bj3";
-import { getRoadElevation, getRoadSlope, getActiveBridge, clampToRoadNetwork } from "./road.js?v=bj3";
+import { BUS_ROUTES, I18N } from "./routes.js?v=bj4";
+import { getRoadElevation, getRoadSlope, getActiveBridge, clampToRoadNetwork } from "./road.js?v=bj4";
 
 export class BusPhysics {
   constructor(audio, initialRouteId = "322", getLang = () => "en") {
@@ -321,13 +321,23 @@ export class BusPhysics {
       bumped = true;
     }
 
-    // 4. TIGHT TRAFFIC COLLISION CHECK!
+    // 4. COMPACT ORIENTED CAR HITBOX CHECK (Zero phantom crashes in adjacent 3.35m lanes!)
+    const rightX = Math.cos(s.heading), rightZ = -Math.sin(s.heading);
     for (const car of aiCars) {
-      const dx = s.x - car.x, dz = s.z - car.z;
-      if (Math.hypot(dx, dz) < 4.2) {
-        s.x += Math.sign(dx || 1) * 0.16;
-        s.z += Math.sign(dz || 1) * 0.16;
-        s.speed *= 0.45;
+      const dx = car.x - s.x, dz = car.z - s.z;
+      if (Math.abs(dx) > 9.0 || Math.abs(dz) > 9.0) continue;
+      const longDist = dx * fwdX + dz * fwdZ;
+      const latDist  = dx * rightX + dz * rightZ;
+      // Tight forgiving car bounding box (1.76m lateral, 5.4m longitudinal — never clips neighboring lane cars!)
+      if (Math.abs(latDist) < 1.76 && Math.abs(longDist) < 5.4) {
+        if (Math.abs(latDist) > 1.1) {
+          const pushLat = -Math.sign(latDist || 1) * 0.14;
+          s.x += rightX * pushLat; s.z += rightZ * pushLat;
+        } else {
+          const pushLong = -Math.sign(longDist || 1) * 0.18;
+          s.x += fwdX * pushLong; s.z += fwdZ * pushLong;
+        }
+        s.speed *= 0.72;
         bumped = true;
         if (s._hintTimer <= 0.1) this.showHint(H.trafficWarn);
       }
