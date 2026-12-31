@@ -1,23 +1,25 @@
-// Authentic 40ft Low-Floor ETS New Flyer Xcelsior City Bus Dynamics (Allison/ZF 6-Speed)
-import { ROAD_HALF, BUS_STOPS } from "./road.js";
+// Authentic 12m Foton AUV Pure-Electric Beijing City Bus Dynamics + Dongguan Bridge Elevation & Tight Traffic Collisions!
+import { ROAD_HALF, BUS_STOPS, getRoadElevation, getRoadSlopeDZ } from "./road.js";
 
 export class BusPhysics {
   constructor(audio) {
     this.audio = audio;
     this.state = {
-      // Spawn cleanly in the right westbound/northbound lane at Churchill Square on Jasper Ave!
-      x: 7.4,
+      // Spawn cleanly in the right northbound bus lane on Xinhua Street heading straight toward Dongguan Bridge!
+      x: 7.35,
+      y: 0.0,
       z: 365.0,
       heading: 0.0,
+      roadPitch: 0.0,
       speed: 0.0,
       steerAngle: 0.0,
       wheelSpinDelta: 0.0,
       throttle: 0.0,
       brake: 0.0,
       rpm: 640,
-      gear: "D1",
+      gear: "D",
       gearMode: "D",
-      airBar: 9.4,
+      airBar: 8.5,
       pitch: 0.0,
       roll: 0.0,
 
@@ -36,8 +38,7 @@ export class BusPhysics {
       nextStopIdx: 1,
       nextStopName: BUS_STOPS[0].name,
       nextStopDist: 5,
-      clockStr: "18:05",
-      tempStr: "4°C",
+      clockStr: "18:15",
       statusHint: "",
       _hintTimer: 0,
       _lastBlinkTick: -1,
@@ -45,8 +46,8 @@ export class BusPhysics {
 
     this.WHEELBASE = 6.0;
     this.MAX_STEER = 0.62;
-    this.MAX_SPEED = 23.6;
-    this.MAX_REV   = -6.5;
+    this.MAX_SPEED = 20.8; // 75 km/h Beijing urban electric bus limit
+    this.MAX_REV   = -6.0;
   }
 
   showHint(msg) {
@@ -58,62 +59,44 @@ export class BusPhysics {
     const s = this.state;
     const stopped = Math.abs(s.speed) < 0.8;
     if (id === "doorF") {
-      if (!stopped && !s.doorF) { this.showHint("Stop the bus before opening Front Door"); return; }
-      s.doorF = !s.doorF;
-      this.audio.playDoorChime();
+      if (!stopped && !s.doorF) { this.showHint("请停车后再开前门 · Stop before opening Front Door"); return; }
+      s.doorF = !s.doorF; this.audio.playDoorChime();
     } else if (id === "doorR") {
-      if (!stopped && !s.doorR) { this.showHint("Stop the bus before opening Rear Door"); return; }
-      s.doorR = !s.doorR;
-      this.audio.playDoorChime();
+      if (!stopped && !s.doorR) { this.showHint("请停车后再开后门 · Stop before opening Rear Door"); return; }
+      s.doorR = !s.doorR; this.audio.playDoorChime();
     } else if (id === "kneel") {
-      if (!stopped && !s.kneeling) { this.showHint("Stop the bus to activate Kneeling Suspension"); return; }
-      s.kneeling = !s.kneeling;
-      this.audio.playAirHiss(0.65, 0.075);
-      s.airBar = Math.max(6.2, s.airBar - 0.35);
+      if (!stopped && !s.kneeling) { this.showHint("请停车后再开启侧跪 · Stop to activate Kneeling"); return; }
+      s.kneeling = !s.kneeling; this.audio.playAirHiss(0.65, 0.075); s.airBar = Math.max(6.2, s.airBar - 0.35);
     } else if (id === "park") {
-      s.parkBrake = !s.parkBrake;
-      this.audio.playAirHiss(0.35, 0.07);
-      this.showHint(s.parkBrake ? "Parking Brake ENGAGED (P)" : "Parking Brake RELEASED");
+      s.parkBrake = !s.parkBrake; this.audio.playAirHiss(0.35, 0.07);
+      this.showHint(s.parkBrake ? "驻车制动已拉起 · Park Brake ON (P)" : "驻车制动已松开 · Park Brake OFF");
     } else if (id === "lights") {
-      if (!s.lights) { s.lights = true; s.highBeam = false; this.showHint("Low-Beam Headlights ON"); }
-      else if (!s.highBeam) { s.highBeam = true; this.showHint("High-Beam Headlights ON"); }
-      else { s.lights = false; s.highBeam = false; this.showHint("Headlights OFF"); }
+      if (!s.lights) { s.lights = true; s.highBeam = false; this.showHint("近光灯开 · Low Beams ON"); }
+      else if (!s.highBeam) { s.highBeam = true; this.showHint("远光灯开 · High Beams ON"); }
+      else { s.lights = false; s.highBeam = false; this.showHint("前照灯关 · Headlights OFF"); }
       this.audio.playRelayClick(true);
     } else if (id === "cabin") {
-      s.cabinLights = !s.cabinLights;
-      this.audio.playRelayClick(true);
-      this.showHint(s.cabinLights ? "Interior Cabin LEDs ON" : "Interior Cabin LEDs OFF");
+      s.cabinLights = !s.cabinLights; this.audio.playRelayClick(true);
+      this.showHint(s.cabinLights ? "车厢照明开 · Cabin LEDs ON" : "车厢照明关 · Cabin LEDs OFF");
     } else if (id === "wipers") {
-      s.wipers = !s.wipers;
-      this.audio.playRelayClick(true);
-      this.showHint(s.wipers ? "Windshield Wipers ACTIVE" : "Windshield Wipers OFF");
+      s.wipers = !s.wipers; this.audio.playRelayClick(true);
+      this.showHint(s.wipers ? "雨刮器开 · Wipers ACTIVE" : "雨刮器关 · Wipers OFF");
     } else if (id === "blinkL") {
-      s.blinkL = !s.blinkL;
-      if (s.blinkL) s.blinkR = false;
-      this.audio.playRelayClick(true);
+      s.blinkL = !s.blinkL; if (s.blinkL) s.blinkR = false; this.audio.playRelayClick(true);
     } else if (id === "blinkR") {
-      s.blinkR = !s.blinkR;
-      if (s.blinkR) s.blinkL = false;
-      this.audio.playRelayClick(true);
+      s.blinkR = !s.blinkR; if (s.blinkR) s.blinkL = false; this.audio.playRelayClick(true);
     } else if (id === "hazards") {
-      s.hazards = !s.hazards;
-      this.audio.playRelayClick(true);
+      s.hazards = !s.hazards; this.audio.playRelayClick(true);
     }
   }
 
-  step(dt, input, nowMs, weatherPreset) {
+  step(dt, input, nowMs, weatherPreset, aiCars = []) {
     const s = this.state;
-    if (s._hintTimer > 0) {
-      s._hintTimer -= dt;
-      if (s._hintTimer <= 0) s.statusHint = "";
-    }
+    if (s._hintTimer > 0) { s._hintTimer -= dt; if (s._hintTimer <= 0) s.statusHint = ""; }
 
     if (s.blinkL || s.blinkR || s.hazards) {
       const tick = Math.floor(nowMs / 420);
-      if (tick !== s._lastBlinkTick) {
-        s._lastBlinkTick = tick;
-        this.audio.playRelayClick(tick % 2 === 0);
-      }
+      if (tick !== s._lastBlinkTick) { s._lastBlinkTick = tick; this.audio.playRelayClick(tick % 2 === 0); }
     }
 
     const speedKmh = Math.abs(s.speed) * 3.6;
@@ -129,8 +112,8 @@ export class BusPhysics {
     }
 
     const doorBlocked = s.doorF || s.doorR || s.kneeling;
-    let rawAccel = input.forward ? 1 : 0;
-    let rawBrake = input.backward ? 1 : 0;
+    const rawAccel = input.forward ? 1 : 0;
+    const rawBrake = input.backward ? 1 : 0;
     const handbrake = input.handbrake;
 
     if (rawAccel > 0 && s.speed > -0.25) s.gearMode = "D";
@@ -138,54 +121,46 @@ export class BusPhysics {
 
     if ((rawAccel > 0 || (s.gearMode === "R" && rawBrake > 0)) && (doorBlocked || s.parkBrake)) {
       if (s._hintTimer <= 0.2) {
-        if (s.parkBrake) this.showHint("Release Parking Brake [P] to drive");
-        else if (s.doorF || s.doorR) this.showHint("Close Doors [1]/[2] before departing (ETS Interlock)");
-        else if (s.kneeling) this.showHint("Raise Suspension [K] before departing");
+        if (s.parkBrake) this.showHint("松开驻车制动 [P] 起步 · Release Park Brake [P]");
+        else if (s.doorF || s.doorR) this.showHint("关闭车门 [1]/[2] 起步 · Close Doors (Safety Interlock)");
+        else if (s.kneeling) this.showHint("恢复车身高度 [K] 起步 · Raise Suspension [K]");
       }
     }
 
-    // Authentic Edmonton winter snow grip vs wet dusk vs dry sunset!
-    const grip = weatherPreset === "winter_snow" ? 0.76 : (weatherPreset === "rain_dusk" ? 0.88 : 1.0);
-    s.tempStr = weatherPreset === "winter_snow" ? "-9°C" : (weatherPreset === "golden" ? "16°C" : (weatherPreset === "overcast" ? "9°C" : "4°C"));
+    const grip = (weatherPreset === "beijing_dusk" || weatherPreset === "overcast_rain") ? 0.90 : 1.0;
     let longAccel = 0;
 
     if (s.parkBrake || handbrake || doorBlocked) {
-      s.throttle = 0;
-      s.brake = 1.0;
+      s.throttle = 0; s.brake = 1.0;
       const decel = (s.parkBrake ? 9.5 : 8.0) * grip;
       if (Math.abs(s.speed) <= decel * dt) s.speed = 0;
       else longAccel = -Math.sign(s.speed) * decel;
     } else if (s.gearMode === "D") {
       if (rawAccel > 0) {
-        s.throttle = Math.min(1, s.throttle + dt * 3.2);
-        s.brake = 0;
+        s.throttle = Math.min(1, s.throttle + dt * 3.5); s.brake = 0;
+        // Smooth instant electric-bus torque curve!
         const speedFrac = Math.max(0, s.speed / this.MAX_SPEED);
-        longAccel = 3.15 * (1.0 - 0.72 * speedFrac * speedFrac) * s.throttle * (0.85 + 0.15 * grip);
+        longAccel = 3.35 * (1.0 - 0.68 * speedFrac * speedFrac) * s.throttle;
       } else {
         s.throttle = Math.max(0, s.throttle - dt * 5.0);
       }
-
       if (rawBrake > 0 && s.speed > 0.05) {
         s.brake = Math.min(1, s.brake + dt * 4.5);
-        longAccel -= 7.4 * s.brake * grip;
+        longAccel -= 7.6 * s.brake * grip;
       } else {
         if (s.brake > 0.35 && Math.abs(s.speed) < 0.8) this.audio.playAirHiss(0.32, 0.045);
         s.brake = Math.max(0, s.brake - dt * 6.0);
       }
     } else if (s.gearMode === "R") {
       if (rawBrake > 0) {
-        s.throttle = Math.min(1, s.throttle + dt * 2.5);
-        s.brake = 0;
-        const revFrac = Math.abs(s.speed / this.MAX_REV);
-        longAccel = -2.1 * (1.0 - 0.7 * revFrac) * s.throttle;
+        s.throttle = Math.min(1, s.throttle + dt * 2.5); s.brake = 0;
+        longAccel = -2.2 * (1.0 - 0.7 * Math.abs(s.speed / this.MAX_REV)) * s.throttle;
       } else if (rawAccel > 0 && s.speed < -0.05) {
         s.throttle = 0; s.brake = 1.0; longAccel = 7.4 * grip;
-      } else {
-        s.throttle = 0; s.brake = 0;
-      }
+      } else { s.throttle = 0; s.brake = 0; }
     }
 
-    const drag = -s.speed * 0.055 - Math.sign(s.speed) * s.speed * s.speed * 0.0022;
+    const drag = -s.speed * 0.052 - Math.sign(s.speed) * s.speed * s.speed * 0.0022;
     const prevSpeed = s.speed;
     s.speed = Math.max(this.MAX_REV, Math.min(this.MAX_SPEED, s.speed + (longAccel + drag) * dt));
     if (rawAccel === 0 && rawBrake === 0 && Math.abs(s.speed) < 0.08) s.speed = 0;
@@ -195,45 +170,49 @@ export class BusPhysics {
       s.heading += ((s.speed / this.WHEELBASE) * Math.tan(s.steerAngle)) * dt;
     }
 
-    const fwdX = -Math.sin(s.heading);
-    const fwdZ = -Math.cos(s.heading);
+    const fwdX = -Math.sin(s.heading), fwdZ = -Math.cos(s.heading);
     s.x += fwdX * s.speed * dt;
     s.z += fwdZ * s.speed * dt;
     s.wheelSpinDelta = (s.speed * dt) / 0.50;
 
-    // Containment along Jasper Ave & North/South Edmonton Traffic Circles
+    // Physical Containment against Beijing Bike-Lane Guardrails (x = ±9.95) & Center Median Fence (x = ±1.4)!
     const inNorthLoop = s.z < -ROAD_HALF + 8;
     const inSouthLoop = s.z >  ROAD_HALF - 8;
     if (inNorthLoop || inSouthLoop) {
       const rz = inNorthLoop ? (-ROAD_HALF - 26) : (ROAD_HALF + 26);
-      const dx = s.x, dz = s.z - rz;
-      const dist = Math.hypot(dx, dz) || 1;
-      if (dist > 35.8) { s.x = (dx / dist) * 35.8; s.z = rz + (dz / dist) * 35.8; s.speed *= 0.88; }
+      const dx = s.x, dz = s.z - rz, dist = Math.hypot(dx, dz) || 1;
+      if (dist > 37.5) { s.x = (dx / dist) * 37.5; s.z = rz + (dz / dist) * 37.5; s.speed *= 0.88; }
       else if (dist < 18.0) { s.x = (dx / dist) * 18.0; s.z = rz + (dz / dist) * 18.0; s.speed *= 0.88; }
     } else {
-      if (Math.abs(s.x) > 9.95) { s.x = Math.sign(s.x) * 9.95; s.speed *= 0.92; }
-      const inIntersection = Math.abs(s.z + 240) < 22 || Math.abs(s.z - 80) < 22 || Math.abs(s.z - 420) < 22 || Math.abs(s.z) > 638;
-      if (!inIntersection && Math.abs(s.x) < 2.95) { s.x = (s.x >= 0 ? 1 : -1) * 2.95; s.speed *= 0.90; }
+      // Bike-lane isolation guardrail boundary at x = ±8.55 (protects the green bike lane!)
+      if (Math.abs(s.x) > 8.55) { s.x = Math.sign(s.x) * 8.55; s.speed *= 0.90; }
+      const inIntersection = Math.abs(s.z + 340) < 18 || Math.abs(s.z - 280) < 18 || Math.abs(s.z - 480) < 18 || Math.abs(s.z) > 635;
+      if (!inIntersection && Math.abs(s.x) < 1.55) { s.x = (s.x >= 0 ? 1 : -1) * 1.55; s.speed *= 0.88; }
     }
 
-    const absKmh = Math.abs(s.speed) * 3.6;
-    if (s.parkBrake || doorBlocked) {
-      s.gear = "N";
-      s.rpm += (640 - s.rpm) * Math.min(1, dt * 5);
-    } else if (s.gearMode === "R") {
-      s.gear = "R";
-      s.rpm += ((680 + absKmh * 48 + s.throttle * 260) - s.rpm) * Math.min(1, dt * 6);
-    } else {
-      const thresholds = [0, 14, 27, 42, 58, 74];
-      let gNum = 1;
-      for (let i = 1; i < thresholds.length; i++) if (absKmh >= thresholds[i]) gNum = i + 1;
-      s.gear = `D${gNum}`;
-      const gLow = thresholds[gNum - 1], gHigh = thresholds[gNum] || 92;
-      const gFrac = Math.max(0, Math.min(1, (absKmh - gLow) / (gHigh - gLow)));
-      s.rpm += ((640 + gFrac * 1380 + s.throttle * 280) - s.rpm) * Math.min(1, dt * 6.5);
+    // Real Bumper Collision Check against Tight Beijing AI Traffic!
+    for (const car of aiCars) {
+      const dx = s.x - car.x;
+      const dz = s.z - car.z;
+      if (Math.abs(dx) < (1.28 + car.halfW) && Math.abs(dz) < (6.0 + car.halfL)) {
+        // Gently separate & dampen speed without trapping the player
+        if (Math.abs(dx) > Math.abs(dz) * 0.35) s.x += Math.sign(dx || 1) * 0.14;
+        else s.z += Math.sign(dz || 1) * 0.25;
+        s.speed *= 0.45;
+        if (s._hintTimer <= 0.1) this.showHint("注意避让社会车辆 · Watch Tight Beijing Traffic!");
+      }
     }
 
-    s.airBar = Math.min(9.8, s.airBar + dt * 0.14);
+    // Smoothly track Dongguan Bridge Elevation & Pitch Slope!
+    s.y = getRoadElevation(s.z);
+    const slopeDZ = getRoadSlopeDZ(s.z);
+    const targetRoadPitch = Math.atan(slopeDZ * fwdZ);
+    s.roadPitch += (targetRoadPitch - s.roadPitch) * Math.min(1, dt * 8.0);
+
+    // Pure-Electric Single-Speed Drive Display (D / N / R)
+    s.gear = (s.parkBrake || doorBlocked) ? "N" : s.gearMode;
+    s.rpm = 650 + Math.abs(s.speed) * 75;
+    s.airBar = Math.min(9.0, s.airBar + dt * 0.14);
 
     const targetPitch = Math.max(-0.028, Math.min(0.028, actualAccel * 0.0038));
     const latG = (s.speed * s.speed / this.WHEELBASE) * Math.tan(s.steerAngle);

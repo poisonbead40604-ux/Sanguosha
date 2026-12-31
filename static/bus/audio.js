@@ -1,18 +1,16 @@
-// Procedural WebAudio Cummins Inline-6 Turbo-Diesel Engine, Pneumatic Air Brakes,
-// ETS Door Chime, Turn-Signal Relay, Bus Air Horn & Edmonton Rain/Winter Wind Ambience!
+// Procedural WebAudio Foton AUV Pure-Electric Bus Traction Motor Whine, Regenerative Braking Hum,
+// Pneumatic Air Brakes, Beijing Bus Door Chime, Air Horn & Rain Ambience!
 
 export class BusAudioEngine {
   constructor() {
     this.ctx = null;
     this.started = false;
     this.muted = false;
-    this.engineGain = null;
-    this.osc1 = null;
-    this.osc2 = null;
-    this.subOsc = null;
-    this.turboOsc = null;
-    this.turboGain = null;
-    this.filter = null;
+    this.motorGain = null;
+    this.oscMain = null;
+    this.oscHarm = null;
+    this.invOsc = null;
+    this.invGain = null;
     this.rainGain = null;
     this._noiseBuf = null;
   }
@@ -32,148 +30,104 @@ export class BusAudioEngine {
     const data = this._noiseBuf.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
 
-    this.filter = this.ctx.createBiquadFilter();
-    this.filter.type = "lowpass";
-    this.filter.frequency.value = 180;
-    this.filter.Q.value = 2.4;
+    // Smooth Foton AUV Pure-Electric Bus Inverter & Permanent-Magnet Motor Whine!
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = "bandpass"; flt.frequency.value = 520; flt.Q.value = 1.4;
+    this.motorGain = this.ctx.createGain();
+    this.motorGain.gain.value = 0.0001;
 
-    this.engineGain = this.ctx.createGain();
-    this.engineGain.gain.value = 0.001;
+    this.oscMain = this.ctx.createOscillator();
+    this.oscMain.type = "sine"; this.oscMain.frequency.value = 160;
+    this.oscHarm = this.ctx.createOscillator();
+    this.oscHarm.type = "triangle"; this.oscHarm.frequency.value = 320;
+    const g1 = this.ctx.createGain(); g1.gain.value = 0.55;
+    const g2 = this.ctx.createGain(); g2.gain.value = 0.25;
+    this.oscMain.connect(g1).connect(flt);
+    this.oscHarm.connect(g2).connect(flt);
+    flt.connect(this.motorGain).connect(this.ctx.destination);
 
-    this.osc1 = this.ctx.createOscillator();
-    this.osc1.type = "sawtooth";
-    this.osc1.frequency.value = 34;
+    // Subtle high-frequency IGBT EV inverter whistle
+    this.invOsc = this.ctx.createOscillator();
+    this.invOsc.type = "sine"; this.invOsc.frequency.value = 1450;
+    this.invGain = this.ctx.createGain(); this.invGain.gain.value = 0.0;
+    this.invOsc.connect(this.invGain).connect(this.ctx.destination);
 
-    this.osc2 = this.ctx.createOscillator();
-    this.osc2.type = "triangle";
-    this.osc2.frequency.value = 68;
-
-    this.subOsc = this.ctx.createOscillator();
-    this.subOsc.type = "sine";
-    this.subOsc.frequency.value = 28;
-
-    const g1 = this.ctx.createGain(); g1.gain.value = 0.45;
-    const g2 = this.ctx.createGain(); g2.gain.value = 0.35;
-    const gSub = this.ctx.createGain(); gSub.gain.value = 0.55;
-
-    this.osc1.connect(g1).connect(this.filter);
-    this.osc2.connect(g2).connect(this.filter);
-    this.subOsc.connect(gSub).connect(this.filter);
-    this.filter.connect(this.engineGain).connect(this.ctx.destination);
-
-    this.turboOsc = this.ctx.createOscillator();
-    this.turboOsc.type = "sine";
-    this.turboOsc.frequency.value = 900;
-    this.turboGain = this.ctx.createGain();
-    this.turboGain.gain.value = 0.0;
-    this.turboOsc.connect(this.turboGain).connect(this.ctx.destination);
-
+    // Rain ambience
     const rainSrc = this.ctx.createBufferSource();
-    rainSrc.buffer = this._noiseBuf;
-    rainSrc.loop = true;
+    rainSrc.buffer = this._noiseBuf; rainSrc.loop = true;
     const rainFilt = this.ctx.createBiquadFilter();
-    rainFilt.type = "bandpass";
-    rainFilt.frequency.value = 1050;
-    rainFilt.Q.value = 0.7;
-    this.rainGain = this.ctx.createGain();
-    this.rainGain.gain.value = 0.0;
+    rainFilt.type = "bandpass"; rainFilt.frequency.value = 1100; rainFilt.Q.value = 0.7;
+    this.rainGain = this.ctx.createGain(); this.rainGain.gain.value = 0.0;
     rainSrc.connect(rainFilt).connect(this.rainGain).connect(this.ctx.destination);
 
-    this.osc1.start();
-    this.osc2.start();
-    this.subOsc.start();
-    this.turboOsc.start();
-    rainSrc.start();
+    this.oscMain.start(); this.oscHarm.start(); this.invOsc.start(); rainSrc.start();
   }
 
   update(rpm, throttle, speedKmh, hasPrecip, interiorCam) {
     if (!this.started || !this.ctx) return;
     const t = this.ctx.currentTime;
     if (this.muted) {
-      this.engineGain.gain.setTargetAtTime(0, t, 0.08);
-      this.turboGain.gain.setTargetAtTime(0, t, 0.08);
+      this.motorGain.gain.setTargetAtTime(0, t, 0.08);
+      this.invGain.gain.setTargetAtTime(0, t, 0.08);
       this.rainGain.gain.setTargetAtTime(0, t, 0.08);
       return;
     }
+    const spdNorm = Math.max(0, Math.min(1, speedKmh / 75));
+    const cab = interiorCam ? 0.65 : 1.0;
+    // Authentic Chinese pure-electric city bus rising harmonic whine!
+    this.oscMain.frequency.setTargetAtTime(140 + spdNorm * 480, t, 0.05);
+    this.oscHarm.frequency.setTargetAtTime(280 + spdNorm * 960, t, 0.05);
+    this.motorGain.gain.setTargetAtTime((0.008 + spdNorm * 0.032 + throttle * 0.022) * cab, t, 0.08);
 
-    const rNorm = Math.max(0, Math.min(1, (rpm - 580) / 1800));
-    const baseHz = 30 + rNorm * 82;
-    this.osc1.frequency.setTargetAtTime(baseHz, t, 0.05);
-    this.osc2.frequency.setTargetAtTime(baseHz * 1.98, t, 0.05);
-    this.subOsc.frequency.setTargetAtTime(baseHz * 0.52, t, 0.06);
-
-    const cabMult = interiorCam ? 0.65 : 1.0;
-    const cutoff = (interiorCam ? 165 : 290) + rNorm * 420 + throttle * 180;
-    this.filter.frequency.setTargetAtTime(cutoff, t, 0.06);
-    this.engineGain.gain.setTargetAtTime((0.055 + throttle * 0.045 + rNorm * 0.03) * cabMult, t, 0.08);
-
-    this.turboOsc.frequency.setTargetAtTime(850 + rNorm * 1650 + throttle * 350, t, 0.08);
-    this.turboGain.gain.setTargetAtTime(throttle * rNorm * 0.011 * cabMult, t, 0.12);
-
+    this.invOsc.frequency.setTargetAtTime(1250 + spdNorm * 1400, t, 0.06);
+    this.invGain.gain.setTargetAtTime((throttle * 0.009 + spdNorm * 0.005) * cab, t, 0.1);
     this.rainGain.gain.setTargetAtTime(hasPrecip ? (interiorCam ? 0.02 : 0.04) : 0.0, t, 0.25);
   }
 
   playAirHiss(duration = 0.42, gainLevel = 0.065) {
     if (!this.started || this.muted || !this._noiseBuf) return;
     const t = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this._noiseBuf;
+    const src = this.ctx.createBufferSource(); src.buffer = this._noiseBuf;
     const bp = this.ctx.createBiquadFilter();
-    bp.type = "bandpass";
-    bp.frequency.setValueAtTime(2600, t);
-    bp.frequency.exponentialRampToValueAtTime(1100, t + duration);
-    bp.Q.value = 1.6;
+    bp.type = "bandpass"; bp.frequency.setValueAtTime(2600, t); bp.frequency.exponentialRampToValueAtTime(1100, t + duration); bp.Q.value = 1.6;
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(gainLevel, t + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.0008, t + duration);
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(gainLevel, t + 0.04); g.gain.exponentialRampToValueAtTime(0.0008, t + duration);
     src.connect(bp).connect(g).connect(this.ctx.destination);
-    src.start(t);
-    src.stop(t + duration + 0.04);
+    src.start(t); src.stop(t + duration + 0.04);
   }
 
   playDoorChime() {
     if (!this.started || this.muted) return;
     const t = this.ctx.currentTime;
-    [932, 698].forEach((freq, idx) => {
-      const osc = this.ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.value = freq;
+    // Iconic Beijing Public Transport 3-note ascending/descending door warning chime!
+    [784, 988, 1175].forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator(); osc.type = "sine"; osc.frequency.value = freq;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t + idx * 0.14);
-      g.gain.linearRampToValueAtTime(0.055, t + idx * 0.14 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0005, t + idx * 0.14 + 0.24);
+      g.gain.setValueAtTime(0.0001, t + idx * 0.11);
+      g.gain.linearRampToValueAtTime(0.048, t + idx * 0.11 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + idx * 0.11 + 0.20);
       osc.connect(g).connect(this.ctx.destination);
-      osc.start(t + idx * 0.14);
-      osc.stop(t + idx * 0.14 + 0.26);
+      osc.start(t + idx * 0.11); osc.stop(t + idx * 0.11 + 0.22);
     });
-    this.playAirHiss(0.55, 0.05);
+    this.playAirHiss(0.50, 0.045);
   }
 
   playRelayClick(high = true) {
     if (!this.started || this.muted) return;
     const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = "square";
-    osc.frequency.value = high ? 1350 : 980;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.028, t);
-    g.gain.exponentialRampToValueAtTime(0.0005, t + 0.024);
-    osc.connect(g).connect(this.ctx.destination);
-    osc.start(t);
-    osc.stop(t + 0.028);
+    const osc = this.ctx.createOscillator(); osc.type = "square"; osc.frequency.value = high ? 1350 : 980;
+    const g = this.ctx.createGain(); g.gain.setValueAtTime(0.025, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.024);
+    osc.connect(g).connect(this.ctx.destination); osc.start(t); osc.stop(t + 0.028);
   }
 
   playHorn(active) {
     if (!this.started || this.muted) return;
     const t = this.ctx.currentTime;
     if (active && !this._hornNodes) {
-      const o1 = this.ctx.createOscillator(); o1.type = "sawtooth"; o1.frequency.value = 294;
-      const o2 = this.ctx.createOscillator(); o2.type = "sawtooth"; o2.frequency.value = 370;
-      const flt = this.ctx.createBiquadFilter(); flt.type = "lowpass"; flt.frequency.value = 1150;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.085, t + 0.04);
+      const o1 = this.ctx.createOscillator(); o1.type = "sawtooth"; o1.frequency.value = 330;
+      const o2 = this.ctx.createOscillator(); o2.type = "sawtooth"; o2.frequency.value = 415;
+      const flt = this.ctx.createBiquadFilter(); flt.type = "lowpass"; flt.frequency.value = 1200;
+      const g = this.ctx.createGain(); g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.08, t + 0.04);
       o1.connect(flt); o2.connect(flt); flt.connect(g).connect(this.ctx.destination);
       o1.start(t); o2.start(t);
       this._hornNodes = { o1, o2, g };
