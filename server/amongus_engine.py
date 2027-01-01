@@ -26,6 +26,7 @@ from server.amongus_ai import (
     tick_bot_gameplay,
     tick_bots_in_meeting,
 )
+from server.amongus_translate import build_bilingual_chat_fields
 from server.amongus_map import (
     CREW_COLORS,
     DOOR_GROUPS,
@@ -65,6 +66,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "visual_tasks": True,
     "bot_intelligence": "smart",  # "casual" | "smart" | "detective"
     "lang": "en",                 # "en" | "zh"
+    "bot_roster": [],             # Optional custom [{color, name}, ...] for bots!
 }
 
 
@@ -193,6 +195,7 @@ class AmongUsRoom:
         self.events: list[dict[str, Any]] = []
         self._uid_seq = 1
         self._loop_task: Any = None
+        self._on_chat_hook: Any = None
         self.started_at: float = 0.0
 
     def now(self) -> float:
@@ -307,6 +310,19 @@ class AmongUsRoom:
             c["visual_tasks"] = bool(data["visual_tasks"])
         if "bot_intelligence" in data and data["bot_intelligence"] in ("casual", "smart", "detective"):
             c["bot_intelligence"] = data["bot_intelligence"]
+        if "bot_roster" in data and isinstance(data["bot_roster"], list):
+            valid_cols = {col["id"] for col in CREW_COLORS}
+            cleaned: list[dict[str, str]] = []
+            seen_cols: set[str] = set()
+            for item in data["bot_roster"][:10]:
+                if not isinstance(item, dict):
+                    continue
+                col = str(item.get("color", "")).strip().lower()
+                nm = str(item.get("name", "")).strip()[:16]
+                if col in valid_cols and col not in seen_cols:
+                    seen_cols.add(col)
+                    cleaned.append({"color": col, "name": nm})
+            c["bot_roster"] = cleaned
         return None
 
     def closed_door_rooms(self, now: float | None = None) -> set[str]:
@@ -356,14 +372,39 @@ class AmongUsRoom:
                 if bn and bn.lower() not in used_names and bn not in forced_bot_names:
                     forced_bot_names.append(bn)
 
+        # Spawn bots respecting custom pre-match color->name overrides (scaled to exact bot count)!
+        used_colors = {p.color for p in self.players}
+        custom_roster = [
+            item for item in (self.config.get("bot_roster") or [])
+            if isinstance(item, dict) and item.get("color") not in used_colors
+        ]
         rest_pool = [n for n in BOT_NAMES if n.lower() not in used_names and n not in forced_bot_names]
         random.shuffle(rest_pool)
         bot_pool = forced_bot_names + rest_pool
         bi = 0
+        ci = 0
         while len(self.players) < target_n:
-            bname = bot_pool[bi] if bi < len(bot_pool) else f"Bot {bi + 1}"
-            bi += 1
-            self.add_player(bname, is_bot=True)
+            pref_col = None
+            bname = ""
+            while ci < len(custom_roster):
+                entry = custom_roster[ci]
+                ci += 1
+                if entry["color"] in used_colors:
+                    continue
+                pref_col = entry["color"]
+                cand_nm = (entry.get("name") or "").strip()[:16]
+                if cand_nm and cand_nm.lower() not in used_names:
+                    bname = cand_nm
+                break
+            if not bname:
+                while bi < len(bot_pool) and bot_pool[bi].lower() in used_names:
+                    bi += 1
+                bname = bot_pool[bi] if bi < len(bot_pool) else f"Bot {bi + 1}"
+                bi += 1
+            used_names.add(bname.lower())
+            added = self.add_player(bname, color=pref_col, is_bot=True)
+            if added:
+                used_colors.add(added.color)
 
         # Assign Impostor(s) respecting fair Among Us ratios (2 Impostors needs 7+ players!)
         want_imps = min(int(self.config["impostor_count"]), 2 if len(self.players) >= 7 else 1)
@@ -884,17 +925,27 @@ class AmongUsRoom:
         clean = text.strip()[:180]
         if not clean:
             return None
+        biling = build_bilingual_chat_fields(clean)
         msg = {
             "id": self._uid(),
             "sender_id": speaker.id,
             "sender_name": speaker.name,
             "color": speaker.color,
             "alive": speaker.alive,
-            "text": clean,
+            "text": biling["text"],
+            "text_en": biling["text_en"],
+            "text_zh": biling["text_zh"],
+            "src_lang": biling["src_lang"],
+            "translated": False,
         }
         self.meeting["chat"].append(msg)
         if len(self.meeting["chat"]) > 60:
             self.meeting["chat"] = self.meeting["chat"][-60:]
+        if self._on_chat_hook:
+            try:
+                self._on_chat_hook(self, msg)
+            except Exception:
+                pass
         if speaker.alive:
             on_chat_message(self, speaker, clean, self.now())
         return None
@@ -1203,6 +1254,10 @@ class AmongUsRoom:
             "discussion_left": round(max(0.0, self.meeting["voting_starts_at"] - now), 1) if self.meeting else 0.0,
             "votes_count": len(self.meeting["votes"]) if self.meeting else 0,
             "chat_count": len(self.meeting["chat"]) if self.meeting else 0,
+            "typing_bot": (
+                {"name": self.meeting["typing_lock"]["bot_name"], "color": self.meeting["typing_lock"]["color"]}
+                if (self.meeting and self.meeting.get("typing_lock")) else None
+            ),
             "events": self.events[-6:],
         }
 
@@ -1247,6 +1302,10 @@ class AmongUsRoom:
                 "tallied": m["tallied"],
                 "votes": m["votes"] if m["tallied"] else None,
                 "my_last_pos": (m.get("last_positions") or {}).get(viewer_id) if viewer_id else None,
+                "typing_bot": (
+                    {"name": m["typing_lock"]["bot_name"], "color": m["typing_lock"]["color"]}
+                    if m.get("typing_lock") else None
+                ),
             }
 
         out: dict[str, Any] = {

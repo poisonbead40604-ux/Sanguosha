@@ -186,6 +186,15 @@ export const UI_DICT = {
     chkShapeshifter: "🧬 Shapeshifter",
     chkConfirmEjects: "🛰️ Confirm Ejects",
     chkVisualTasks: "🩺 Visual Tasks",
+    botRenameTitle: "🎨 RENAME BOTS BY COLOR (EASIER TO TYPE)",
+    botUseColors: "Use Colors",
+    botResetNames: "Reset",
+    tasksTabLbl: "Tasks",
+    settingsTitle: "SETTINGS",
+    toggleRadarBtn: "🗺️ Toggle Radar",
+    ttsOn: "🗣️ TTS: ON",
+    ttsOff: "🗣️ TTS: OFF",
+    typingMsg: (n) => `${n} is typing...`,
 
     // HUD
     totalTasks: "TOTAL TASKS COMPLETED",
@@ -478,6 +487,15 @@ export const UI_DICT = {
     toastSabFixed: (k) => `✅ ${k}已修复!`,
     roleWordCrew: "船员",
     roleWordImp: "内鬼",
+    botRenameTitle: "🎨 按颜色自定义机器人名字（方便打字）",
+    botUseColors: "用颜色名",
+    botResetNames: "重置默认",
+    tasksTabLbl: "任务",
+    settingsTitle: "游戏设置",
+    toggleRadarBtn: "🗺️ 开关小地图",
+    ttsOn: "🗣️ 语音朗读: 开",
+    ttsOff: "🗣️ 语音朗读: 关",
+    typingMsg: (n) => `${n} 正在输入...`,
 
     // Task Mini-Game Strings
     mg: {

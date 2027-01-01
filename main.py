@@ -1483,6 +1483,32 @@ def _ensure_amongus_loop(room: AmongUsRoom):
     room._loop_task = asyncio.create_task(_loop())
 
 
+def _schedule_amongus_chat_translation(room: AmongUsRoom, msg: dict):
+    """Non-blocking bidirectional EN <-> ZH translation upgrade for both bots & real players."""
+    from server.amongus_translate import translate_text_async
+
+    async def _run():
+        try:
+            src = msg.get("src_lang", "en")
+            target_lang = "en" if src == "zh" else "zh"
+            translated = await translate_text_async(msg.get("text", ""), target_lang)
+            if not translated:
+                return
+            field = "text_en" if target_lang == "en" else "text_zh"
+            if msg.get(field) != translated:
+                msg[field] = translated
+                msg["translated"] = True
+                if room.phase == "meeting" and room.meeting:
+                    await broadcast_amongus(room)
+        except Exception:
+            pass
+
+    try:
+        asyncio.get_running_loop().create_task(_run())
+    except RuntimeError:
+        pass
+
+
 async def ws_amongus_endpoint(ws: WebSocket):
     await ws.accept()
     sender = _get_manhunt_sender(ws)
@@ -1534,6 +1560,7 @@ async def ws_amongus_endpoint(ws: WebSocket):
             if action == "create_room":
                 code = gen_amongus_code(set(AMONGUS_ROOMS.keys()))
                 room = AmongUsRoom(code=code, host_id="")
+                room._on_chat_hook = _schedule_amongus_chat_translation
                 if isinstance(data.get("config"), dict):
                     room.configure(data["config"])
                 p = room.add_player(str(data.get("name", "Wreavo")), color=data.get("color"))

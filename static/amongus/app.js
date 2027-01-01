@@ -52,6 +52,14 @@ class AmongUsApp {
     this.lastSyncReqTs = 0;
     this.seenEvents = new Set();
     this.lastChatCount = 0;
+    this.lastChatDigest = "";
+    this.spokenChatIds = new Set();
+    this.ttsEnabled = localStorage.getItem("au_tts") === "1";
+    this.customBotNames = {};
+    try {
+      const raw = localStorage.getItem("au_bot_names");
+      if (raw) this.customBotNames = JSON.parse(raw) || {};
+    } catch (_) {}
     this.selectedVote = null;
     this.toastUntil = 0;
 
@@ -65,6 +73,8 @@ class AmongUsApp {
 
     this._syncGfxSelectors();
     this._renderColorPicker();
+    this._renderBotRenameGrid();
+    this._syncTtsButtons();
     this._wireUI();
     this._wireInput();
     this._applyLanguage();
@@ -198,11 +208,16 @@ class AmongUsApp {
       if (prevPhase !== "meeting") {
         this.selectedVote = null;
         this.lastChatCount = 0;
+        this.lastChatDigest = "";
+        this.spokenChatIds.clear();
         sfx.meetingHorn();
       }
       this._renderMeeting(st);
     } else if (st.phase === "ejecting") {
-      if (prevPhase !== "ejecting") sfx.eject();
+      if (prevPhase !== "ejecting") {
+        this._stopTts();
+        sfx.eject();
+      }
       this._renderEjection(st);
     } else if (st.phase === "gameover") {
       if (prevPhase !== "gameover") {
@@ -244,7 +259,9 @@ class AmongUsApp {
       this.state.meeting.time_left = msg.meeting_time_left;
       this.state.meeting.voting_open = msg.voting_open;
       this.state.meeting.discussion_left = msg.discussion_left;
+      this.state.meeting.typing_bot = msg.typing_bot || null;
       this._updateMeetingTimer();
+      this._updateTypingIndicator();
       if (
         (msg.chat_count !== (this.state.meeting.chat || []).length || msg.votes_count !== (this.state.meeting.voted_ids || []).length)
         && nowMs - this.lastSyncReqTs > 320
@@ -296,6 +313,8 @@ class AmongUsApp {
     if ($("btn-lang-hud")) $("btn-lang-hud").textContent = toggleLbl;
     if ($("btn-lang-meeting")) $("btn-lang-meeting").textContent = toggleLbl;
     if ($("btn-mute-lobby")) $("btn-mute-lobby").textContent = sfx.muted ? t("soundOff") : t("soundOn");
+    if ($("btn-mute-hud")) $("btn-mute-hud").textContent = sfx.muted ? t("soundOff") : t("soundOn");
+    this._syncTtsButtons();
     if ($("hud-controls-hint")) $("hud-controls-hint").innerHTML = t("controlsHint");
 
     // Update quick-chat chips!
@@ -311,9 +330,11 @@ class AmongUsApp {
     }
 
     this._renderColorPicker();
+    this._renderBotRenameGrid();
     this._populateImpostorPickers(this.state?.players || []);
     this.renderer.refreshLanguage();
     this.lastChatCount = -1; // Force immediate re-translation of every message in #chat-log!
+    this.lastChatDigest = "";
     if (this.state) {
       if (this.state.phase === "lobby") this._renderLobby(this.state);
       else if (this.state.phase === "playing") {
@@ -331,6 +352,93 @@ class AmongUsApp {
       else if (this.state.phase === "intro") this._renderRoleIntro(this.state);
       else if (this.state.phase === "ejecting") this._renderEjection(this.state);
       else if (this.state.phase === "gameover") this._renderGameOver(this.state);
+    }
+  }
+
+  // ==================== TEXT-TO-SPEECH (TTS) FOR MEETING CHAT ====================
+  _syncTtsButtons() {
+    const lbl = this.ttsEnabled ? t("ttsOn") : t("ttsOff");
+    for (const id of ["btn-tts-lobby", "btn-tts-hud", "btn-tts-meeting"]) {
+      const b = $(id);
+      if (b) {
+        b.textContent = lbl;
+        b.classList.toggle("primary", this.ttsEnabled);
+      }
+    }
+  }
+
+  _stopTts() {
+    try {
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+    } catch (_) {}
+  }
+
+  _speakChatMsg(senderName, colorId, text) {
+    if (!this.ttsEnabled || !text || !window.speechSynthesis) return;
+    try {
+      const lang = getLang();
+      const utter = new SpeechSynthesisUtterance(
+        lang === "zh" ? `${senderName}说：${text}` : `${senderName} says: ${text}`
+      );
+      utter.lang = lang === "zh" ? "zh-CN" : "en-US";
+      utter.rate = lang === "zh" ? 1.06 : 1.04;
+      // Distinct natural voice pitch per suit color so bots sound like different players!
+      const cIdx = Math.max(0, CREW_COLORS.findIndex((c) => c.id === colorId));
+      utter.pitch = 0.86 + ((cIdx % 7) * 0.06);
+      window.speechSynthesis.speak(utter);
+    } catch (_) {}
+  }
+
+  // ==================== CUSTOM PRE-MATCH BOT COLOR RENAMER ====================
+  _getBotSlots() {
+    const totalP = Number($("cfg-total-p")?.value || this.state?.config?.total_players || 8);
+    const humans = (this.state?.players || []).filter((p) => !p.is_bot);
+    const humanCount = Math.max(1, humans.length);
+    const botCount = Math.max(0, totalP - humanCount);
+    const usedCols = new Set(humans.length ? humans.map((p) => p.color) : [this.myColor]);
+    const availCols = CREW_COLORS.filter((c) => !usedCols.has(c.id));
+    const slots = [];
+    for (let i = 0; i < botCount && i < availCols.length; i++) {
+      const col = availCols[i];
+      const defName = BOT_NAMES[i % BOT_NAMES.length];
+      const saved = (this.customBotNames[col.id] || "").trim();
+      slots.push({ color: col.id, hex: col.hex, name: saved || defName, defaultName: defName });
+    }
+    return slots;
+  }
+
+  _renderBotRenameGrid() {
+    const grid = $("bot-rename-grid");
+    if (!grid) return;
+    const isHost = !this.state || this.state.host_id === this.state.you_id;
+    const slots = this._getBotSlots();
+    grid.innerHTML = "";
+    for (const s of slots) {
+      const item = document.createElement("div");
+      item.className = "bot-rename-item";
+      const dot = document.createElement("span");
+      dot.className = "seat-dot";
+      dot.style.background = s.hex;
+      dot.title = tColor(s.color, s.color);
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.maxLength = 14;
+      inp.value = s.name;
+      inp.placeholder = s.defaultName;
+      inp.disabled = !isHost;
+      inp.dataset.botColor = s.color;
+      inp.addEventListener("input", () => {
+        const v = inp.value.trim();
+        this.customBotNames[s.color] = v;
+        try { localStorage.setItem("au_bot_names", JSON.stringify(this.customBotNames)); } catch (_) {}
+        this._populateImpostorPickers(this.state?.players || []);
+        if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
+          this._send({ action: "configure", ...this._collectConfig() });
+        }
+      });
+      item.appendChild(dot);
+      item.appendChild(inp);
+      grid.appendChild(item);
     }
   }
 
@@ -357,8 +465,13 @@ class AmongUsApp {
         this.myColor = c.id;
         localStorage.setItem("au_color", c.id);
         this._renderColorPicker();
+        this._renderBotRenameGrid();
+        this._populateImpostorPickers(this.state?.players || []);
         if (this.state && this.state.phase === "lobby") {
           this._send({ action: "set_color", color: c.id });
+          if (this.state.host_id === this.state.you_id) {
+            this._send({ action: "configure", ...this._collectConfig() });
+          }
         }
       });
       el.appendChild(b);
@@ -385,7 +498,9 @@ class AmongUsApp {
       for (const p of players) {
         if (!p.is_bot) add(p.id, t("optForcePlayer", p.name));
       }
-      for (const bn of BOT_NAMES) {
+      const activeBots = this._getBotSlots().map((s) => s.name);
+      const botList = activeBots.length ? activeBots : BOT_NAMES;
+      for (const bn of botList) {
         add(`bot:${bn}`, t("optForceBot", bn));
       }
       sel.value = curVal;
@@ -423,6 +538,7 @@ class AmongUsApp {
       confirm_ejects: $("cfg-confirm-ejects").checked,
       visual_tasks: $("cfg-visual-tasks").checked,
       lang: getLang(),
+      bot_roster: this._getBotSlots().map((s) => ({ color: s.color, name: s.name })),
     };
   }
 
@@ -478,6 +594,12 @@ class AmongUsApp {
       $(id).disabled = !isHost || (id === "cfg-imp-pick-2" && Number(c.impostor_count ?? 1) < 2);
     }
     this._renderColorPicker();
+    if (Array.isArray(c.bot_roster) && c.bot_roster.length && !isHost) {
+      for (const item of c.bot_roster) {
+        if (item.color && item.name) this.customBotNames[item.color] = item.name;
+      }
+    }
+    this._renderBotRenameGrid();
   }
 
   _wireUI() {
@@ -501,16 +623,75 @@ class AmongUsApp {
 
     const toggleMute = () => {
       sfx.muted = !sfx.muted;
-      $("btn-mute-lobby").textContent = sfx.muted ? t("soundOff") : t("soundOn");
-      $("btn-mute-hud").textContent = sfx.muted ? "🔇" : "🔊";
+      if ($("btn-mute-lobby")) $("btn-mute-lobby").textContent = sfx.muted ? t("soundOff") : t("soundOn");
+      if ($("btn-mute-hud")) $("btn-mute-hud").textContent = sfx.muted ? t("soundOff") : t("soundOn");
     };
     $("btn-mute-lobby").addEventListener("click", toggleMute);
     $("btn-mute-hud").addEventListener("click", toggleMute);
+
+    const toggleTts = () => {
+      this.ttsEnabled = !this.ttsEnabled;
+      localStorage.setItem("au_tts", this.ttsEnabled ? "1" : "0");
+      if (!this.ttsEnabled) this._stopTts();
+      this._syncTtsButtons();
+    };
+    for (const id of ["btn-tts-lobby", "btn-tts-hud", "btn-tts-meeting"]) {
+      if ($(id)) $(id).addEventListener("click", toggleTts);
+    }
+
+    // Authentic Left-Edge Collapsible "Tasks" Tab + Top-Right Settings Gear Popover!
+    if ($("btn-tasks-tab")) {
+      $("btn-tasks-tab").addEventListener("click", () => {
+        $("au-tasks-drawer")?.classList.toggle("collapsed");
+        sfx.click();
+      });
+    }
+    if ($("btn-hud-settings")) {
+      $("btn-hud-settings").addEventListener("click", () => {
+        $("hud-settings-pop")?.classList.toggle("hidden");
+        sfx.click();
+      });
+    }
+    if ($("btn-toggle-radar")) {
+      $("btn-toggle-radar").addEventListener("click", () => {
+        $("hud-minimap-wrap")?.classList.toggle("hidden");
+        sfx.click();
+      });
+    }
+
+    // Pre-Match Bot Color Renamer Quick Buttons ("Use Colors" / "Reset")
+    if ($("btn-bots-use-colors")) {
+      $("btn-bots-use-colors").addEventListener("click", () => {
+        const lang = getLang();
+        for (const c of CREW_COLORS) {
+          this.customBotNames[c.id] = lang === "zh" ? tColor(c.id, c.name) : c.name;
+        }
+        try { localStorage.setItem("au_bot_names", JSON.stringify(this.customBotNames)); } catch (_) {}
+        this._renderBotRenameGrid();
+        this._populateImpostorPickers(this.state?.players || []);
+        if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
+          this._send({ action: "configure", ...this._collectConfig() });
+        }
+      });
+    }
+    if ($("btn-bots-reset")) {
+      $("btn-bots-reset").addEventListener("click", () => {
+        this.customBotNames = {};
+        try { localStorage.removeItem("au_bot_names"); } catch (_) {}
+        this._renderBotRenameGrid();
+        this._populateImpostorPickers(this.state?.players || []);
+        if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
+          this._send({ action: "configure", ...this._collectConfig() });
+        }
+      });
+    }
 
     // Live slider labels + sync to server when inside lobby
     const pushCfg = () => {
       $("lbl-total-p").textContent = $("cfg-total-p").value;
       $("lbl-imp-cnt").textContent = $("cfg-imp-cnt").value;
+      this._renderBotRenameGrid();
+      this._populateImpostorPickers(this.state?.players || []);
       const twoImps = Number($("cfg-imp-cnt").value) >= 2;
       const isHost = !this.state || this.state.host_id === this.state.you_id;
       $("cfg-imp-pick-2").disabled = !isHost || !twoImps;
@@ -1012,6 +1193,7 @@ class AmongUsApp {
     $("map-modal").classList.add("hidden");
     $("cams-modal").classList.add("hidden");
     $("shift-modal").classList.add("hidden");
+    if ($("hud-settings-pop")) $("hud-settings-pop").classList.add("hidden");
   }
 
   // ==================== MEETINGS, ROLE INTRO, EJECTION & VICTORY ====================
@@ -1103,21 +1285,56 @@ class AmongUsApp {
     $("btn-confirm-vote").classList.toggle("hidden", !canVote || !this.selectedVote);
     $("chat-input").disabled = !st.you_alive && false;
 
-    // Render Live Bot & Human Chat!
+    // Render Live Bot & Human Chat (STRICT SINGLE-LANGUAGE EN / 中文 + LIVE TTS + TYPING INDICATOR!)
     const chat = m.chat || [];
-    if (chat.length !== this.lastChatCount) {
-      if (chat.length > this.lastChatCount) sfx.chat();
+    const lang = getLang();
+    const resolveMsgText = (c) => {
+      if (lang === "zh") return c.text_zh || translateChatText(c.text, "zh");
+      return c.text_en || translateChatText(c.text, "en");
+    };
+    const digest = `${lang}|` + chat.map((c) => `${c.id}:${resolveMsgText(c)}`).join("||");
+    if (digest !== this.lastChatDigest) {
+      const hadMore = chat.length > this.lastChatCount && this.lastChatCount >= 0;
+      if (hadMore) sfx.chat();
       this.lastChatCount = chat.length;
+      this.lastChatDigest = digest;
       const log = $("chat-log");
       log.innerHTML = "";
       for (const c of chat) {
+        const displayTxt = resolveMsgText(c);
         const div = document.createElement("div");
         div.className = "chat-msg";
         div.style.borderLeftColor = COLOR_HEX[c.color] || "#64748b";
-        div.innerHTML = `<div class="cm-name" style="color:${COLOR_HEX[c.color] || "#f8fafc"}">${c.sender_name}${!c.alive ? t("ghostTag") : ""}</div><div>${translateChatText(c.text)}</div>`;
+        const nameDiv = document.createElement("div");
+        nameDiv.className = "cm-name";
+        nameDiv.style.color = COLOR_HEX[c.color] || "#f8fafc";
+        nameDiv.textContent = `${c.sender_name}${!c.alive ? t("ghostTag") : ""}`;
+        const bodyDiv = document.createElement("div");
+        bodyDiv.textContent = displayTxt;
+        div.appendChild(nameDiv);
+        div.appendChild(bodyDiv);
         log.appendChild(div);
+        // Speak newly arrived messages aloud when TTS is enabled!
+        if (c.id && !this.spokenChatIds.has(c.id)) {
+          this.spokenChatIds.add(c.id);
+          if (hadMore) this._speakChatMsg(c.sender_name, c.color, displayTxt);
+        }
       }
       log.scrollTop = log.scrollHeight;
+    }
+    this._updateTypingIndicator();
+  }
+
+  _updateTypingIndicator() {
+    const bar = $("chat-typing-bar");
+    if (!bar) return;
+    const tb = this.state?.meeting?.typing_bot;
+    if (tb && tb.name) {
+      bar.classList.remove("hidden");
+      bar.textContent = t("typingMsg", tb.name);
+      bar.style.color = COLOR_HEX[tb.color] || "#94a3b8";
+    } else {
+      bar.classList.add("hidden");
     }
   }
 
@@ -1219,18 +1436,19 @@ class AmongUsApp {
     return true;
   }
 
-  _getCurrentLocationText() {
-    if (!this.mapData) return `📍 ${tRoom("THE SKELD")}`;
+  _getCurrentLocationText(shortOnly = false) {
+    if (!this.mapData) return tRoom("THE SKELD");
     for (let i = 0; i < this.mapData.zones.length; i++) {
       const z = this.mapData.zones[i];
       if (this.local.x >= z.x && this.local.x <= z.x + z.w && this.local.y >= z.y && this.local.y <= z.y + z.h) {
+        const placeName = tRoom(z.name || z.room);
+        if (shortOnly) return placeName;
         const isHall = z.style === "hall" || i >= 14;
         const kindTag = isHall ? t("locHallTag") : t("locRoomTag");
-        const placeName = tRoom(z.name || z.room).toUpperCase();
-        return `📍 ${kindTag} · ${placeName}`;
+        return `${kindTag} · ${placeName.toUpperCase()}`;
       }
     }
-    return `📍 ${t("locHallTag")} · ${tRoom("CORRIDOR")}`;
+    return shortOnly ? tRoom("CORRIDOR") : `${t("locHallTag")} · ${tRoom("CORRIDOR")}`;
   }
 
   _updateHUD(now) {
@@ -1240,10 +1458,9 @@ class AmongUsApp {
     const pct = Math.round(((st.task_done || 0) / Math.max(1, st.task_total || 1)) * 100);
     $("hud-task-pct").textContent = `${pct}%`;
     $("hud-task-fill").style.width = `${pct}%`;
-    const locTxt = this._getCurrentLocationText();
-    $("hud-room-pill").textContent = locTxt;
+    $("hud-room-pill").textContent = this._getCurrentLocationText(true);
     const miniLoc = $("hud-mini-loc");
-    if (miniLoc) miniLoc.textContent = locTxt;
+    if (miniLoc) miniLoc.textContent = this._getCurrentLocationText(false);
 
     const sabEl = $("hud-sab-banner");
     if (st.sabotage) {
@@ -1269,13 +1486,14 @@ class AmongUsApp {
 
     // Action button availability!
     const useT = this._findNearestUseTarget();
+    const isImp = st.you_role === "impostor" && st.you_alive;
+    $("btn-act-use").classList.toggle("hidden", isImp && !useT);
     $("btn-act-use").disabled = !useT;
-    $("lbl-act-use").textContent = useT ? useT.label.slice(0, 12) : t("actUse");
+    $("lbl-act-use").textContent = useT ? useT.label.slice(0, 10) : t("actUse");
 
     const canReport = st.you_alive && !st.you_in_vent && (st.bodies || []).some((b) => Math.hypot(b.x - this.local.x, b.y - this.local.y) < 175);
     $("btn-act-report").disabled = !canReport;
 
-    const isImp = st.you_role === "impostor" && st.you_alive;
     $("btn-act-kill").classList.toggle("hidden", !isImp);
     $("btn-act-vent").classList.toggle("hidden", !isImp);
     $("btn-act-sab").classList.toggle("hidden", !isImp);
