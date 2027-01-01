@@ -383,9 +383,10 @@ def notify_bots_of_event(room_obj: Any, actor: Any, kind: str, x: float, y: floa
             continue
         if bot.role == "impostor" and actor.role == "impostor":
             continue
-        vis_r = (98.0 if lights_out else 245.0) * room_obj.config.get("crew_vision", 1.10)
+        vis_r = (135.0 if lights_out else 340.0) * room_obj.config.get("crew_vision", 1.10)
         d = math.hypot(x - bot.x, y - bot.y)
-        saw_direct = d <= vis_r and has_line_of_sight(bot.x, bot.y, x, y, closed)
+        same_room = (not lights_out) and get_room_at(bot.x, bot.y) == ev_room and d <= 420.0
+        saw_direct = (d <= vis_r or same_room) and has_line_of_sight(bot.x, bot.y, x, y, closed)
         saw_cam = False
         if not saw_direct and bot.watching_cams:
             for cam in SECURITY_CAMS:
@@ -937,6 +938,33 @@ def init_bots_for_meeting(room_obj: Any, now: float):
     # Automatic Process-of-Elimination Check right at meeting start!
     _run_auto_elimination_deduction(room_obj, now)
 
+    # GUARANTEE: If a bot reported the body (or called emergency), THEY ALWAYS TYPE FIRST!
+    # Assigned priority=3 (uninterruptible) so even if a player immediately types "where",
+    # the reporter's opening callout (including eyewitness kills!) is NEVER cancelled or dropped!
+    rep_bot = room_obj.get_player(reporter_id)
+    if rep_bot and rep_bot.is_bot and rep_bot.alive:
+        rep_line = _compose_bot_remark(room_obj, rep_bot, now)
+        rep_bot.brain.spoke_count = 1
+        rep_bot.brain.next_speak_at = now + random.uniform(14.0, 22.0)
+        if rep_line:
+            rep_dur = _typing_duration_50wpm(rep_line, is_direct=False)
+            m["typing_lock"] = {
+                "bot_id": rep_bot.id,
+                "bot_name": rep_bot.name,
+                "color": rep_bot.color,
+                "started_at": now,
+                "ready_at": now + rep_dur,
+                "text": rep_line,
+                "priority": 3,
+            }
+            # Ensure every other bot waits until AFTER the reporter finishes speaking!
+            for idx, other in enumerate(living):
+                if other.is_bot and other.id != rep_bot.id:
+                    other.brain.next_speak_at = max(
+                        other.brain.next_speak_at,
+                        now + rep_dur + random.uniform(1.5, 3.2) + idx * 1.1,
+                    )
+
 
 def _run_auto_elimination_deduction(room_obj: Any, now: float):
     """Deduce the ONLY remaining suspect when shapeshifter/alibi math narrows living players down!"""
@@ -1131,7 +1159,10 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
         if crime:
             cn, cr = crime.perceived_name.lower(), _short_room(crime.room)
             via = " on cams" if "cams" in crime.extra else ""
+            b.meeting_vote_pledge = crime.perceived_id
+            b.meeting_vouched_pids.discard(crime.perceived_id)
             m["last_accuser_by_target"][crime.perceived_id] = (bot.id, b.sus_reasons.get(crime.perceived_id, f"saw {cn} in {cr}"))
+            m["active_push"] = {"target_id": crime.perceived_id, "target_name": cn, "by_id": bot.id, "by_name": bot.name.lower(), "reason": b.sus_reasons.get(crime.perceived_id, f"saw {cn} {crime.kind} in {cr}")}
             if crime.kind == "kill":
                 return _pick_fresh(m, [
                     f"its {cn}!! literally watched {cn} kill in {cr}{via}",
@@ -1178,7 +1209,10 @@ def _compose_bot_remark(room_obj: Any, bot: Any, now: float) -> str | None:
         if crime:
             cn, cr = crime.perceived_name.lower(), _short_room(crime.room)
             via = " on cams" if "cams" in crime.extra else ""
+            b.meeting_vote_pledge = crime.perceived_id
+            b.meeting_vouched_pids.discard(crime.perceived_id)
             m["last_accuser_by_target"][crime.perceived_id] = (bot.id, b.sus_reasons.get(crime.perceived_id, f"saw {cn} in {cr}"))
+            m["active_push"] = {"target_id": crime.perceived_id, "target_name": cn, "by_id": bot.id, "by_name": bot.name.lower(), "reason": b.sus_reasons.get(crime.perceived_id, f"saw {cn} {crime.kind} in {cr}")}
             if crime.kind == "kill":
                 return _pick_fresh(m, [f"bro its {cn} i literally watched them kill in {cr}{via}", f"100% {cn}, saw them drop a body in {cr}{via}"])
             if crime.kind == "vent":
@@ -1317,7 +1351,10 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
         if crime:
             cn, cr = crime.perceived_name, _zh_room(crime.room)
             via = "监控里看到" if "cams" in crime.extra else "亲眼看到"
+            b.meeting_vote_pledge = crime.perceived_id
+            b.meeting_vouched_pids.discard(crime.perceived_id)
             m["last_accuser_by_target"][crime.perceived_id] = (bot.id, b.sus_reasons.get(crime.perceived_id, f"在{cr}看到你"))
+            m["active_push"] = {"target_id": crime.perceived_id, "target_name": cn, "by_id": bot.id, "by_name": bot.name, "reason": b.sus_reasons.get(crime.perceived_id, f"看到{cn}在{cr}动手")}
             if crime.kind == "kill":
                 return _pick_fresh(m, [f"实锤{cn}！我{via}他在{cr}刀人，直接投{cn}", f"别犹豫了就是{cn}，刚{via}他在{cr}动手"])
             if crime.kind == "vent":
@@ -1691,6 +1728,9 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
     # instead of blurting out 1-2 unrelated spontaneous lines before answering!
     lock = m.get("typing_lock")
     if lock and lock.get("priority", 0) == 0:
+        preempted = room_obj.get_player(lock["bot_id"])
+        if preempted and preempted.brain:
+            preempted.brain.spoke_count = max(0, preempted.brain.spoke_count - 1)
         m["typing_lock"] = None
     m["chat_quiet_until"] = now + 0.35
     for t in targets:
