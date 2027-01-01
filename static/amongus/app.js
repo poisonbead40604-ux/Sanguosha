@@ -519,12 +519,16 @@ class AmongUsApp {
     }
   }
 
-  _populateImpostorPickers(players = []) {
+  _populateImpostorPickers(players = [], fromServer = false) {
     const pick1 = $("cfg-imp-pick");
     const pick2 = $("cfg-imp-pick-2");
     if (!pick1 || !pick2) return;
-    const prev1 = this.state?.config?.impostor_pick || pick1.value || "random";
-    const prev2 = this.state?.config?.impostor_pick_2 || pick2.value || "random";
+    const prev1 = fromServer
+      ? (this.state?.config?.impostor_pick || pick1.value || "random")
+      : (pick1.value || this.state?.config?.impostor_pick || "random");
+    const prev2 = fromServer
+      ? (this.state?.config?.impostor_pick_2 || pick2.value || "random")
+      : (pick2.value || this.state?.config?.impostor_pick_2 || "random");
 
     const fillSel = (sel, allowCrew, curVal) => {
       sel.innerHTML = "";
@@ -613,7 +617,7 @@ class AmongUsApp {
     const c = st.config || {};
     $("cfg-total-p").value = c.total_players ?? 8; $("lbl-total-p").textContent = c.total_players ?? 8;
     $("cfg-imp-cnt").value = String(c.impostor_count ?? 1); $("lbl-imp-cnt").textContent = c.impostor_count ?? 1;
-    this._populateImpostorPickers(st.players || []);
+    this._populateImpostorPickers(st.players || [], true);
     $("cfg-bot-intel").value = c.bot_intelligence || "smart";
     const cv = Number(c.crew_vision ?? 1.10);
     const iv = Number(c.impostor_vision ?? 1.35);
@@ -724,11 +728,14 @@ class AmongUsApp {
     }
 
     // Live slider labels + sync to server when inside lobby
-    const pushCfg = () => {
+    const pushCfg = (ev) => {
+      const srcId = ev?.target?.id || "";
       $("lbl-total-p").textContent = $("cfg-total-p").value;
       $("lbl-imp-cnt").textContent = $("cfg-imp-cnt").value;
-      this._renderBotRenameGrid();
-      this._populateImpostorPickers(this.state?.players || []);
+      if (srcId === "cfg-total-p") {
+        this._renderBotRenameGrid();
+        this._populateImpostorPickers(this.state?.players || [], false);
+      }
       const twoImps = Number($("cfg-imp-cnt").value) >= 2;
       const isHost = !this.state || this.state.host_id === this.state.you_id;
       $("cfg-imp-pick-2").disabled = !isHost || !twoImps;
@@ -743,7 +750,9 @@ class AmongUsApp {
       $("lbl-disc").textContent = `${$("cfg-disc").value}s`;
       $("lbl-vote").textContent = `${$("cfg-vote").value}s`;
       if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
-        this._send({ action: "configure", ...this._collectConfig() });
+        const cfg = this._collectConfig();
+        if (this.state.config) Object.assign(this.state.config, cfg);
+        this._send({ action: "configure", ...cfg });
       }
     };
     for (const id of ["cfg-total-p", "cfg-imp-cnt", "cfg-imp-pick", "cfg-imp-pick-2", "cfg-bot-intel", "cfg-crew-vis", "cfg-imp-vis", "cfg-kill-cd", "cfg-kill-dist", "cfg-speed", "cfg-tasks", "cfg-sh-dur", "cfg-sh-cd", "cfg-disc", "cfg-vote", "cfg-shapeshifter", "cfg-confirm-ejects", "cfg-visual-tasks"]) {
