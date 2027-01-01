@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/amongus.css?v=au6" />
+  <link rel="stylesheet" href="/static/amongus.css?v=au7" />
 </head>
 <body>
   <!-- Fullscreen 2.5D Skeld Canvas -->
@@ -372,17 +372,15 @@
     </div>
   </div>
 
-  <!-- ================= FULL SKELD MAP / SABOTAGE / ADMIN RADAR MODAL ================= -->
-  <div id="map-modal" class="au-modal-bg hidden" style="z-index:48;">
-    <div class="au-modal wide">
-      <div class="au-modal-head">
-        <span id="map-modal-title">🗺️ THE SKELD — SHIP MAP</span>
-        <button id="btn-close-map" type="button" class="au-btn sm" data-i18n="closeMapBtn">✕ Close [Tab]</button>
-      </div>
-      <div class="au-modal-body">
-        <canvas id="skeld-map-canvas" class="skeld-map-canvas" width="960" height="568"></canvas>
-        <div id="sabotage-controls" class="sab-btn-grid hidden"></div>
-      </div>
+  <!-- ================= TRANSPARENT 1:1 AMONG US BLUEPRINT MAP / SABOTAGE / ADMIN OVERLAY ================= -->
+  <div id="map-modal" class="au-map-overlay hidden" style="z-index:48;">
+    <div class="au-map-stage">
+      <button id="btn-close-map" type="button" class="au-map-close-circle" title="Close [Tab / Esc]">✕</button>
+      <div id="map-modal-title" class="au-map-float-title hidden"></div>
+      <canvas id="skeld-map-canvas" class="skeld-map-canvas transparent-bp" width="1060" height="626"></canvas>
+      <div id="sabotage-controls" class="sab-float-hint hidden"></div>
+      <!-- 2-Option Room Action Popover (Electrical / Reactor / O2: Close Doors vs Sabotage!) -->
+      <div id="sab-room-choice" class="sab-room-choice hidden"></div>
     </div>
   </div>
 
@@ -464,6 +462,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/amongus/app.js?v=au6"></script>
+  <script type="module" src="/static/amongus/app.js?v=au7"></script>
 </body>
 </html>

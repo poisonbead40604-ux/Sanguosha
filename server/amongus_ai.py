@@ -828,7 +828,7 @@ def init_bots_for_meeting(room_obj: Any, now: float):
     m["elim_suspect_id"] = None       # pid deduced by strict process-of-elimination!
     m["active_push"] = None           # {"target_id", "target_name", "by_id", "by_name", "reason"}
     m["typing_lock"] = None           # {"bot_id", "bot_name", "color", "started_at", "ready_at", "text", "priority"}
-    m["chat_quiet_until"] = now + 2.4 # Global turn-taking breathing pause between messages!
+    m["chat_quiet_until"] = now + 1.1 # Natural human reading pause between messages!
 
     body_room = m.get("body_room")
     reporter_id = m.get("reporter_id")
@@ -925,13 +925,13 @@ def init_bots_for_meeting(room_obj: Any, now: float):
                 if other.role == "impostor" and other.id in b.suspicion:
                     b.suspicion[other.id] = -120.0
 
-        # True human-paced, staggered, low-spam turn timing!
+        # Natural, lively human-paced turn timing (50-70 WPM, zero spam!)
         if bot.id == reporter_id:
-            b.next_speak_at = now + random.uniform(2.6, 4.4)
+            b.next_speak_at = now + random.uniform(1.4, 2.5)
         else:
-            b.next_speak_at = now + random.uniform(6.0, 12.5) + idx * 2.6
+            b.next_speak_at = now + random.uniform(2.8, 6.2) + idx * 1.4
 
-        vote_delay = random.uniform(8.0, min(22.0, room_obj.config.get("voting_time", 45) * 0.55))
+        vote_delay = random.uniform(6.5, min(20.0, room_obj.config.get("voting_time", 45) * 0.50))
         b.vote_at = m["voting_starts_at"] + vote_delay
 
     # Automatic Process-of-Elimination Check right at meeting start!
@@ -975,12 +975,16 @@ def _run_auto_elimination_deduction(room_obj: Any, now: float):
                     m["elim_suspect_id"] = u.id
 
 
-def _typing_duration_50wpm(text: str) -> float:
-    """Authentic ~50 WPM human typing speed (~4.17 chars/sec) + reading/thinking pause!"""
-    # Chinese characters carry ~2.5x semantic density per character compared to Latin letters
-    eff_chars = sum(2.3 if has_cjk(ch) else 1.0 for ch in (text or ""))
-    # 50 WPM = ~250 chars/min = ~4.17 chars/sec -> plus 1.2..2.2s thinking pause, capped cleanly at 13.5s
-    return max(2.8, min(13.5, (eff_chars / 4.2) + random.uniform(1.2, 2.2)))
+def _typing_duration_50wpm(text: str, is_direct: bool = False) -> float:
+    """Authentic human typing speed: ~70 WPM general, ~50-70 WPM for direct replies (never instant, never sluggish!)."""
+    eff_chars = sum(2.1 if has_cjk(ch) else 1.0 for ch in (text or ""))
+    if is_direct:
+        # 50-70 WPM = ~4.2 to 5.83 chars/sec + quick human reading beat (0.55..1.05s)
+        cps = random.uniform(4.4, 5.9)
+        return max(1.7, min(7.2, (eff_chars / cps) + random.uniform(0.55, 1.05)))
+    # General chat: ~70 WPM (~5.83 chars/sec) + brief pause (0.45..0.90s)
+    cps = random.uniform(5.5, 6.4)
+    return max(1.4, min(6.4, (eff_chars / cps) + random.uniform(0.45, 0.90)))
 
 
 def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
@@ -990,7 +994,7 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
     living_bots = [p for p in room_obj.players if p.alive and p.is_bot]
     changed = False
 
-    # 1. GLOBAL TURN-TAKING TYPING LOCK: only ONE bot types at a time at ~50 WPM!
+    # 1. GLOBAL TURN-TAKING TYPING LOCK: only ONE bot types at a time at ~50-70 WPM!
     lock = m.get("typing_lock")
     if lock:
         typer = room_obj.get_player(lock["bot_id"])
@@ -1001,16 +1005,16 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
             msg_txt = lock["text"]
             m["typing_lock"] = None
             # Natural human reading pause before the NEXT bot starts typing!
-            m["chat_quiet_until"] = now + random.uniform(1.5, 2.8)
+            m["chat_quiet_until"] = now + random.uniform(0.65, 1.25)
             room_obj.post_chat(typer, msg_txt, from_ai=True)
             if lock.get("priority", 0) >= 2:
                 # Direct answers push back spontaneous chatter so bots don't double-text!
-                typer.brain.next_speak_at = max(typer.brain.next_speak_at, now + random.uniform(14.0, 22.0))
+                typer.brain.next_speak_at = max(typer.brain.next_speak_at, now + random.uniform(12.0, 18.0))
             changed = True
             lock = None
 
     # 2. If nobody is currently typing AND the post-message reading pause elapsed, pick the NEXT speaker!
-    if lock is None and now >= m.get("chat_quiet_until", 0.0) and now < m["ends_at"] - 2.0:
+    if lock is None and now >= m.get("chat_quiet_until", 0.0) and now < m["ends_at"] - 1.8:
         # 2a. Direct replies to humans (priority >= 2) ALWAYS go first!
         best_reply = None  # (priority_neg, queued_at, bot, item)
         for bot in living_bots:
@@ -1022,7 +1026,7 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
         if best_reply is not None:
             _, _, rbot, item = best_reply
             rbot.brain.pending_replies.pop(0)
-            dur = _typing_duration_50wpm(item[1])
+            dur = _typing_duration_50wpm(item[1], is_direct=(item[2] >= 2))
             m["typing_lock"] = {
                 "bot_id": rbot.id,
                 "bot_name": rbot.name,
@@ -1044,9 +1048,9 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
                 sbot = ready_spont[0]
                 line = _compose_bot_remark(room_obj, sbot, now)
                 sbot.brain.spoke_count += 1
-                sbot.brain.next_speak_at = now + random.uniform(16.0, 26.0)
+                sbot.brain.next_speak_at = now + random.uniform(11.0, 18.0)
                 if line:
-                    dur = _typing_duration_50wpm(line)
+                    dur = _typing_duration_50wpm(line, is_direct=False)
                     m["typing_lock"] = {
                         "bot_id": sbot.id,
                         "bot_name": sbot.name,
@@ -1688,7 +1692,7 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
     lock = m.get("typing_lock")
     if lock and lock.get("priority", 0) == 0:
         m["typing_lock"] = None
-    m["chat_quiet_until"] = now + 0.65
+    m["chat_quiet_until"] = now + 0.35
     for t in targets:
         if t.is_bot and t.alive:
             t.brain.pending_replies = [item for item in t.brain.pending_replies if item[2] >= 2]

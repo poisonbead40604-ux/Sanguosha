@@ -821,35 +821,83 @@ class AmongUsApp {
     if ($("btn-meeting-map")) $("btn-meeting-map").addEventListener("click", () => this._toggleMapModal("meeting_map"));
     $("btn-act-sab").addEventListener("click", () => this._toggleMapModal("sab_map"));
 
-    // Click DIRECTLY on rooms/icons on the Skeld Sabotage Map to slam ANY room's doors or trigger Reactor/O2/Lights!
+    // Click DIRECTLY on rooms on the Transparent Sabotage Blueprint!
+    // - Clicking Electrical, Reactor, or O2 opens the crisp 2-option menu (Close Doors vs Sabotage Lights/Reactor/O2)!
+    // - Clicking any of the other 11 rooms (or any [✕] icon) immediately closes that room's doors!
+    const SAB_DUAL_ROOMS = {
+      Electrical: { sab: "lights",  ico: "⚡", en: "Sabotage Lights",  zh: "破坏照明 (停电)" },
+      Reactor:    { sab: "reactor", ico: "☢️", en: "Sabotage Reactor", zh: "破坏反应堆" },
+      O2:         { sab: "o2",      ico: "💨", en: "Sabotage O2",      zh: "破坏氧气" },
+    };
+    this._openSabRoomChoice = (roomName, stageX, stageY) => {
+      const pop = $("sab-room-choice");
+      if (!pop || !this.state) return;
+      const spec = SAB_DUAL_ROOMS[roomName];
+      if (!spec) return;
+      const lang = getLang();
+      const dcd = Math.ceil((this.state.door_cds || {})[roomName] || 0);
+      const sabActive = Boolean(this.state.sabotage);
+      const scd = Math.ceil(this.state.sabotage_cd || 0);
+      const doorLbl = lang === "zh" ? "🚪 关闭房门" : "🚪 Close Doors";
+      const sabLbl = `${spec.ico} ${lang === "zh" ? spec.zh : spec.en}`;
+      pop.innerHTML = `
+        <div class="sab-rc-head">
+          <span>${tRoom(roomName).toUpperCase()}</span>
+          <button type="button" class="sab-rc-x" id="btn-sab-rc-close">✕</button>
+        </div>
+        <button type="button" class="sab-rc-btn door" id="btn-sab-rc-door" ${dcd > 0 ? "disabled" : ""}>
+          <span>${doorLbl}</span>
+          <span>${dcd > 0 ? `${dcd}s` : ""}</span>
+        </button>
+        <button type="button" class="sab-rc-btn sab" id="btn-sab-rc-main" ${(sabActive || scd > 0) ? "disabled" : ""}>
+          <span>${sabLbl}</span>
+          <span>${sabActive ? (lang === "zh" ? "进行中" : "ACTIVE") : (scd > 0 ? `${scd}s` : "")}</span>
+        </button>`;
+      const stage = pop.parentElement;
+      const sw = stage ? stage.clientWidth : 900;
+      const sh = stage ? stage.clientHeight : 560;
+      const px = Math.max(12, Math.min(sw - 235, stageX - 105));
+      const py = Math.max(12, Math.min(sh - 135, stageY - 60));
+      pop.style.left = `${px}px`;
+      pop.style.top = `${py}px`;
+      pop.classList.remove("hidden");
+      $("btn-sab-rc-close").addEventListener("click", () => pop.classList.add("hidden"));
+      $("btn-sab-rc-door").addEventListener("click", () => {
+        if (((this.state?.door_cds || {})[roomName] || 0) <= 0) {
+          this._send({ action: "close_doors", room: roomName });
+          sfx.door();
+        }
+        pop.classList.add("hidden");
+      });
+      $("btn-sab-rc-main").addEventListener("click", () => {
+        if (this.state && !this.state.sabotage && (this.state.sabotage_cd || 0) <= 0) {
+          this._send({ action: "sabotage", kind: spec.sab });
+          this._closeAllModals();
+        }
+        pop.classList.add("hidden");
+      });
+    };
+
     $("skeld-map-canvas").addEventListener("click", (e) => {
       if (this.activeModal !== "sab_map" || this.state?.you_role !== "impostor" || !this.mapData) return;
+      const pop = $("sab-room-choice");
       const c = e.currentTarget, rect = c.getBoundingClientRect();
+      const stageRect = c.parentElement ? c.parentElement.getBoundingClientRect() : rect;
+      const stageX = e.clientX - stageRect.left;
+      const stageY = e.clientY - stageRect.top;
       const cx = (e.clientX - rect.left) * (c.width / rect.width);
       const cy = (e.clientY - rect.top) * (c.height / rect.height);
-
-      // 1. Check direct circular icon clicks first (Reactor / O2 / Lights / Room Door [X]!)
-      for (const hb of this._sabMapHitboxes || []) {
-        if (Math.hypot(cx - hb.x, cy - hb.y) <= hb.r) {
-          if (hb.kind === "sab") {
-            if (!this.state.sabotage && (this.state.sabotage_cd || 0) <= 0) {
-              this._send({ action: "sabotage", kind: hb.sab });
-              this._closeAllModals();
-            }
-          } else if (hb.kind === "door") {
-            if (((this.state.door_cds || {})[hb.room] || 0) <= 0) {
-              this._send({ action: "close_doors", room: hb.room });
-              sfx.door();
-            }
-          }
-          return;
-        }
-      }
-      // 2. Also allow clicking ANYWHERE inside any of the 14 room rectangles to immediately close its doors!
       const wx = (cx / c.width) * this.mapData.w;
       const wy = (cy / c.height) * this.mapData.h;
+
+      // 1. Check if clicked inside Electrical, Reactor, or O2 -> ALWAYS show the 2 options (Close Doors vs Sabotage)!
       for (const z of this.mapData.zones.slice(0, 14)) {
         if (wx >= z.x && wx <= z.x + z.w && wy >= z.y && wy <= z.y + z.h) {
+          if (SAB_DUAL_ROOMS[z.room]) {
+            this._openSabRoomChoice(z.room, stageX, stageY);
+            return;
+          }
+          if (pop) pop.classList.add("hidden");
           if ((this.mapData.door_rooms || {})[z.room] && ((this.state.door_cds || {})[z.room] || 0) <= 0) {
             this._send({ action: "close_doors", room: z.room });
             sfx.door();
@@ -857,6 +905,23 @@ class AmongUsApp {
           return;
         }
       }
+
+      // 2. Check circular icon hitboxes (for icons near room edges)
+      for (const hb of this._sabMapHitboxes || []) {
+        if (Math.hypot(cx - hb.x, cy - hb.y) <= hb.r) {
+          if (SAB_DUAL_ROOMS[hb.room]) {
+            this._openSabRoomChoice(hb.room, stageX, stageY);
+            return;
+          }
+          if (pop) pop.classList.add("hidden");
+          if (hb.kind === "door" && ((this.state.door_cds || {})[hb.room] || 0) <= 0) {
+            this._send({ action: "close_doors", room: hb.room });
+            sfx.door();
+          }
+          return;
+        }
+      }
+      if (pop) pop.classList.add("hidden");
     });
     $("btn-act-use").addEventListener("click", () => this._triggerUse());
     $("btn-act-report").addEventListener("click", () => this._send({ action: "report" }));
@@ -925,9 +990,14 @@ class AmongUsApp {
 
       if (e.code === "Tab") { e.preventDefault(); this._toggleMapModal("map"); return; }
       if (e.code === "KeyM" && this.state.you_role === "impostor") { e.preventDefault(); this._toggleMapModal("sab_map"); return; }
-      if (this.activeModal) return;
+
+      // ALLOW MOVING (WASD / Arrows) EVEN WHILE LOOKING AT THE MAP OR SABOTAGE OVERLAY!
+      const isMoveKey = ["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code);
+      const allowWalkModal = this.activeModal === "map" || this.activeModal === "sab_map";
+      if (this.activeModal && !(allowWalkModal && isMoveKey)) return;
 
       this.keys.add(e.code);
+      if (this.activeModal) return;
       if (!e.repeat) {
         if (e.code === "KeyE" || e.code === "Space") { e.preventDefault(); this._triggerUse(); }
         else if (e.code === "KeyR") { e.preventDefault(); this._send({ action: "report" }); }
@@ -1069,13 +1139,22 @@ class AmongUsApp {
     if (this.activeModal === mode) { this._closeAllModals(); return; }
     this._closeAllModals();
     this.activeModal = mode;
-    $("map-modal").classList.remove("hidden");
+    const modal = $("map-modal");
+    modal.classList.remove("hidden");
+    // Transparent over live gameplay (just like real Among Us!); subtly dimmed only during meetings/admin
+    modal.classList.toggle("dim-bg", mode === "meeting_map" || mode === "admin");
+
+    const titleEl = $("map-modal-title");
     const lang = getLang();
-    $("map-modal-title").textContent =
-      mode === "sab_map" ? t("mapTitleSab")
-      : mode === "admin" ? t("mapTitleAdmin")
-      : mode === "meeting_map" ? (lang === "zh" ? "🗺️ 骷髅飞船地图 — 你开会前最后所在位置" : "🗺️ THE SKELD — YOUR LAST LOCATION BEFORE MEETING")
-      : t("mapTitleNormal");
+    if (mode === "meeting_map" || mode === "admin") {
+      titleEl.classList.remove("hidden");
+      titleEl.textContent = mode === "admin"
+        ? t("mapTitleAdmin")
+        : (lang === "zh" ? "🗺️ 骷髅飞船地图 — 你开会前最后所在位置" : "🗺️ THE SKELD — YOUR LAST LOCATION BEFORE MEETING");
+    } else {
+      // Pure authentic transparent Among Us map/sabotage HUD (no bulky title bar!)
+      titleEl.classList.add("hidden");
+    }
 
     const sabBox = $("sabotage-controls");
     if (mode === "sab_map" && this.state?.you_role === "impostor") {
@@ -1092,123 +1171,197 @@ class AmongUsApp {
     const lang = getLang();
     box.innerHTML = `<div class="sab-map-hint">${
       lang === "zh"
-        ? "直接点击地图上任意房间或 [✕] 图标即可关门（全14个房间均可关门！）· 点击 ☢️反应堆 / 💨氧气 / ⚡电力 触发破坏"
-        : "Click ANY room or [✕] door icon right on the map to slam doors (ALL 14 rooms!) · Click ☢️ Reactor / 💨 O2 / ⚡ Lights icons directly on the map"
+        ? "边走边破坏！点击任意房间关门 · 点击【电力室 / 反应堆 / 氧气室】可选择关门或破坏"
+        : "Move freely while open! Click any room to close doors · Click Electrical / Reactor / O2 for Doors or Sabotage"
     }</div>`;
   }
 
   _drawSkeldMapOverlay() {
-    if (!this.mapData || !this.renderer.bakedMap) return;
+    if (!this.mapData) return;
     const c = $("skeld-map-canvas");
     const ctx = c.getContext("2d");
     const sx = c.width / this.mapData.w;
     const sy = c.height / this.mapData.h;
-    ctx.drawImage(this.renderer.bakedMap, 0, 0, c.width, c.height);
+    const isSab = this.activeModal === "sab_map";
 
-    // Big crisp Translated Room Names on full Skeld Map!
-    ctx.font = "900 13px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
+    // 100% TRANSPARENT REAL AMONG US BLUEPRINT CANVAS!
+    ctx.clearRect(0, 0, c.width, c.height);
+
+    const hallFill = isSab ? "rgba(252, 165, 165, 0.68)" : "rgba(196, 216, 255, 0.74)";
+    const roomFill = isSab ? "rgba(185, 28, 28, 0.80)" : "rgba(26, 74, 232, 0.80)";
+    const closedFill = "rgba(127, 29, 29, 0.92)";
+
+    const traceRoomShape = (z) => {
+      const x = z.x * sx, y = z.y * sy, w = z.w * sx, h = z.h * sy;
+      const chamferRooms = new Set(["Cafeteria", "Reactor", "Shields", "Weapons", "Navigation", "O2", "Security", "MedBay"]);
+      ctx.beginPath();
+      if (chamferRooms.has(z.room)) {
+        const ch = Math.min(w, h) * 0.16;
+        ctx.moveTo(x + ch, y);
+        ctx.lineTo(x + w - ch, y);
+        ctx.lineTo(x + w, y + ch);
+        ctx.lineTo(x + w, y + h - ch);
+        ctx.lineTo(x + w - ch, y + h);
+        ctx.lineTo(x + ch, y + h);
+        ctx.lineTo(x, y + h - ch);
+        ctx.lineTo(x, y + ch);
+        ctx.closePath();
+      } else {
+        ctx.rect(x, y, w, h);
+      }
+    };
+
+    // 1. Translucent Hallways with crisp white outer border
+    ctx.lineJoin = "round";
+    for (const z of this.mapData.zones.slice(14)) {
+      const x = z.x * sx, y = z.y * sy, w = z.w * sx, h = z.h * sy;
+      ctx.fillStyle = hallFill;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 3.2;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+    }
+
+    // 2. Translucent Royal-Blue (or Crimson Sabotage) Rooms with crisp white outlines!
+    for (const z of this.mapData.zones.slice(0, 14)) {
+      const isClosed = isSab && Boolean((this.state?.closed_doors || {})[z.room]);
+      traceRoomShape(z);
+      ctx.fillStyle = isClosed ? closedFill : roomFill;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+    }
+
+    // 3. Authentic Bold White Black-Outlined Room Labels (EXACT match to real Among Us!)
+    ctx.font = "900 17px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const z of this.mapData.zones.slice(0, 14)) {
       const rx = (z.x + z.w * 0.5) * sx;
       const ry = (z.y + z.h * 0.5) * sy;
       const rLbl = tRoom(z.name);
-      ctx.fillStyle = "rgba(5, 8, 16, 0.80)";
-      const tw = ctx.measureText(rLbl).width + 14;
-      ctx.fillRect(rx - tw * 0.5, ry - 26, tw, 18);
-      ctx.fillStyle = "#f8fafc";
-      ctx.fillText(rLbl, rx, ry - 17);
+      const labelY = isSab ? (ry - 16) : ry;
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 4.5;
+      ctx.strokeText(rLbl, rx, labelY);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(rLbl, rx, labelY);
 
       // Admin Map Live Crew Blobs!
       if (this.activeModal === "admin" && this.state?.admin_counts) {
         const cnt = this.state.admin_counts[z.room] || 0;
         if (cnt > 0) {
+          ctx.font = "900 15px 'JetBrains Mono', monospace";
+          ctx.strokeStyle = "#000"; ctx.lineWidth = 4;
+          ctx.strokeText(`👤 ×${cnt}`, rx, ry + 20);
           ctx.fillStyle = "#4ade80";
-          ctx.font = "900 13px 'JetBrains Mono', monospace";
-          ctx.fillText(`👤 ×${cnt}`, rx, ry + 8);
-          ctx.font = "900 13px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
+          ctx.fillText(`👤 ×${cnt}`, rx, ry + 20);
+          ctx.font = "900 17px 'Plus Jakarta Sans', 'Microsoft YaHei', sans-serif";
         }
       }
     }
 
-    // AUTHENTIC CLICKABLE SABOTAGE & DOOR [✕] ICONS DIRECTLY ON EVERY SINGLE ROOM!
+    // 4. SABOTAGE OVERLAY ICONS ON ROOMS (Door [✕] on all 14 rooms + Dual Badge on Electrical / Reactor / O2!)
     this._sabMapHitboxes = [];
-    if (this.activeModal === "sab_map" && this.state?.you_role === "impostor") {
+    if (isSab && this.state?.you_role === "impostor") {
       const st = this.state;
       const sabDisabled = Boolean(st.sabotage) || (st.sabotage_cd || 0) > 0;
       const sabCd = Math.ceil(st.sabotage_cd || 0);
+      const dualIcons = { Electrical: "⚡", Reactor: "☢️", O2: "💨" };
 
       const drawCircleBtn = (bx, by, r, bg, border, ico, cdNum, disabled) => {
         ctx.save();
-        ctx.globalAlpha = disabled ? 0.45 : 1.0;
+        ctx.globalAlpha = disabled ? 0.50 : 1.0;
         ctx.fillStyle = bg;
         ctx.strokeStyle = border;
         ctx.lineWidth = 3;
         ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         ctx.fillStyle = "#ffffff";
-        ctx.font = `900 ${Math.round(r * 0.95)}px 'Plus Jakarta Sans', sans-serif`;
+        ctx.font = `900 ${Math.round(r * 0.92)}px 'Plus Jakarta Sans', sans-serif`;
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillText(cdNum > 0 ? String(cdNum) : ico, bx, by + 1);
         ctx.restore();
       };
 
-      // 1. All 14 Room Clickable Door [✕] Buttons!
       for (const z of this.mapData.zones.slice(0, 14)) {
         if (!(this.mapData.door_rooms || {})[z.room]) continue;
-        const bx = (z.x + z.w * 0.5) * sx;
-        const by = (z.y + z.h * 0.5) * sy + 6;
+        const cx = (z.x + z.w * 0.5) * sx;
+        const cy = (z.y + z.h * 0.5) * sy + 12;
         const dcd = Math.ceil((st.door_cds || {})[z.room] || 0);
         const isClosed = Boolean((st.closed_doors || {})[z.room]);
-        drawCircleBtn(bx, by, 16, isClosed ? "#991b1b" : "#1e293b", isClosed ? "#fca5a5" : "#f87171", "✕", dcd, dcd > 0);
-        this._sabMapHitboxes.push({ kind: "door", room: z.room, x: bx, y: by, r: 22 });
-      }
-
-      // 2. Major Sabotage Icons Directly on Reactor, O2, and Electrical (offset cleanly from door [✕] icons)!
-      const sabPins = [
-        { sab: "reactor", ico: "☢️", wx: 370,  wy: 1620, bg: "#991b1b", bd: "#fca5a5" },
-        { sab: "o2",      ico: "💨", wx: 3340, wy: 1200, bg: "#991b1b", bd: "#fca5a5" },
-        { sab: "lights",  ico: "⚡", wx: 1920, wy: 1985, bg: "#b45309", bd: "#fde047" },
-      ];
-      for (const sp of sabPins) {
-        const bx = sp.wx * sx, by = sp.wy * sy;
-        drawCircleBtn(bx, by, 21, sp.bg, sp.bd, sp.ico, sabCd, sabDisabled);
-        this._sabMapHitboxes.push({ kind: "sab", sab: sp.sab, x: bx, y: by, r: 25 });
+        const dualIco = dualIcons[z.room];
+        if (dualIco) {
+          // Show BOTH Door [✕] and Sabotage icon side-by-side inside Electrical / Reactor / O2!
+          drawCircleBtn(cx - 18, cy, 15, isClosed ? "#991b1b" : "#1e293b", "#fca5a5", "✕", dcd, dcd > 0);
+          drawCircleBtn(cx + 18, cy, 16, z.room === "Electrical" ? "#b45309" : "#991b1b", "#fde047", dualIco, sabCd, sabDisabled);
+          this._sabMapHitboxes.push({ kind: "dual", room: z.room, x: cx - 18, y: cy, r: 22 });
+          this._sabMapHitboxes.push({ kind: "dual", room: z.room, x: cx + 18, y: cy, r: 22 });
+        } else {
+          drawCircleBtn(cx, cy, 15, isClosed ? "#991b1b" : "#1e293b", isClosed ? "#fca5a5" : "#ffffff", "✕", dcd, dcd > 0);
+          this._sabMapHitboxes.push({ kind: "door", room: z.room, x: cx, y: cy, r: 22 });
+        }
       }
     }
 
-    // Glowing Yellow Task Pins!
-    if (this.state?.you_role === "crewmate" && this.activeModal !== "sab_map") {
+    // 5. Authentic Yellow (!) Exclamation Task Markers (EXACT match to real Among Us!)
+    if (this.state?.you_role === "crewmate" && !isSab) {
       for (const tk of this.state.you_tasks || []) {
         if (tk.done) continue;
         const step = tk.steps[tk.step_idx];
         if (!step) continue;
-        ctx.fillStyle = "#facc15";
-        ctx.strokeStyle = "#090d16";
+        const tx = step.x * sx, ty = step.y * sy;
+        ctx.save();
+        ctx.fillStyle = "rgba(250, 204, 21, 0.88)";
+        ctx.strokeStyle = "#111827";
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(tx, ty, 16, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = "#fef08a";
+        ctx.strokeStyle = "#111827";
         ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(step.x * sx, step.y * sy, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.font = "900 22px 'Plus Jakarta Sans', sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.strokeText("!", tx, ty + 1);
+        ctx.fillText("!", tx, ty + 1);
+        ctx.restore();
       }
     }
 
-    // Red Sabotage Alert Pins!
+    // 6. Red Sabotage Alert Pins when Sabotage is active!
     if (this.state?.sabotage) {
       for (const s of this.mapData.sabotage_stations[this.state.sabotage.kind] || []) {
         if ((this.state.sabotage.fixed_ids || []).includes(s.id)) continue;
-        ctx.fillStyle = "#ef4444";
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(s.x * sx, s.y * sy, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        const ax = s.x * sx, ay = s.y * sy;
+        ctx.save();
+        ctx.fillStyle = "rgba(239, 68, 68, 0.92)";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(ax, ay, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 18px 'Plus Jakarta Sans', sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText("!", ax, ay + 1);
+        ctx.restore();
       }
     }
 
-    // Your Live Position (or EXACT Last Location Before Meeting when opened during Discussion/Voting!)
+    // 7. Cute Mini Crewmate Icon showing YOUR Live Position (or Last Pre-Meeting Position)!
     const meetLast = this.activeModal === "meeting_map"
       ? (this.state?.meeting?.my_last_pos || this.lastPreMeetingPos || this.local)
       : this.local;
     const px = meetLast.x * sx, py = meetLast.y * sy;
-    ctx.fillStyle = COLOR_HEX[this.myColor] || "#38bdf8";
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const myHex = COLOR_HEX[this.myColor] || "#38bdf8";
+    ctx.save();
+    // Mini backpack
+    ctx.fillStyle = myHex; ctx.strokeStyle = "#000000"; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.roundRect(px - 13, py - 7, 6, 12, 3); ctx.fill(); ctx.stroke();
+    // Mini crewmate head/body
+    ctx.beginPath(); ctx.roundRect(px - 9, py - 12, 18, 20, 7); ctx.fill(); ctx.stroke();
+    // Mini light-blue visor
+    ctx.fillStyle = "#bae6fd";
+    ctx.beginPath(); ctx.roundRect(px - 1, py - 8, 11, 7, 3); ctx.fill(); ctx.stroke();
+    ctx.restore();
+
     if (this.activeModal === "meeting_map") {
       const lbl = getLang() === "zh"
         ? `📍 上次位置${meetLast.room ? ` (${tRoom(meetLast.room)})` : ""}`
@@ -1234,6 +1387,7 @@ class AmongUsApp {
     $("map-modal").classList.add("hidden");
     $("cams-modal").classList.add("hidden");
     $("shift-modal").classList.add("hidden");
+    if ($("sab-room-choice")) $("sab-room-choice").classList.add("hidden");
     if ($("hud-settings-pop")) $("hud-settings-pop").classList.add("hidden");
   }
 
@@ -1580,9 +1734,10 @@ class AmongUsApp {
     const timeSec = now * 0.001;
 
     if (this.state?.phase === "playing" && this.mapData) {
-      // Smooth local movement (blocked when modal open or inside vent!)
+      // Smooth local movement — KEEP WALKING even while looking at the Map or Sabotage overlay!
       let dx = 0, dy = 0;
-      if (!this.activeModal && !this.state.you_in_vent) {
+      const canWalkNow = (!this.activeModal || this.activeModal === "map" || this.activeModal === "sab_map") && !this.state.you_in_vent;
+      if (canWalkNow) {
         if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) dy -= 1;
         if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) dy += 1;
         if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) dx -= 1;
