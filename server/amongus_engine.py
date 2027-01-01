@@ -42,8 +42,8 @@ from server.amongus_map import (
 )
 
 BOT_NAMES = [
-    "Nova", "Orion", "Vega", "Astro", "Cosmo", "Luna",
-    "Blaze", "Echo", "Pixel", "Orbit", "Comet", "Nebula",
+    "1", "2", "3", "4", "5", "6",
+    "7", "8", "9", "10", "11", "12",
 ]
 
 DEFAULT_CONFIG: dict[str, Any] = {

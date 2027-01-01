@@ -1407,6 +1407,12 @@ def _compose_zh_remark(room_obj: Any, bot: Any, now: float) -> str | None:
 # =========================================================================
 
 def _extract_mentioned_players(room_obj: Any, text_low: str, include_dead: bool = False) -> list[Any]:
+    # Strip player-count phrases ("only 4 left", "all 3", "on 4", "50/50") when matching digit-named bots like "1", "2", "3"!
+    cleaned_for_digits = re.sub(
+        r"\b(?:only\s+\d+|\d+\s+(?:left|people|players|alive|imps?|impostors?)|all\s+\d+|on\s+\d+|50\s*/\s*50|50\s+50)\b",
+        " ",
+        text_low,
+    )
     found = []
     for p in room_obj.players:
         if not include_dead and not p.alive:
@@ -1414,10 +1420,11 @@ def _extract_mentioned_players(room_obj: Any, text_low: str, include_dead: bool 
         nm = p.name.lower()
         col = p.color.lower()
         col_zh = COLOR_ZH_AI.get(col, "")
-        matched = bool(re.search(rf"\b{re.escape(nm)}\b", text_low) or re.search(rf"\b{re.escape(col)}\b", text_low))
+        haystack = cleaned_for_digits if nm.isdigit() else text_low
+        matched = bool(re.search(rf"\b{re.escape(nm)}\b", haystack) or re.search(rf"\b{re.escape(col)}\b", text_low))
         if not matched and col_zh and col_zh in text_low:
             matched = True
-        if not matched and nm in text_low and has_cjk(text_low):
+        if not matched and nm in haystack and has_cjk(text_low) and not nm.isdigit():
             matched = True
         if matched and p not in found:
             found.append(p)

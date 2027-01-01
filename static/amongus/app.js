@@ -25,7 +25,7 @@ const CREW_COLORS = [
   { id: "lime",   name: "Lime",   hex: "#50ef39" },
 ];
 const COLOR_HEX = Object.fromEntries(CREW_COLORS.map((c) => [c.id, c.hex]));
-const BOT_NAMES = ["Nova", "Orion", "Vega", "Astro", "Cosmo", "Luna", "Blaze", "Echo", "Pixel", "Orbit", "Comet", "Nebula"];
+const BOT_NAMES = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
 
 class AmongUsApp {
   constructor() {
@@ -57,7 +57,7 @@ class AmongUsApp {
     this.ttsEnabled = localStorage.getItem("au_tts") === "1";
     this.customBotNames = {};
     try {
-      const raw = localStorage.getItem("au_bot_names");
+      const raw = localStorage.getItem("au_bot_names_v2");
       if (raw) this.customBotNames = JSON.parse(raw) || {};
     } catch (_) {}
     this.selectedVote = null;
@@ -400,18 +400,52 @@ class AmongUsApp {
     const slots = [];
     for (let i = 0; i < botCount && i < availCols.length; i++) {
       const col = availCols[i];
-      const defName = BOT_NAMES[i % BOT_NAMES.length];
-      const saved = (this.customBotNames[col.id] || "").trim();
-      slots.push({ color: col.id, hex: col.hex, name: saved || defName, defaultName: defName });
+      const defName = String(i + 1);
+      const hasSaved = Object.prototype.hasOwnProperty.call(this.customBotNames, col.id);
+      const rawVal = hasSaved ? String(this.customBotNames[col.id] ?? "") : defName;
+      const effectiveName = rawVal.trim() || defName;
+      slots.push({ color: col.id, hex: col.hex, rawVal, name: effectiveName, defaultName: defName });
     }
     return slots;
   }
 
-  _renderBotRenameGrid() {
+  _saveBotNamesLocal() {
+    try { localStorage.setItem("au_bot_names_v2", JSON.stringify(this.customBotNames)); } catch (_) {}
+  }
+
+  _syncBotConfigToServer() {
+    if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
+      this._send({ action: "configure", ...this._collectConfig() });
+    }
+  }
+
+  _renderBotRenameGrid(forceRebuild = false) {
     const grid = $("bot-rename-grid");
     if (!grid) return;
     const isHost = !this.state || this.state.host_id === this.state.you_id;
     const slots = this._getBotSlots();
+
+    // NEVER destroy & recreate inputs if the same color slots are already mounted!
+    // That way Backspace, selecting text, and emptying the box NEVER kicks you out!
+    const existingInputs = Array.from(grid.querySelectorAll("input[data-bot-color]"));
+    const sameSlots =
+      !forceRebuild &&
+      existingInputs.length === slots.length &&
+      slots.every((s, idx) => existingInputs[idx].dataset.botColor === s.color);
+
+    if (sameSlots) {
+      for (let i = 0; i < slots.length; i++) {
+        const inp = existingInputs[i];
+        inp.disabled = !isHost;
+        inp.placeholder = slots[i].defaultName;
+        // Never overwrite what the user is actively typing in!
+        if (document.activeElement !== inp) {
+          inp.value = slots[i].rawVal;
+        }
+      }
+      return;
+    }
+
     grid.innerHTML = "";
     for (const s of slots) {
       const item = document.createElement("div");
@@ -423,18 +457,25 @@ class AmongUsApp {
       const inp = document.createElement("input");
       inp.type = "text";
       inp.maxLength = 14;
-      inp.value = s.name;
+      inp.autocomplete = "off";
+      inp.spellcheck = false;
+      inp.value = s.rawVal;
       inp.placeholder = s.defaultName;
       inp.disabled = !isHost;
       inp.dataset.botColor = s.color;
       inp.addEventListener("input", () => {
-        const v = inp.value.trim();
-        this.customBotNames[s.color] = v;
-        try { localStorage.setItem("au_bot_names", JSON.stringify(this.customBotNames)); } catch (_) {}
+        // Save exact text (including "" while erasing!) without rebuilding DOM or kicking focus!
+        this.customBotNames[s.color] = inp.value;
+        this._saveBotNamesLocal();
         this._populateImpostorPickers(this.state?.players || []);
-        if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
-          this._send({ action: "configure", ...this._collectConfig() });
-        }
+      });
+      inp.addEventListener("change", () => {
+        this.customBotNames[s.color] = inp.value.trim();
+        this._saveBotNamesLocal();
+        this._syncBotConfigToServer();
+      });
+      inp.addEventListener("blur", () => {
+        this._syncBotConfigToServer();
       });
       item.appendChild(dot);
       item.appendChild(inp);
@@ -666,23 +707,19 @@ class AmongUsApp {
         for (const c of CREW_COLORS) {
           this.customBotNames[c.id] = lang === "zh" ? tColor(c.id, c.name) : c.name;
         }
-        try { localStorage.setItem("au_bot_names", JSON.stringify(this.customBotNames)); } catch (_) {}
-        this._renderBotRenameGrid();
+        this._saveBotNamesLocal();
+        this._renderBotRenameGrid(true);
         this._populateImpostorPickers(this.state?.players || []);
-        if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
-          this._send({ action: "configure", ...this._collectConfig() });
-        }
+        this._syncBotConfigToServer();
       });
     }
     if ($("btn-bots-reset")) {
       $("btn-bots-reset").addEventListener("click", () => {
         this.customBotNames = {};
-        try { localStorage.removeItem("au_bot_names"); } catch (_) {}
-        this._renderBotRenameGrid();
+        try { localStorage.removeItem("au_bot_names_v2"); } catch (_) {}
+        this._renderBotRenameGrid(true);
         this._populateImpostorPickers(this.state?.players || []);
-        if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
-          this._send({ action: "configure", ...this._collectConfig() });
-        }
+        this._syncBotConfigToServer();
       });
     }
 
@@ -739,7 +776,11 @@ class AmongUsApp {
       if (!this.state) return;
       try { await navigator.clipboard.writeText(this.state.code); this._toast(t("toastCopied")); } catch (_) {}
     });
-    $("btn-start-game").addEventListener("click", () => this._send({ action: "start_match" }));
+    $("btn-start-game").addEventListener("click", () => {
+      // Push latest saved bot names right before launch so they always persist across every game!
+      this._syncBotConfigToServer();
+      this._send({ action: "start_match" });
+    });
     const leaveAll = () => {
       this.intentionalLeave = true;
       if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
