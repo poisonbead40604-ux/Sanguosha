@@ -943,27 +943,45 @@ def init_bots_for_meeting(room_obj: Any, now: float):
     # the reporter's opening callout (including eyewitness kills!) is NEVER cancelled or dropped!
     rep_bot = room_obj.get_player(reporter_id)
     if rep_bot and rep_bot.is_bot and rep_bot.alive:
-        rep_line = _compose_bot_remark(room_obj, rep_bot, now)
-        rep_bot.brain.spoke_count = 1
-        rep_bot.brain.next_speak_at = now + random.uniform(14.0, 22.0)
-        if rep_line:
-            rep_dur = _typing_duration_50wpm(rep_line, is_direct=False)
+        if getattr(room_obj, "_on_meeting_llm_hook", None) and getattr(room_obj, "has_live_llm", lambda: False)():
+            # Live LLM will generate the reporter's real-time opening report!
             m["typing_lock"] = {
                 "bot_id": rep_bot.id,
                 "bot_name": rep_bot.name,
                 "color": rep_bot.color,
                 "started_at": now,
-                "ready_at": now + rep_dur,
-                "text": rep_line,
+                "ready_at": now + 8.5,
+                "text": "",
                 "priority": 3,
+                "llm_pending": True,
             }
-            # Ensure every other bot waits until AFTER the reporter finishes speaking!
+            rep_bot.brain.spoke_count = 1
+            rep_bot.brain.next_speak_at = now + random.uniform(16.0, 24.0)
             for idx, other in enumerate(living):
                 if other.is_bot and other.id != rep_bot.id:
-                    other.brain.next_speak_at = max(
-                        other.brain.next_speak_at,
-                        now + rep_dur + random.uniform(1.5, 3.2) + idx * 1.1,
-                    )
+                    other.brain.next_speak_at = max(other.brain.next_speak_at, now + 6.0 + idx * 1.4)
+        else:
+            rep_line = _compose_bot_remark(room_obj, rep_bot, now)
+            rep_bot.brain.spoke_count = 1
+            rep_bot.brain.next_speak_at = now + random.uniform(14.0, 22.0)
+            if rep_line:
+                rep_dur = _typing_duration_50wpm(rep_line, is_direct=False)
+                m["typing_lock"] = {
+                    "bot_id": rep_bot.id,
+                    "bot_name": rep_bot.name,
+                    "color": rep_bot.color,
+                    "started_at": now,
+                    "ready_at": now + rep_dur,
+                    "text": rep_line,
+                    "priority": 3,
+                }
+                # Ensure every other bot waits until AFTER the reporter finishes speaking!
+                for idx, other in enumerate(living):
+                    if other.is_bot and other.id != rep_bot.id:
+                        other.brain.next_speak_at = max(
+                            other.brain.next_speak_at,
+                            now + rep_dur + random.uniform(1.5, 3.2) + idx * 1.1,
+                        )
 
 
 def _run_auto_elimination_deduction(room_obj: Any, now: float):
@@ -1015,6 +1033,33 @@ def _typing_duration_50wpm(text: str, is_direct: bool = False) -> float:
     return max(1.4, min(6.4, (eff_chars / cps) + random.uniform(0.45, 0.90)))
 
 
+def queue_llm_replies(room_obj: Any, replies: list[tuple[Any, str]], now: float, priority: int = 3):
+    """Hand off real-time LLM replies cleanly into the 70 WPM turn-taking typing system."""
+    m = room_obj.meeting
+    if not m or not replies:
+        return
+    first_bot, first_txt = replies[0]
+    # Trim typing duration slightly since the LLM already spent ~0.4-1.0s generating in real time!
+    eff_chars = sum(2.1 if has_cjk(ch) else 1.0 for ch in first_txt)
+    rem_dur = max(0.65, min(3.2, eff_chars / random.uniform(7.0, 9.5)))
+    m["typing_lock"] = {
+        "bot_id": first_bot.id,
+        "bot_name": first_bot.name,
+        "color": first_bot.color,
+        "started_at": now,
+        "ready_at": now + rem_dur,
+        "text": first_txt,
+        "priority": priority,
+        "llm_pending": False,
+    }
+    first_bot.brain.spoke_count = max(first_bot.brain.spoke_count, 1)
+    first_bot.brain.next_speak_at = max(first_bot.brain.next_speak_at, now + random.uniform(14.0, 22.0))
+    for idx, (bot, txt) in enumerate(replies[1:], start=1):
+        bot.brain.pending_replies.append((now + idx * 0.1, txt, max(2, priority - 1)))
+        bot.brain.spoke_count = max(bot.brain.spoke_count, 1)
+        bot.brain.next_speak_at = max(bot.brain.next_speak_at, now + random.uniform(14.0, 22.0))
+
+
 def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
     m = room_obj.meeting
     if not m:
@@ -1029,20 +1074,27 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
         if not typer or not typer.alive:
             m["typing_lock"] = None
             lock = None
+        elif lock.get("llm_pending"):
+            # Waiting on real-time async LLM call (hard safety timeout clears lock if slow!)
+            if now >= lock["ready_at"]:
+                m["typing_lock"] = None
+                lock = None
+                changed = True
         elif now >= lock["ready_at"]:
             msg_txt = lock["text"]
             m["typing_lock"] = None
             # Natural human reading pause before the NEXT bot starts typing!
             m["chat_quiet_until"] = now + random.uniform(0.65, 1.25)
-            room_obj.post_chat(typer, msg_txt, from_ai=True)
+            if msg_txt:
+                room_obj.post_chat(typer, msg_txt, from_ai=True)
             if lock.get("priority", 0) >= 2:
                 # Direct answers push back spontaneous chatter so bots don't double-text!
                 typer.brain.next_speak_at = max(typer.brain.next_speak_at, now + random.uniform(12.0, 18.0))
             changed = True
             lock = None
 
-    # 2. If nobody is currently typing AND the post-message reading pause elapsed, pick the NEXT speaker!
-    if lock is None and now >= m.get("chat_quiet_until", 0.0) and now < m["ends_at"] - 1.8:
+    # 2. If nobody is currently typing AND no real-time LLM task is in flight, pick the NEXT speaker!
+    if lock is None and not m.get("llm_busy") and now >= m.get("chat_quiet_until", 0.0) and now < m["ends_at"] - 1.8:
         # 2a. Direct replies to humans (priority >= 2) ALWAYS go first!
         best_reply = None  # (priority_neg, queued_at, bot, item)
         for bot in living_bots:
@@ -1550,7 +1602,10 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
         "dont vote", "don't vote", "leave ", "trust ", "not ", "didnt do it", "didn't do it", "defend", "back up",
         "好人", "清白", "保", "和我一起", "别投", "信", "不是他",
     ))
-    is_self_alibi = any(w in low for w in ("i was", "i'm in", "im in", "been in", "doing ", "my task", "not me", "im crew", "i'm crew", "我在", "我刚在", "不是我", "我是好人", "我是船员"))
+    is_self_alibi = (
+        any(w in low for w in ("i was", "i'm in", "im in", "been in", "doing ", "my task", "not me", "im crew", "i'm crew", "我在", "我刚在", "不是我", "我是好人", "我是船员"))
+        or bool(room and not targets and "?" not in low and "？" not in low and len(low.split()) <= 5)
+    )
     is_accuse = (not is_self_confess) and (not (is_vouch and not any(w in low for w in ("killed", "vented", "shifted", "faked", "lying", "sus")))) and bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
         w in low for w in ("sus", "vote ", "eject", "impostor", "imposter", "imp", "did it", "its ", "it's ", "可疑", "投", "内鬼", "狼")
     ))

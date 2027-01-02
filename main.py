@@ -1509,6 +1509,108 @@ def _schedule_amongus_chat_translation(room: AmongUsRoom, msg: dict):
         pass
 
 
+def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: str):
+    """Real-time non-blocking LLM bot responder with instant typing indicator & zero-fail fallback!"""
+    from server.amongus_ai import _compose_bot_remark, _typing_duration_50wpm, on_chat_message, queue_llm_replies
+    from server.amongus_llm import _select_responder_bots, generate_llm_meeting_replies
+
+    m = room.meeting
+    if not m or room.phase != "meeting":
+        return
+
+    now = room.now()
+    # Pick target responders immediately so the right bot's live typing indicator appears right away!
+    if speaker is None:
+        rep = room.get_player(m.get("reporter_id"))
+        responders = [rep] if (rep and rep.is_bot and rep.alive) else []
+    else:
+        responders = _select_responder_bots(room, speaker, text, max_bots=2)
+
+    if not responders:
+        return
+
+    m["llm_busy"] = True
+    req_seq = m.get("llm_req_seq", 0) + 1
+    m["llm_req_seq"] = req_seq
+    cur_lock = m.get("typing_lock")
+    # Preempt low-priority chatter so the bot answering YOU starts typing immediately!
+    if (not cur_lock) or cur_lock.get("priority", 0) < 3 or speaker is None:
+        m["typing_lock"] = {
+            "bot_id": responders[0].id,
+            "bot_name": responders[0].name,
+            "color": responders[0].color,
+            "started_at": now,
+            "ready_at": now + 8.5,
+            "text": "",
+            "priority": 3,
+            "llm_pending": True,
+        }
+
+    async def _run():
+        try:
+            await broadcast_amongus_pos(room)
+            replies = await generate_llm_meeting_replies(room, speaker, text, target_bots=responders)
+            if room.phase != "meeting" or room.meeting is not m:
+                return
+            if replies:
+                queue_llm_replies(room, replies, room.now(), priority=3)
+                await broadcast_amongus(room)
+            else:
+                # Seamless zero-gap fallback to built-in smart deduction if LLM returned empty/errored!
+                if m.get("typing_lock") and m["typing_lock"].get("llm_pending"):
+                    m["typing_lock"] = None
+                if speaker is not None:
+                    on_chat_message(room, speaker, text, room.now())
+                elif responders:
+                    rb = responders[0]
+                    fb_line = _compose_bot_remark(room, rb, room.now())
+                    if fb_line:
+                        dur = _typing_duration_50wpm(fb_line, is_direct=False)
+                        m["typing_lock"] = {
+                            "bot_id": rb.id, "bot_name": rb.name, "color": rb.color,
+                            "started_at": room.now(), "ready_at": room.now() + dur,
+                            "text": fb_line, "priority": 3, "llm_pending": False,
+                        }
+                await broadcast_amongus(room)
+        except Exception as exc:
+            print(f"[amongus llm task error]: {exc}")
+            if room.phase == "meeting" and room.meeting is m:
+                if m.get("typing_lock") and m["typing_lock"].get("llm_pending"):
+                    m["typing_lock"] = None
+                if speaker is not None:
+                    on_chat_message(room, speaker, text, room.now())
+        finally:
+            if m.get("llm_req_seq") == req_seq:
+                m["llm_busy"] = False
+
+    try:
+        asyncio.get_running_loop().create_task(_run())
+    except RuntimeError:
+        m["llm_busy"] = False
+        if speaker is not None:
+            on_chat_message(room, speaker, text, now)
+
+
+async def api_amongus_ai_status(request):
+    from server.amongus_llm import get_server_ai_capabilities
+    return JSONResponse(get_server_ai_capabilities())
+
+
+async def api_amongus_test_ai(request):
+    from server.amongus_llm import test_llm_connection
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    res = await test_llm_connection(
+        provider=str(body.get("provider", "auto")),
+        api_key=str(body.get("api_key", "")),
+        model=str(body.get("model", "")),
+        ollama_url=str(body.get("ollama_url", "")),
+    )
+    return JSONResponse(res)
+
+
 async def ws_amongus_endpoint(ws: WebSocket):
     await ws.accept()
     sender = _get_manhunt_sender(ws)
@@ -1561,6 +1663,7 @@ async def ws_amongus_endpoint(ws: WebSocket):
                 code = gen_amongus_code(set(AMONGUS_ROOMS.keys()))
                 room = AmongUsRoom(code=code, host_id="")
                 room._on_chat_hook = _schedule_amongus_chat_translation
+                room._on_meeting_llm_hook = _schedule_amongus_llm_reply
                 if isinstance(data.get("config"), dict):
                     room.configure(data["config"])
                 p = room.add_player(str(data.get("name", "Wreavo")), color=data.get("color"))
@@ -1724,6 +1827,8 @@ app = Starlette(
         Route("/amongus", amongus_app),
         Route("/bus", bus_app),
         Route("/api/server-info", server_info),
+        Route("/api/amongus/ai-status", api_amongus_ai_status, methods=["GET"]),
+        Route("/api/amongus/test-ai", api_amongus_test_ai, methods=["POST"]),
         Route("/api/player-photo/{roster_id}", player_photo),
         Route("/api/auth/register", api_register, methods=["POST"]),
         Route("/api/auth/login", api_login, methods=["POST"]),

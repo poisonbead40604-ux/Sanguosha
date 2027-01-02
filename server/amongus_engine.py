@@ -27,6 +27,7 @@ from server.amongus_ai import (
     tick_bots_in_meeting,
 )
 from server.amongus_translate import build_bilingual_chat_fields
+from server.amongus_llm import resolve_llm_config
 from server.amongus_map import (
     CREW_COLORS,
     DOOR_GROUPS,
@@ -65,6 +66,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "confirm_ejects": True,
     "visual_tasks": True,
     "bot_intelligence": "smart",  # "casual" | "smart" | "detective"
+    "ai_provider": "auto",        # "auto" | "gemini" | "groq" | "openai" | "openrouter" | "ollama" | "builtin"
+    "ai_model": "",               # Optional custom model override
+    "ai_ollama_url": "http://127.0.0.1:11434",
     "lang": "en",                 # "en" | "zh"
     "bot_roster": [],             # Optional custom [{color, name}, ...] for bots!
 }
@@ -196,7 +200,12 @@ class AmongUsRoom:
         self._uid_seq = 1
         self._loop_task: Any = None
         self._on_chat_hook: Any = None
+        self._on_meeting_llm_hook: Any = None
+        self._ai_api_key: str = ""  # Private to server memory — NEVER sent in state snapshots!
         self.started_at: float = 0.0
+
+    def has_live_llm(self) -> bool:
+        return resolve_llm_config(self) is not None
 
     def now(self) -> float:
         return time.time()
@@ -310,6 +319,18 @@ class AmongUsRoom:
             c["visual_tasks"] = bool(data["visual_tasks"])
         if "bot_intelligence" in data and data["bot_intelligence"] in ("casual", "smart", "detective"):
             c["bot_intelligence"] = data["bot_intelligence"]
+        if "ai_provider" in data and str(data["ai_provider"]).lower() in ("auto", "gemini", "groq", "openai", "openrouter", "ollama", "builtin"):
+            c["ai_provider"] = str(data["ai_provider"]).lower()
+        if "ai_model" in data:
+            c["ai_model"] = str(data["ai_model"] or "").strip()[:64]
+        if "ai_ollama_url" in data:
+            u = str(data["ai_ollama_url"] or "").strip()[:120]
+            if u.startswith(("http://", "https://")):
+                c["ai_ollama_url"] = u
+        if "ai_api_key" in data and isinstance(data["ai_api_key"], str):
+            # Empty string preserves existing server/room key unless explicit clear requested
+            if data["ai_api_key"].strip() or data.get("clear_ai_key"):
+                self._ai_api_key = data["ai_api_key"].strip()[:200]
         if "bot_roster" in data and isinstance(data["bot_roster"], list):
             valid_cols = {col["id"] for col in CREW_COLORS}
             cleaned: list[dict[str, str]] = []
@@ -918,6 +939,11 @@ class AmongUsRoom:
         }
         self._push_event("meeting_start", meet_kind=self.meeting["kind"], reporter=reporter.name, room=body["room"] if body else "Cafeteria")
         init_bots_for_meeting(self, now)
+        if reporter.is_bot and self._on_meeting_llm_hook and self.has_live_llm():
+            try:
+                self._on_meeting_llm_hook(self, None, "")
+            except Exception:
+                pass
 
     def post_chat(self, speaker: AmongUsPlayer, text: str, from_ai: bool = False) -> str | None:
         if self.phase != "meeting" or not self.meeting:
@@ -947,7 +973,13 @@ class AmongUsRoom:
             except Exception:
                 pass
         if speaker.alive:
-            on_chat_message(self, speaker, clean, self.now())
+            if (not from_ai) and self._on_meeting_llm_hook and self.has_live_llm():
+                try:
+                    self._on_meeting_llm_hook(self, speaker, clean)
+                except Exception:
+                    on_chat_message(self, speaker, clean, self.now())
+            else:
+                on_chat_message(self, speaker, clean, self.now())
         return None
 
     def cast_vote(self, voter: AmongUsPlayer, target_id: str) -> str | None:
@@ -1308,6 +1340,7 @@ class AmongUsRoom:
                 ),
             }
 
+        llm_cfg = resolve_llm_config(self)
         out: dict[str, Any] = {
             "type": "au_state",
             "code": self.code,
@@ -1321,6 +1354,10 @@ class AmongUsRoom:
             "you_shifted_as": viewer.shifted_as_id if viewer else None,
             "phase": self.phase,
             "config": self.config,
+            "ai_active": (
+                {"provider": llm_cfg["provider"], "model": llm_cfg["model"], "live": True}
+                if llm_cfg else {"provider": "builtin", "model": "Built-In Smart Deduction", "live": False}
+            ),
             "players": [self._serialize_player_for(p, viewer, now) for p in self.players],
             "roster": [
                 {

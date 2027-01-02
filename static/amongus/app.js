@@ -75,6 +75,7 @@ class AmongUsApp {
     this._renderColorPicker();
     this._renderBotRenameGrid();
     this._syncTtsButtons();
+    this._initAiBrainUI();
     this._wireUI();
     this._wireInput();
     this._applyLanguage();
@@ -563,12 +564,18 @@ class AmongUsApp {
   }
 
   _collectConfig() {
+    const aiProv = $("cfg-ai-provider")?.value || "auto";
+    const aiKey = ($("cfg-ai-key")?.value || "").trim();
+    const aiOllama = ($("cfg-ai-ollama")?.value || "http://127.0.0.1:11434").trim();
     return {
       total_players: Number($("cfg-total-p").value),
       impostor_count: Number($("cfg-imp-cnt").value),
       impostor_pick: $("cfg-imp-pick").value,
       impostor_pick_2: $("cfg-imp-pick-2").value,
       bot_intelligence: $("cfg-bot-intel").value,
+      ai_provider: aiProv,
+      ai_api_key: aiKey,
+      ai_ollama_url: aiOllama,
       crew_vision: Number($("cfg-crew-vis").value),
       impostor_vision: Number($("cfg-imp-vis").value),
       kill_cooldown: Number($("cfg-kill-cd").value),
@@ -585,6 +592,102 @@ class AmongUsApp {
       lang: getLang(),
       bot_roster: this._getBotSlots().map((s) => ({ color: s.color, name: s.name })),
     };
+  }
+
+  _initAiBrainUI() {
+    const sel = $("cfg-ai-provider");
+    const keyInp = $("cfg-ai-key");
+    const olInp = $("cfg-ai-ollama");
+    const pill = $("ai-status-pill");
+    const hint = $("ai-brain-hint");
+    const btnTest = $("btn-test-ai");
+    if (!sel) return;
+
+    try {
+      const savedProv = localStorage.getItem("au_ai_provider");
+      const savedKey = localStorage.getItem("au_ai_key");
+      const savedOl = localStorage.getItem("au_ai_ollama");
+      if (savedProv && Array.from(sel.options).some((o) => o.value === savedProv)) sel.value = savedProv;
+      if (savedKey) keyInp.value = savedKey;
+      if (savedOl) olInp.value = savedOl;
+    } catch (_) {}
+
+    const syncVisibility = () => {
+      const v = sel.value;
+      keyInp.classList.toggle("hidden", v === "ollama" || v === "builtin");
+      olInp.classList.toggle("hidden", v !== "ollama");
+      try {
+        localStorage.setItem("au_ai_provider", v);
+        localStorage.setItem("au_ai_key", keyInp.value.trim());
+        localStorage.setItem("au_ai_ollama", olInp.value.trim());
+      } catch (_) {}
+      if (this.state && this.state.phase === "lobby" && this.state.host_id === this.state.you_id) {
+        this._send({ action: "configure", ...this._collectConfig() });
+      }
+    };
+    sel.addEventListener("change", syncVisibility);
+    keyInp.addEventListener("change", syncVisibility);
+    olInp.addEventListener("change", syncVisibility);
+    syncVisibility();
+
+    // Probe server AI capabilities (env keys / local Ollama) on startup
+    fetch("/api/amongus/ai-status").then((r) => r.json()).then((cap) => {
+      if (keyInp.value.trim()) {
+        pill.textContent = "🔑 Custom API Key Ready";
+        pill.className = "ai-status-pill live";
+      } else if (cap.has_env_groq) {
+        pill.textContent = "⚡ Server Groq Live";
+        pill.className = "ai-status-pill live";
+      } else if (cap.has_env_gemini) {
+        pill.textContent = "✨ Server Gemini Live";
+        pill.className = "ai-status-pill live";
+      } else if (cap.has_env_openai) {
+        pill.textContent = "🤖 Server OpenAI Live";
+        pill.className = "ai-status-pill live";
+      } else if (cap.ollama_available) {
+        pill.textContent = `💻 Ollama Live (${cap.ollama_model})`;
+        pill.className = "ai-status-pill live";
+      } else {
+        pill.textContent = "🧩 Built-In Smart AI";
+        pill.className = "ai-status-pill";
+      }
+    }).catch(() => {});
+
+    if (btnTest) {
+      btnTest.addEventListener("click", async () => {
+        syncVisibility();
+        btnTest.disabled = true;
+        pill.textContent = "⏳ Testing...";
+        pill.className = "ai-status-pill";
+        try {
+          const resp = await fetch("/api/amongus/test-ai", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              provider: sel.value,
+              api_key: keyInp.value.trim(),
+              ollama_url: olInp.value.trim(),
+            }),
+          });
+          const res = await resp.json();
+          if (res.ok) {
+            pill.textContent = `✅ ${res.provider.toUpperCase()} (${res.ms}ms)`;
+            pill.className = "ai-status-pill live";
+            hint.textContent = `Connected to ${res.model}! Bots will read live chat & private sightings and respond in real time.`;
+          } else {
+            pill.textContent = "❌ Not Connected";
+            pill.className = "ai-status-pill err";
+            hint.textContent = res.error || "Could not connect — falling back cleanly to Built-In Smart AI.";
+          }
+        } catch (err) {
+          pill.textContent = "❌ Error";
+          pill.className = "ai-status-pill err";
+          hint.textContent = String(err);
+        } finally {
+          btnTest.disabled = false;
+        }
+      });
+    }
   }
 
   _renderLobby(st) {
@@ -1430,6 +1533,18 @@ class AmongUsApp {
     $("meeting-title").textContent = m.kind === "body"
       ? t("meetingBodyTitle", tRoom(m.body_room || "THE SKELD").toUpperCase(), m.victim_name)
       : t("meetingEmergTitle", m.reporter_name.toUpperCase());
+    const aiBadge = $("meeting-ai-badge");
+    if (aiBadge && st.ai_active) {
+      if (st.ai_active.live) {
+        aiBadge.textContent = `⚡ LIVE AI: ${String(st.ai_active.provider || "").toUpperCase()}`;
+        aiBadge.className = "ai-status-pill live";
+        aiBadge.title = `Real-time LLM: ${st.ai_active.model || st.ai_active.provider}`;
+      } else {
+        aiBadge.textContent = "🧠 Built-In Smart AI";
+        aiBadge.className = "ai-status-pill";
+        aiBadge.title = "Built-in deduction engine (add a free Gemini/Groq key or Ollama in Lobby for Live LLM!)";
+      }
+    }
     this._updateMeetingTimer();
 
     const partnerBanner = $("meeting-partner-banner");

@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/amongus.css?v=au7" />
+  <link rel="stylesheet" href="/static/amongus.css?v=au9" />
 </head>
 <body>
   <!-- Fullscreen 2.5D Skeld Canvas -->
@@ -179,6 +179,30 @@
           <label class="set-check"><input id="cfg-shapeshifter" type="checkbox" checked /> <span data-i18n="chkShapeshifter">🧬 Shapeshifter</span></label>
           <label class="set-check"><input id="cfg-confirm-ejects" type="checkbox" checked /> <span data-i18n="chkConfirmEjects">🛰️ Confirm Ejects</span></label>
           <label class="set-check"><input id="cfg-visual-tasks" type="checkbox" checked /> <span data-i18n="chkVisualTasks">🩺 Visual Tasks</span></label>
+        </div>
+
+        <!-- REAL-TIME AI BRAIN PANEL (GEMINI / GROQ / OLLAMA / BUILT-IN) -->
+        <div class="ai-brain-panel">
+          <div class="ai-brain-head">
+            <span>🧠 REAL-TIME AI BRAIN (LIVE CHAT &amp; DEDUCTION)</span>
+            <span id="ai-status-pill" class="ai-status-pill">Built-In Smart AI</span>
+          </div>
+          <div class="ai-brain-row">
+            <select id="cfg-ai-provider" class="au-select" style="flex:1; min-width:165px;">
+              <option value="auto" selected>⚡ Auto (Gemini / Groq / Ollama)</option>
+              <option value="gemini">✨ Google Gemini 2.5 Flash (Free Key)</option>
+              <option value="groq">🚀 Groq Llama 3.3 70B (Ultra-Fast Free Key)</option>
+              <option value="openai">🤖 OpenAI (gpt-4o-mini)</option>
+              <option value="ollama">💻 Local Ollama (100% Free Offline)</option>
+              <option value="builtin">🧩 Built-In Smart Deduction Only</option>
+            </select>
+            <input id="cfg-ai-key" class="au-input" type="password" autocomplete="off" placeholder="Optional API Key (AIza... or gsk_...) — kept private" style="flex:1.4; min-width:180px;" />
+            <input id="cfg-ai-ollama" class="au-input hidden" type="text" value="http://127.0.0.1:11434" placeholder="Ollama URL (http://127.0.0.1:11434)" style="flex:1.2; min-width:160px;" />
+            <button id="btn-test-ai" type="button" class="au-btn sm cyan" style="white-space:nowrap;">⚡ Test AI</button>
+          </div>
+          <div id="ai-brain-hint" class="ai-brain-hint">
+            Tip: Get a free API key at Google AI Studio (Gemini) or console.groq.com, or run Ollama locally — bots then read chat + private memory and respond in real time!
+          </div>
         </div>
 
         <!-- PRE-MATCH BOT COLOR RENAMER (DYNAMICALLY SCALED TO BOT COUNT!) -->
@@ -416,6 +440,7 @@
       <div class="au-modal-head">
         <span id="meeting-title">🚨 EMERGENCY MEETING</span>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span id="meeting-ai-badge" class="ai-status-pill" style="font-size:11px;">🧠 Built-In</span>
           <button id="btn-meeting-map" type="button" class="au-btn sm cyan" data-i18n="hudMapBtn" title="View Skeld Map & Your Last Location [Tab]">🗺️ Map [Tab]</button>
           <button id="btn-tts-meeting" type="button" class="au-btn sm" title="Toggle Text-to-Speech">🗣️ TTS: OFF</button>
           <button id="btn-lang-meeting" type="button" class="au-btn sm cyan" title="Switch English / 中文">🌐 中文</button>
@@ -462,6 +487,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/amongus/app.js?v=au8"></script>
+  <script type="module" src="/static/amongus/app.js?v=au10"></script>
 </body>
 </html>
