@@ -628,7 +628,9 @@ class AmongUsApp {
       }
     };
     sel.addEventListener("change", syncVisibility);
+    keyInp.addEventListener("input", syncVisibility);
     keyInp.addEventListener("change", syncVisibility);
+    olInp.addEventListener("input", syncVisibility);
     olInp.addEventListener("change", syncVisibility);
     syncVisibility();
 
@@ -1551,13 +1553,21 @@ class AmongUsApp {
     const aiBadge = $("meeting-ai-badge");
     if (aiBadge && st.ai_active) {
       if (st.ai_active.live) {
-        aiBadge.textContent = `⚡ LIVE AI: ${String(st.ai_active.provider || "").toUpperCase()}`;
-        aiBadge.className = "ai-status-pill live";
-        aiBadge.title = `Real-time LLM: ${st.ai_active.model || st.ai_active.provider}`;
+        const prov = String(st.ai_active.provider || "").toUpperCase();
+        if (st.ai_active.error) {
+          aiBadge.textContent = `⚠️ ${prov} ERR`;
+          aiBadge.className = "ai-status-pill err";
+          aiBadge.title = `Live AI error: ${st.ai_active.error}`;
+        } else {
+          const cnt = st.ai_active.count ? ` (${st.ai_active.count})` : "";
+          aiBadge.textContent = `⚡ LIVE ${prov}${cnt}`;
+          aiBadge.className = "ai-status-pill live";
+          aiBadge.title = `Real-time LLM: ${st.ai_active.model || prov} (${st.ai_active.count || 0} live replies)`;
+        }
       } else {
         aiBadge.textContent = "🧠 Built-In Smart AI";
         aiBadge.className = "ai-status-pill";
-        aiBadge.title = "Built-in deduction engine (add a free Gemini/Groq key or Ollama in Lobby for Live LLM!)";
+        aiBadge.title = "Built-in deduction engine (paste a free Groq/Gemini key in Lobby for Live LLM!)";
       }
     }
     this._updateMeetingTimer();

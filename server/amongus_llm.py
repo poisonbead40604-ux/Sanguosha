@@ -3,13 +3,12 @@
 Zero extra pip dependencies — uses pure stdlib `urllib.request` inside
 `asyncio.to_thread` so the 10 Hz game server loop NEVER stalls!
 
-Supported Providers:
-  - Google Gemini (gemini-2.5-flash) — Free tier via Google AI Studio
-  - Groq (llama-3.3-70b-versatile)   — Ultra-fast (~0.3s) free tier
-  - OpenAI (gpt-4o-mini)             — OpenAI API
-  - OpenRouter (openrouter/auto)     — OpenRouter API
-  - Local Ollama (http://127.0.0.1:11434) — 100% free & offline on user's PC!
-  - Built-in fallback if no provider is active or on transient network error.
+Key Reliability Guarantees:
+  - Groq: automatic retry WITHOUT strict `response_format` on HTTP 400 (`json_validate_failed`),
+    plus automatic fallback from `llama-3.3-70b-versatile` to `llama-3.1-8b-instant` on HTTP 429!
+  - Gemini 2.5 Flash: `thinkingBudget: 0` so responses arrive in ~0.35s with complete JSON!
+  - Ultra-simple 4-field JSON schema (`bot`, `text`, `vote`, `ready`) + plain-text salvage fallback
+    so real-time LLM bots NEVER silently fall back to rigid hardcoded scripts!
 """
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-# Cached local Ollama probe so we don't hit localhost every chat message
 _OLLAMA_CACHE: dict[str, Any] = {"checked_at": 0.0, "available": False, "model": ""}
 
 DEFAULT_MODELS = {
@@ -59,7 +57,6 @@ def _probe_ollama_sync(base_url: str) -> tuple[bool, str]:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
             models = [m.get("name", "") for m in (data.get("models") or []) if m.get("name")]
             if models:
-                # Prefer fast chat-strong models if available
                 preferred = ("qwen2.5", "llama3.2", "llama3.1", "llama3", "gemma2", "mistral")
                 chosen = models[0]
                 for pref in preferred:
@@ -76,7 +73,6 @@ def _probe_ollama_sync(base_url: str) -> tuple[bool, str]:
 
 
 def resolve_llm_config(room_obj: Any) -> dict[str, str] | None:
-    """Resolve active LLM provider/key/model/url for a room, or None for Built-In mode."""
     cfg = getattr(room_obj, "config", {}) or {}
     mode = str(cfg.get("ai_provider", "auto")).strip().lower()
     if mode == "builtin":
@@ -108,7 +104,6 @@ def resolve_llm_config(room_obj: Any) -> dict[str, str] | None:
         model = custom_model or detected or DEFAULT_MODELS["ollama"]
         return {"provider": "ollama", "api_key": "", "model": model, "url": ollama_url} if (ok or custom_model) else None
 
-    # Auto mode: room key -> server env keys -> local Ollama
     if room_key:
         prov = detect_provider_from_key(room_key)
         return {"provider": prov, "api_key": room_key, "model": custom_model or DEFAULT_MODELS.get(prov, "gemini-2.5-flash")}
@@ -127,7 +122,6 @@ def resolve_llm_config(room_obj: Any) -> dict[str, str] | None:
 
 
 def get_server_ai_capabilities() -> dict[str, Any]:
-    """Return non-secret status of which server-side AI providers are ready right now."""
     ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     ol_ok, ol_model = _probe_ollama_sync(ollama_url)
     return {
@@ -140,9 +134,13 @@ def get_server_ai_capabilities() -> dict[str, Any]:
     }
 
 
-def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 7.5) -> dict[str, Any]:
+def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 9.0) -> dict[str, Any]:
     body = json.dumps(payload).encode("utf-8")
-    req_headers = {"Content-Type": "application/json", "User-Agent": "WreavoAmongUs/1.0"}
+    req_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    }
     req_headers.update(headers)
     req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -150,7 +148,27 @@ def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], 
         return json.loads(raw)
 
 
-def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, max_tokens: int = 800, timeout: float = 8.5) -> str:
+def _call_openai_compat(endpoint: str, api_key: str, model: str, system_prompt: str, user_prompt: str, max_tokens: int, timeout: float, use_json_mode: bool) -> str:
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": 0.90,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    if use_json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    headers = {"Authorization": f"Bearer {api_key}"}
+    res = _http_post_json(endpoint, payload, headers, timeout=timeout)
+    choices = res.get("choices") or []
+    if not choices:
+        raise ValueError("Empty response choices")
+    return str((choices[0].get("message") or {}).get("content", "")).strip()
+
+
+def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, max_tokens: int = 650, timeout: float = 9.0) -> str:
     provider = cfg["provider"]
     model = cfg["model"]
     api_key = cfg.get("api_key", "")
@@ -158,12 +176,10 @@ def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, ma
     if provider == "gemini":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         gen_cfg: dict[str, Any] = {
-            "temperature": 0.92,
+            "temperature": 0.90,
             "maxOutputTokens": max(700, max_tokens),
             "responseMimeType": "application/json",
         }
-        # CRITICAL: Gemini 2.5 Flash defaults to thinking mode ON which eats maxOutputTokens & adds 5s latency!
-        # Disable thinking budget so replies arrive in ~0.35s with 100% complete JSON!
         if "2.5" in model:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         payload = {
@@ -176,31 +192,23 @@ def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, ma
         if not cands:
             raise ValueError("Empty Gemini response")
         parts = ((cands[0].get("content") or {}).get("parts")) or []
-        # Skip any thought parts if present
         return "".join(str(p.get("text", "")) for p in parts if not p.get("thought")).strip()
 
     if provider in ("groq", "openai", "openrouter"):
         endpoints = {
             "groq": "https://api.groq.com/openai/v1/chat/completions",
-            "openai": "https://api.openai.com/v1/chat/completions",
+            "openai": "https://api.openai.com/openai/v1/chat/completions",
             "openrouter": "https://openrouter.ai/api/v1/chat/completions",
         }
-        payload = {
-            "model": model,
-            "temperature": 0.92,
-            "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        headers = {"Authorization": f"Bearer {api_key}"}
-        res = _http_post_json(endpoints[provider], payload, headers, timeout=timeout)
-        choices = res.get("choices") or []
-        if not choices:
-            raise ValueError(f"Empty {provider} response")
-        return str((choices[0].get("message") or {}).get("content", "")).strip()
+        ep = endpoints[provider]
+        # On Groq, NEVER let strict `json_object` 400 (`json_validate_failed`) or 70B 429 rate-limit kill replies!
+        try:
+            return _call_openai_compat(ep, api_key, model, system_prompt, user_prompt, max_tokens, timeout, use_json_mode=(provider != "groq"))
+        except urllib.error.HTTPError as e:
+            if provider == "groq" and e.code in (400, 429, 503):
+                fallback_model = "llama-3.1-8b-instant" if model != "llama-3.1-8b-instant" else model
+                return _call_openai_compat(ep, api_key, fallback_model, system_prompt, user_prompt, max_tokens, timeout, use_json_mode=False)
+            raise
 
     if provider == "ollama":
         base_url = cfg.get("url", "http://127.0.0.1:11434").rstrip("/")
@@ -208,7 +216,7 @@ def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, ma
             "model": model,
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.92, "num_predict": max_tokens},
+            "options": {"temperature": 0.90, "num_predict": max_tokens},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -243,7 +251,6 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
 
 
 async def test_llm_connection(provider: str, api_key: str = "", model: str = "", ollama_url: str = "") -> dict[str, Any]:
-    """Quick connectivity test called from the Lobby 'Test AI' button."""
     t0 = time.time()
     prov = (provider or "auto").strip().lower()
     if prov == "builtin":
@@ -283,14 +290,13 @@ async def test_llm_connection(provider: str, api_key: str = "", model: str = "",
         raw = await asyncio.to_thread(
             _call_llm_sync,
             cfg,
-            'Return strict JSON: {"ok": true, "msg": "ready"}',
-            "Ping test.",
+            'Return JSON: {"ok": true}',
+            "Ping.",
             60,
-            6.5,
+            7.0,
         )
         ms = int((time.time() - t0) * 1000)
-        parsed = _extract_json_obj(raw)
-        if parsed is not None or raw:
+        if raw:
             return {"ok": True, "provider": prov, "model": chosen_model, "ms": ms}
         return {"ok": False, "error": "Empty response from provider."}
     except urllib.error.HTTPError as e:
@@ -310,20 +316,19 @@ async def test_llm_connection(provider: str, api_key: str = "", model: str = "",
 
 def _build_bot_dossier(room_obj: Any, bot: Any, now: float) -> dict[str, Any]:
     b = bot.brain
-    history = [f"{r} ({int(max(0, now - ts))}s ago)" for r, _, ts in b.own_history[-6:]]
+    history = [f"{r} ({int(max(0, now - ts))}s ago)" for r, _, ts in b.own_history[-5:]]
     sightings = []
-    for s in b.sightings[-10:]:
+    for s in b.sightings[-8:]:
         age = int(max(0, now - s.ts))
-        tag = s.kind.upper()
         if s.kind == "seen":
             sightings.append(f"saw {s.perceived_name} in {s.room} ({age}s ago)")
         elif s.kind == "cams_seen":
-            sightings.append(f"saw {s.perceived_name} in {s.room} ON CAMS ({age}s ago)")
+            sightings.append(f"saw {s.perceived_name} in {s.room} on cams ({age}s ago)")
         elif s.kind == "visual_clear":
-            sightings.append(f"WATCHED {s.perceived_name} do visual task ({s.extra}) in {s.room} -> 100% HARD CLEARED")
+            sightings.append(f"watched {s.perceived_name} do visual task ({s.extra}) in {s.room} -> HARD CLEARED")
         else:
-            via = " ON CAMS" if "cams" in (s.extra or "") else ""
-            sightings.append(f"WITNESSED {s.perceived_name} {tag} in {s.room}{via} ({age}s ago)!")
+            via = " on cams" if "cams" in (s.extra or "") else ""
+            sightings.append(f"WITNESSED {s.perceived_name} {s.kind.upper()} in {s.room}{via} ({age}s ago)!")
 
     if b.saw_own_doppelganger:
         dr, dts = b.saw_own_doppelganger
@@ -334,33 +339,16 @@ def _build_bot_dossier(room_obj: Any, bot: Any, now: float) -> dict[str, Any]:
         if info[0] >= 3.0:
             p = room_obj.get_player(pid)
             if p and p.alive:
-                together.append(f"{p.name} ({int(info[0])}s around {info[1]})")
+                together.append(f"{p.name} ({int(info[0])}s in {info[1]})")
 
     trusted = []
     for pid, score in b.trust.items():
         if score >= 16.0:
             p = room_obj.get_player(pid)
             if p and p.alive:
-                why = []
-                if b.defended_by.get(pid, 0) > 0:
-                    why.append("defended me before")
-                if b.marinate_sec.get(pid, 0.0) >= 8.0:
-                    why.append("stayed near me without killing")
-                if pid in b.vouched_for:
-                    why.append("i vouched for them")
-                trusted.append(f"{p.name} (trust {int(score)}: {', '.join(why) or 'safe'})")
+                trusted.append(p.name)
 
-    sus_list = []
-    for pid, sc in sorted(b.suspicion.items(), key=lambda kv: -kv[1])[:4]:
-        if sc >= 12.0:
-            p = room_obj.get_player(pid)
-            if p and p.alive:
-                rsn = b.sus_reasons.get(pid, "")
-                sus_list.append(f"{p.name} ({int(sc)}" + (f": {rsn}" if rsn else "") + ")")
-
-    partners = []
-    if bot.role == "impostor":
-        partners = [p.name for p in room_obj.players if p.role == "impostor" and p.id != bot.id]
+    partners = [p.name for p in room_obj.players if p.role == "impostor" and p.id != bot.id] if bot.role == "impostor" else []
 
     return {
         "name": bot.name,
@@ -368,20 +356,16 @@ def _build_bot_dossier(room_obj: Any, bot: Any, now: float) -> dict[str, Any]:
         "role": bot.role,
         "impostor_partners": partners,
         "personality": b.personality,
-        "alibi_room": b.fake_alibi_room if bot.role == "impostor" else b.claimed_alibi_room,
-        "room_timeline": history,
-        "eyewitness_memory": sightings,
-        "walked_with_this_round": together,
+        "where_i_was": history,
+        "fake_alibi_if_impostor": b.fake_alibi_room if bot.role == "impostor" else None,
+        "what_i_saw": sightings,
+        "walked_with": together,
         "hard_cleared": [room_obj.get_player(pid).name for pid in b.hard_cleared if room_obj.get_player(pid) and room_obj.get_player(pid).alive],
-        "trusted_allies": trusted,
-        "current_suspicions": sus_list,
-        "already_pledged_vote": room_obj.get_player(b.meeting_vote_pledge).name if (b.meeting_vote_pledge and room_obj.get_player(b.meeting_vote_pledge)) else None,
-        "already_vouched_this_meeting": [room_obj.get_player(pid).name for pid in b.meeting_vouched_pids if room_obj.get_player(pid)],
+        "people_i_trust": trusted,
     }
 
 
 def _select_responder_bots(room_obj: Any, speaker: Any, text: str, max_bots: int = 2) -> list[Any]:
-    """Choose the exact 1-2 living bots who SHOULD reply to `text` right now."""
     m = room_obj.meeting or {}
     living_bots = [p for p in room_obj.players if p.alive and p.is_bot and p.id != speaker.id]
     if not living_bots:
@@ -396,19 +380,16 @@ def _select_responder_bots(room_obj: Any, speaker: Any, text: str, max_bots: int
             mentioned.append(bot)
 
     chosen: list[Any] = []
-    # 1. Directly named / questioned / accused bot ALWAYS responds first!
     for b in mentioned:
         if b not in chosen and len(chosen) < max_bots:
             chosen.append(b)
 
-    # 2. If asking "where" and reporter is a bot who hasn't spoken yet, reporter responds!
     rep = room_obj.get_player(m.get("reporter_id"))
     if rep and rep.is_bot and rep.alive and rep.id != speaker.id and rep not in chosen:
         if rep.brain.spoke_count == 0 or any(w in low for w in ("where", "who", "body", "在哪", "哪", "谁")):
             if len(chosen) < max_bots:
                 chosen.insert(0, rep)
 
-    # 3. Any bot with hard crime sightings / strong suspicion / high trust reaction!
     def _relevance(bot: Any) -> float:
         br = bot.brain
         score = 0.0
@@ -420,9 +401,7 @@ def _select_responder_bots(room_obj: Any, speaker: Any, text: str, max_bots: int
             score += 22.0
         if br.trust.get(speaker.id, 0.0) >= 18.0:
             score += 14.0
-        top_sus = max(br.suspicion.values(), default=0.0)
-        score += min(28.0, top_sus * 0.35)
-        score -= br.spoke_count * 7.0
+        score -= br.spoke_count * 6.0
         return score
 
     for bot in sorted(living_bots, key=_relevance, reverse=True):
@@ -431,87 +410,27 @@ def _select_responder_bots(room_obj: Any, speaker: Any, text: str, max_bots: int
     return chosen[:max_bots]
 
 
-def _apply_llm_updates(room_obj: Any, bot: Any, item: dict[str, Any], zh: bool, now: float):
-    """Apply structured deduction, suspicion, vouch, visual-watch, and vote updates from the LLM."""
+def _apply_simple_vote_update(room_obj: Any, bot: Any, vote_val: str, ready_val: Any):
     b = bot.brain
     m = room_obj.meeting
     if not m:
         return
-
-    def _find_player(label: str) -> Any | None:
-        if not label:
-            return None
-        s = str(label).strip().lower()
-        for p in room_obj.players:
-            if p.name.lower() == s or p.color.lower() == s:
-                return p
-        return None
-
-    # 1. Suspicion deltas
-    sus_deltas = item.get("sus_deltas")
-    reasons = item.get("reason") if isinstance(item.get("reason"), dict) else {}
-    if isinstance(sus_deltas, dict):
-        for pname, delta in sus_deltas.items():
-            tp = _find_player(pname)
-            if not tp or tp.id == bot.id or not tp.alive:
-                continue
-            try:
-                dval = max(-65.0, min(85.0, float(delta)))
-            except Exception:
-                continue
-            # Never let a bot frame a hard-cleared crewmate lightly
-            if tp.id in b.hard_cleared and dval > 0:
-                dval *= 0.2
-            b.suspicion[tp.id] = max(-60.0, min(140.0, b.suspicion.get(tp.id, 0.0) + dval))
-            if pname in reasons and str(reasons[pname]).strip():
-                b.sus_reasons[tp.id] = str(reasons[pname]).strip()[:90]
-            if dval >= 28.0:
-                m.setdefault("accused_ids", set()).add(tp.id)
-                m.setdefault("last_accuser_by_target", {})[tp.id] = (bot.id, b.sus_reasons.get(tp.id, "sus in chat"))
-                m["active_push"] = {
-                    "target_id": tp.id,
-                    "target_name": tp.name if zh else tp.name.lower(),
-                    "by_id": bot.id,
-                    "by_name": bot.name if zh else bot.name.lower(),
-                    "reason": b.sus_reasons.get(tp.id, ""),
-                }
-
-    # 2. Vouches / clears
-    vouch_list = item.get("vouch")
-    if isinstance(vouch_list, list):
-        for pname in vouch_list:
-            tp = _find_player(pname)
-            if tp and tp.id != bot.id and tp.alive:
-                b.vouched_for.add(tp.id)
-                b.meeting_vouched_pids.add(tp.id)
-                b.suspicion[tp.id] = min(b.suspicion.get(tp.id, 0.0), 8.0)
-                if b.meeting_vote_pledge == tp.id:
-                    b.meeting_vote_pledge = None
-
-    # 3. Vote intent & conclusion readiness (bots WAIT until there's a real conclusion before voting!)
-    vi = str(item.get("vote_intent") or "").strip().lower()
-    if vi and vi not in ("undecided", "none", "skip"):
-        tp = _find_player(vi)
-        if tp and tp.id != bot.id and tp.alive:
+    vi = str(vote_val or "").strip().lower()
+    if vi and vi not in ("undecided", "none", "skip", "null"):
+        tp = next((p for p in room_obj.players if p.alive and p.id != bot.id and (p.name.lower() == vi or p.color.lower() == vi)), None)
+        if tp:
             b.meeting_vote_pledge = tp.id
             b.meeting_vouched_pids.discard(tp.id)
-            b.suspicion[tp.id] = max(b.suspicion.get(tp.id, 0.0), 48.0)
+            b.suspicion[tp.id] = max(b.suspicion.get(tp.id, 0.0), 58.0)
+            m.setdefault("accused_ids", set()).add(tp.id)
     elif vi == "skip":
         b.meeting_vote_pledge = None
 
-    if item.get("ready_to_vote") is True:
+    if ready_val is True:
         b.ready_to_vote = True
         m["conclusion_votes"] = m.get("conclusion_votes", 0) + 1
-    elif item.get("ready_to_vote") is False:
+    elif ready_val is False:
         b.ready_to_vote = False
-
-    # 4. Visual task watch offer ("come watch me medbay scan!")
-    wv = item.get("watch_visual")
-    if isinstance(wv, dict) and bot.role == "crewmate":
-        tp = _find_player(wv.get("target", ""))
-        rm = str(wv.get("room", "")).strip()
-        if tp and tp.alive and rm in ("MedBay", "Weapons", "Shields", "Storage"):
-            b.watch_visual_job = {"target_id": tp.id, "room": rm, "task_kind": "medscan", "expires_at": 0.0}
 
 
 async def generate_llm_meeting_replies(
@@ -521,7 +440,7 @@ async def generate_llm_meeting_replies(
     target_bots: list[Any] | None = None,
     reply_to: dict[str, Any] | None = None,
 ) -> list[tuple[Any, str]]:
-    """Call the active real-time LLM to produce genuine, in-character Among Us replies + deduction updates."""
+    """Call the active real-time LLM to produce completely free, natural in-character replies!"""
     cfg = resolve_llm_config(room_obj)
     if not cfg or room_obj.phase != "meeting" or not room_obj.meeting:
         return []
@@ -532,7 +451,7 @@ async def generate_llm_meeting_replies(
 
     responders = target_bots or (
         _select_responder_bots(room_obj, trigger_speaker, trigger_text, max_bots=2)
-        if trigger_speaker else [p for p in room_obj.players if p.alive and p.is_bot][:2]
+        if trigger_speaker else [p for p in room_obj.players if p.alive and p.is_bot][:1]
     )
     responders = [b for b in responders if b and b.alive and b.is_bot]
     if not responders:
@@ -540,24 +459,18 @@ async def generate_llm_meeting_replies(
 
     living = [f"{p.name} ({p.color})" for p in room_obj.players if p.alive]
     dead = [f"{p.name} ({p.color})" for p in room_obj.players if not p.alive]
-    chat_lines = [f"{c['sender_name']}: {c['text']}" for c in (m.get("chat") or [])[-16:]]
+    chat_lines = [f"{c['sender_name']}: {c['text']}" for c in (m.get("chat") or [])[-18:]]
     dossiers = [_build_bot_dossier(room_obj, bot, now) for bot in responders]
 
-    lang_rule = (
-        "用自然的中文回复，像真人在游戏语音/聊天里随便说话一样，不要机械模板。"
-        if zh else
-        "Reply in natural casual English like a real person chatting in an Among Us lobby. Say whatever actually makes sense for your character — no scripted templates or rigid phrasing."
-    )
-
+    lang_hint = "Write each bot's `text` in natural casual Chinese." if zh else "Write each bot's `text` in natural casual English."
     system_prompt = (
-        "You are a player in an Among Us (The Skeld) meeting talking naturally with the other players.\n"
-        f"{lang_rule}\n"
-        "Only rely on your own private dossier (what you actually saw, where you went, your role, who you trust/suspect) and the public chat — never cheat or claim knowledge you don't have.\n"
-        "If you are a Crewmate, think logically and respond directly to what was just said. If you are an Impostor, blend in, lie convincingly when needed, and don't rat out yourself or your partner.\n"
-        "If `replying_to` is present, the player replied directly to your message, so answer them directly.\n"
-        "Keep ready_to_vote=false while people are still figuring things out; set ready_to_vote=true once you feel there is a clear conclusion.\n"
-        "Return strict JSON:\n"
-        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"your natural message","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"short reason"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","ready_to_vote":false,"watch_visual":null}]}'
+        "You are roleplaying players in an Among Us meeting. Talk completely normally like real people chatting — say whatever naturally makes sense in response to the chat.\n"
+        f"{lang_hint}\n"
+        "Each bot only knows its own private dossier (`where_i_was`, `what_i_saw`, `walked_with`, `role`) plus the public chat.\n"
+        "Crewmates think logically from what they saw and heard. Impostors try to blend in and lie smoothly without exposing themselves or their partner.\n"
+        "If `replying_to` is set, the player replied directly to that bot's message — answer them directly.\n"
+        "Set `ready` to false while still talking/figuring things out, and true only when you feel ready to vote.\n"
+        'Respond ONLY with JSON like: {"replies":[{"bot":"4","text":"your natural message","vote":"undecided","ready":false}]}'
     )
 
     meeting_ctx = {
@@ -566,50 +479,69 @@ async def generate_llm_meeting_replies(
         "victim": m.get("victim_name"),
         "body_room": m.get("body_room"),
         "shapeshifter_enabled": bool(room_obj.config.get("shapeshifter_enabled", True)),
-        "impostor_count_setting": int(room_obj.config.get("impostor_count", 1)),
         "living_players": living,
         "dead_players": dead,
         "chat_so_far": chat_lines,
-        "latest_message": f"{trigger_speaker.name}: {trigger_text}" if trigger_speaker else "(Meeting just started — reporter should report first!)",
+        "latest_message": f"{trigger_speaker.name}: {trigger_text}" if trigger_speaker else trigger_text,
         "replying_to": (
-            {"to_bot": reply_to["sender_name"], "their_previous_message": reply_to.get("text", "")}
+            {"to_bot": reply_to["sender_name"], "their_message": reply_to.get("text", "")}
             if reply_to else None
         ),
-        "bots_to_respond_in_order": dossiers,
+        "bots_to_answer": dossiers,
     }
     user_prompt = json.dumps(meeting_ctx, ensure_ascii=False)
 
     try:
-        raw = await asyncio.to_thread(_call_llm_sync, cfg, system_prompt, user_prompt, 800, 8.5)
+        raw = await asyncio.to_thread(_call_llm_sync, cfg, system_prompt, user_prompt, 650, 9.0)
         parsed = _extract_json_obj(raw)
-        if not parsed:
-            return []
-        items = parsed.get("responses")
-        if not isinstance(items, list):
-            return []
-
         out: list[tuple[Any, str]] = []
         used_ids: set[str] = set()
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            bname = str(item.get("bot") or "").strip().lower()
-            bot = next((bt for bt in responders if bt.name.lower() == bname or bt.color.lower() == bname), None)
-            if not bot:
-                bot = next((bt for bt in responders if bt.id not in used_ids), None)
-            if not bot or bot.id in used_ids or not bot.alive:
-                continue
-            reply = str(item.get("reply") or "").strip()
-            # Strip accidental quotes or bot-name prefixes like "Luna: ..."
-            reply = re.sub(rf"^{re.escape(bot.name)}\s*[:：\-]\s*", "", reply, flags=re.IGNORECASE).strip().strip('"').strip("'")
-            if not reply:
-                continue
-            if len(reply) > 165:
-                reply = reply[:162].rstrip() + "..."
-            used_ids.add(bot.id)
-            _apply_llm_updates(room_obj, bot, item, zh, now)
-            out.append((bot, reply))
+
+        if parsed:
+            items = parsed.get("replies") or parsed.get("responses")
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    bname = str(item.get("bot") or "").strip().lower()
+                    bot = next((bt for bt in responders if bt.name.lower() == bname or bt.color.lower() == bname), None)
+                    if not bot:
+                        bot = next((bt for bt in responders if bt.id not in used_ids), None)
+                    if not bot or bot.id in used_ids or not bot.alive:
+                        continue
+                    reply = str(item.get("text") or item.get("reply") or "").strip()
+                    reply = re.sub(rf"^{re.escape(bot.name)}\s*[:：\-]\s*", "", reply, flags=re.IGNORECASE).strip().strip('"').strip("'")
+                    if not reply:
+                        continue
+                    if len(reply) > 175:
+                        reply = reply[:172].rstrip() + "..."
+                    used_ids.add(bot.id)
+                    _apply_simple_vote_update(room_obj, bot, item.get("vote") or item.get("vote_intent") or "", item.get("ready", item.get("ready_to_vote")))
+                    out.append((bot, reply))
+        elif raw and responders:
+            # Plain-text salvage if model replied directly without JSON wrapper (NEVER drop back to templates!)
+            clean = raw.strip().strip('"').strip("'")
+            clean = re.sub(rf"^{re.escape(responders[0].name)}\s*[:：\-]\s*", "", clean, flags=re.IGNORECASE).strip()
+            if clean and not clean.startswith("{"):
+                out.append((responders[0], clean[:175]))
+
+        if out:
+            m["llm_last_error"] = ""
+            m["llm_reply_count"] = m.get("llm_reply_count", 0) + len(out)
+        else:
+            m["llm_last_error"] = "Empty parsed reply"
         return out
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", errors="ignore")[:140]
+        except Exception:
+            pass
+        err_msg = f"HTTP {e.code} {detail or e.reason}"
+        m["llm_last_error"] = err_msg
+        print(f"[amongus_llm error ({cfg['provider']})]: {err_msg}")
+        return []
     except Exception as exc:
+        m["llm_last_error"] = str(exc)[:140]
         print(f"[amongus_llm error ({cfg['provider']})]: {exc}")
         return []

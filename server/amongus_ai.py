@@ -1128,12 +1128,14 @@ def tick_bots_in_meeting(room_obj: Any, now: float) -> bool:
             if ready_spont:
                 ready_spont.sort(key=lambda bt: bt.brain.next_speak_at)
                 sbot = ready_spont[0]
-                if getattr(room_obj, "_on_meeting_llm_hook", None) and getattr(room_obj, "has_live_llm", lambda: False)() and m.get("llm_spont_count", 0) < 2:
-                    m["llm_spont_count"] = m.get("llm_spont_count", 0) + 1
-                    sbot.brain.spoke_count += 1
-                    sbot.brain.next_speak_at = now + random.uniform(14.0, 22.0)
-                    room_obj._on_meeting_llm_hook(room_obj, None, f"spontaneous_turn:{sbot.id}")
-                    changed = True
+                if getattr(room_obj, "_on_meeting_llm_hook", None) and getattr(room_obj, "has_live_llm", lambda: False)():
+                    # In Live LLM mode, NEVER leak hardcoded built-in templates into spontaneous chat!
+                    if m.get("llm_spont_count", 0) < 4:
+                        m["llm_spont_count"] = m.get("llm_spont_count", 0) + 1
+                        sbot.brain.spoke_count += 1
+                        sbot.brain.next_speak_at = now + random.uniform(14.0, 22.0)
+                        room_obj._on_meeting_llm_hook(room_obj, None, f"spontaneous_turn:{sbot.id}")
+                        changed = True
                 else:
                     line = _compose_bot_remark(room_obj, sbot, now)
                     sbot.brain.spoke_count += 1

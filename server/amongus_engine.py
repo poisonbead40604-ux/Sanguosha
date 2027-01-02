@@ -1012,11 +1012,14 @@ class AmongUsRoom:
             except Exception:
                 pass
         if speaker.alive:
-            if (not from_ai) and self._on_meeting_llm_hook and self.has_live_llm():
-                try:
-                    self._on_meeting_llm_hook(self, speaker, clean, reply_to=reply_to)
-                except Exception:
-                    on_chat_message(self, speaker, clean, self.now(), reply_to=reply_to)
+            if self._on_meeting_llm_hook and self.has_live_llm():
+                # In Live LLM mode, NEVER let hardcoded built-in scripts hijack bot replies!
+                if not from_ai:
+                    try:
+                        self._on_meeting_llm_hook(self, speaker, clean, reply_to=reply_to)
+                    except Exception as exc:
+                        if self.meeting:
+                            self.meeting["llm_last_error"] = str(exc)[:120]
             else:
                 on_chat_message(self, speaker, clean, self.now(), reply_to=reply_to)
         return None
@@ -1380,6 +1383,8 @@ class AmongUsRoom:
             }
 
         llm_cfg = resolve_llm_config(self)
+        llm_err = (self.meeting or {}).get("llm_last_error", "")
+        llm_cnt = (self.meeting or {}).get("llm_reply_count", 0)
         out: dict[str, Any] = {
             "type": "au_state",
             "code": self.code,
@@ -1394,8 +1399,8 @@ class AmongUsRoom:
             "phase": self.phase,
             "config": self.config,
             "ai_active": (
-                {"provider": llm_cfg["provider"], "model": llm_cfg["model"], "live": True}
-                if llm_cfg else {"provider": "builtin", "model": "Built-In Smart Deduction", "live": False}
+                {"provider": llm_cfg["provider"], "model": llm_cfg["model"], "live": True, "error": llm_err, "count": llm_cnt}
+                if llm_cfg else {"provider": "builtin", "model": "Built-In Smart Deduction", "live": False, "error": "", "count": 0}
             ),
             "players": [self._serialize_player_for(p, viewer, now) for p in self.players],
             "roster": [

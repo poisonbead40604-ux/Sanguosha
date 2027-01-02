@@ -1565,7 +1565,7 @@ def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: st
         try:
             await broadcast_amongus_pos(room)
             replies = await generate_llm_meeting_replies(room, speaker, text, target_bots=responders, reply_to=reply_to)
-            if room.phase != "meeting" or room.meeting is not m:
+            if room.phase != "meeting" or room.meeting is not m or m.get("llm_req_seq") != req_seq:
                 return
             if replies:
                 queue_llm_replies(room, replies, room.now(), priority=3)
