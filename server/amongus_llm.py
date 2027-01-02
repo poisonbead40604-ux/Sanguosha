@@ -158,7 +158,7 @@ def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, ma
     if provider == "gemini":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         gen_cfg: dict[str, Any] = {
-            "temperature": 0.78,
+            "temperature": 0.92,
             "maxOutputTokens": max(700, max_tokens),
             "responseMimeType": "application/json",
         }
@@ -187,7 +187,7 @@ def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, ma
         }
         payload = {
             "model": model,
-            "temperature": 0.72,
+            "temperature": 0.92,
             "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
             "messages": [
@@ -208,7 +208,7 @@ def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, ma
             "model": model,
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.72, "num_predict": max_tokens},
+            "options": {"temperature": 0.92, "num_predict": max_tokens},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -544,24 +544,20 @@ async def generate_llm_meeting_replies(
     dossiers = [_build_bot_dossier(room_obj, bot, now) for bot in responders]
 
     lang_rule = (
-        "只用自然随意的中文玩家口语直接回复（像真人在游戏里聊天，不要用破折号、括号备注、播报腔或格式化模板，直接回答对方的问题和观点）."
+        "用自然的中文回复，像真人在游戏语音/聊天里随便说话一样，不要机械模板。"
         if zh else
-        "Talk like a real friend playing Among Us! Casual lowercase chat, natural length (short or detailed as needed to directly answer what the player asked). STRICTLY NO em-dashes (—), NO robotic summaries, NO generic template filler."
+        "Reply in natural casual English like a real person chatting in an Among Us lobby. Say whatever actually makes sense for your character — no scripted templates or rigid phrasing."
     )
 
     system_prompt = (
-        "You are playing Among Us (The Skeld) in real time with a human player. Respond DIRECTLY and naturally to what they actually said!\n"
+        "You are a player in an Among Us (The Skeld) meeting talking naturally with the other players.\n"
         f"{lang_rule}\n"
-        "CORE RULES:\n"
-        "1. NEVER cheat! Each bot ONLY knows its own private dossier + the public chat.\n"
-        "2. ANSWER DIRECTLY — ZERO MISREADING: Pay careful attention to WHO is talking about WHOM and negations! "
-        "For example, if player says '4 thinks im clear', player is asking 4 to confirm whether player is clear (NOT defending 4!). "
-        "If player says 'it wasnt a shapeshifter', engage with why it wasn't a shapeshifter instead of repeating 'watch out for shapeshifter'.\n"
-        "3. If `replying_to` is present, the player specifically replied to THAT bot's earlier message — respond directly to that thread!\n"
-        "4. Crewmates deduce honestly from memory (timelines, alibi lies, elimination, shapeshifter frames, marination trust). Impostors lie smoothly and blend in.\n"
-        "5. WAIT FOR CONCLUSION BEFORE VOTING: keep ready_to_vote=false while discussing; set ready_to_vote=true only when there is a real conclusion.\n"
-        "6. Output STRICT JSON ONLY:\n"
-        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"direct natural chat reply","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"why"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","ready_to_vote":false,"watch_visual":null}]}'
+        "Only rely on your own private dossier (what you actually saw, where you went, your role, who you trust/suspect) and the public chat — never cheat or claim knowledge you don't have.\n"
+        "If you are a Crewmate, think logically and respond directly to what was just said. If you are an Impostor, blend in, lie convincingly when needed, and don't rat out yourself or your partner.\n"
+        "If `replying_to` is present, the player replied directly to your message, so answer them directly.\n"
+        "Keep ready_to_vote=false while people are still figuring things out; set ready_to_vote=true once you feel there is a clear conclusion.\n"
+        "Return strict JSON:\n"
+        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"your natural message","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"short reason"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","ready_to_vote":false,"watch_visual":null}]}'
     )
 
     meeting_ctx = {
