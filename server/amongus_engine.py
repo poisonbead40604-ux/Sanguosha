@@ -945,12 +945,47 @@ class AmongUsRoom:
             except Exception:
                 pass
 
-    def post_chat(self, speaker: AmongUsPlayer, text: str, from_ai: bool = False) -> str | None:
+    def post_chat(
+        self,
+        speaker: AmongUsPlayer,
+        text: str,
+        from_ai: bool = False,
+        reply_to_id: int | None = None,
+        reply_to_bot_id: str | None = None,
+    ) -> str | None:
         if self.phase != "meeting" or not self.meeting:
             return "Chat is open during meetings."
         clean = text.strip()[:180]
         if not clean:
             return None
+
+        reply_to: dict[str, Any] | None = None
+        if reply_to_id is not None:
+            orig = next((c for c in reversed(self.meeting["chat"]) if c.get("id") == reply_to_id), None)
+            if orig:
+                reply_to = {
+                    "msg_id": orig["id"],
+                    "sender_id": orig["sender_id"],
+                    "sender_name": orig["sender_name"],
+                    "color": orig["color"],
+                    "text": orig["text"][:100],
+                    "text_en": (orig.get("text_en") or orig["text"])[:100],
+                    "text_zh": (orig.get("text_zh") or orig["text"])[:100],
+                }
+        elif reply_to_bot_id:
+            target_p = self.get_player(str(reply_to_bot_id))
+            if target_p and target_p.id != speaker.id:
+                last_from = next((c for c in reversed(self.meeting["chat"]) if c.get("sender_id") == target_p.id), None)
+                reply_to = {
+                    "msg_id": last_from["id"] if last_from else None,
+                    "sender_id": target_p.id,
+                    "sender_name": target_p.name,
+                    "color": target_p.color,
+                    "text": (last_from["text"][:100] if last_from else ""),
+                    "text_en": ((last_from.get("text_en") or last_from["text"])[:100] if last_from else ""),
+                    "text_zh": ((last_from.get("text_zh") or last_from["text"])[:100] if last_from else ""),
+                }
+
         biling = build_bilingual_chat_fields(clean)
         msg = {
             "id": self._uid(),
@@ -963,6 +998,7 @@ class AmongUsRoom:
             "text_zh": biling["text_zh"],
             "src_lang": biling["src_lang"],
             "translated": False,
+            "reply_to": reply_to,
         }
         self.meeting["chat"].append(msg)
         self.meeting["last_chat_at"] = self.now()
@@ -978,11 +1014,11 @@ class AmongUsRoom:
         if speaker.alive:
             if (not from_ai) and self._on_meeting_llm_hook and self.has_live_llm():
                 try:
-                    self._on_meeting_llm_hook(self, speaker, clean)
+                    self._on_meeting_llm_hook(self, speaker, clean, reply_to=reply_to)
                 except Exception:
-                    on_chat_message(self, speaker, clean, self.now())
+                    on_chat_message(self, speaker, clean, self.now(), reply_to=reply_to)
             else:
-                on_chat_message(self, speaker, clean, self.now())
+                on_chat_message(self, speaker, clean, self.now(), reply_to=reply_to)
         return None
 
     def cast_vote(self, voter: AmongUsPlayer, target_id: str) -> str | None:

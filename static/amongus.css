@@ -643,3 +643,94 @@ html, body {
   border-color: #f87171;
   color: #fecaca;
 }
+
+/* Click-to-Reply Chat Bubbles & Quoted Reply Bar */
+.chat-msg.clickable-reply {
+  cursor: pointer;
+  transition: background 0.12s, transform 0.08s;
+  position: relative;
+}
+.chat-msg.clickable-reply:hover {
+  background: rgba(30, 46, 74, 0.92);
+}
+.cm-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cm-reply-btn {
+  font-size: 10px;
+  font-weight: 800;
+  color: #7dd3fc;
+  background: rgba(14, 116, 144, 0.25);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+.chat-msg:hover .cm-reply-btn { opacity: 1; background: rgba(2, 132, 199, 0.45); }
+.cm-reply-quote {
+  margin: 3px 0 5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.72);
+  border-left: 3px solid #38bdf8;
+  font-size: 11px;
+  color: #94a3b8;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-reply-quote strong {
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.chat-reply-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  background: rgba(14, 30, 54, 0.95);
+  border-left: 3.5px solid #38bdf8;
+  border-top: 1px solid rgba(56, 189, 248, 0.32);
+  font-size: 11.5px;
+}
+.crb-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.crb-who { font-weight: 900; color: #7dd3fc; flex-shrink: 0; }
+.crb-preview { color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; }
+.crb-cancel {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 14px;
+  font-weight: 900;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.crb-cancel:hover { color: #f87171; }
+.vc-reply-ico {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(14, 116, 144, 0.35);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  cursor: pointer;
+  font-weight: 800;
+}
+.vc-reply-ico:hover { background: rgba(2, 132, 199, 0.72); color: #fff; }

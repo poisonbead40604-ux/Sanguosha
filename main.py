@@ -1509,7 +1509,7 @@ def _schedule_amongus_chat_translation(room: AmongUsRoom, msg: dict):
         pass
 
 
-def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: str):
+def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: str, reply_to: dict | None = None):
     """Real-time non-blocking LLM bot responder with instant typing indicator & zero-fail fallback!"""
     from server.amongus_ai import _compose_bot_remark, _typing_duration_50wpm, on_chat_message, queue_llm_replies
     from server.amongus_llm import _select_responder_bots, generate_llm_meeting_replies
@@ -1520,6 +1520,12 @@ def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: st
 
     now = room.now()
     # Pick target responders immediately so the right bot's live typing indicator appears right away!
+    replied_bot = None
+    if reply_to and reply_to.get("sender_id"):
+        cand = room.get_player(reply_to["sender_id"])
+        if cand and cand.is_bot and cand.alive and (not speaker or cand.id != speaker.id):
+            replied_bot = cand
+
     if speaker is None:
         if isinstance(text, str) and text.startswith("spontaneous_turn:"):
             sid = text.split(":", 1)[1]
@@ -1529,6 +1535,9 @@ def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: st
         else:
             rep = room.get_player(m.get("reporter_id"))
             responders = [rep] if (rep and rep.is_bot and rep.alive) else []
+    elif replied_bot is not None:
+        # User explicitly clicked Reply on this bot -> ONLY this bot answers directly!
+        responders = [replied_bot]
     else:
         responders = _select_responder_bots(room, speaker, text, max_bots=2)
 
@@ -1555,7 +1564,7 @@ def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: st
     async def _run():
         try:
             await broadcast_amongus_pos(room)
-            replies = await generate_llm_meeting_replies(room, speaker, text, target_bots=responders)
+            replies = await generate_llm_meeting_replies(room, speaker, text, target_bots=responders, reply_to=reply_to)
             if room.phase != "meeting" or room.meeting is not m:
                 return
             if replies:
@@ -1566,7 +1575,7 @@ def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: st
                 if m.get("typing_lock") and m["typing_lock"].get("llm_pending"):
                     m["typing_lock"] = None
                 if speaker is not None:
-                    on_chat_message(room, speaker, text, room.now())
+                    on_chat_message(room, speaker, text, room.now(), reply_to=reply_to)
                 elif responders:
                     rb = responders[0]
                     fb_line = _compose_bot_remark(room, rb, room.now())
@@ -1785,7 +1794,14 @@ async def ws_amongus_endpoint(ws: WebSocket):
                 err = room.attempt_report_or_emergency(player_id, emergency=True)
             elif action == "chat":
                 if me:
-                    err = room.post_chat(me, str(data.get("text", "")))
+                    rt_id = data.get("reply_to_id")
+                    rt_id_int = int(rt_id) if isinstance(rt_id, (int, float)) or (isinstance(rt_id, str) and rt_id.isdigit()) else None
+                    err = room.post_chat(
+                        me,
+                        str(data.get("text", "")),
+                        reply_to_id=rt_id_int,
+                        reply_to_bot_id=str(data.get("reply_to_bot_id") or "").strip() or None,
+                    )
             elif action == "vote":
                 if me:
                     err = room.cast_vote(me, str(data.get("target_id", "skip")))

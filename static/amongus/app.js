@@ -61,6 +61,7 @@ class AmongUsApp {
       if (raw) this.customBotNames = JSON.parse(raw) || {};
     } catch (_) {}
     this.selectedVote = null;
+    this.replyTarget = null; // { msg_id, sender_id, sender_name, color, text }
     this.toastUntil = 0;
 
     // Active modal controllers
@@ -208,6 +209,7 @@ class AmongUsApp {
       $("splash-overlay").classList.add("hidden");
       if (prevPhase !== "meeting") {
         this.selectedVote = null;
+        this._clearReplyTarget();
         this.lastChatCount = 0;
         this.lastChatDigest = "";
         this.spokenChatIds.clear();
@@ -1046,19 +1048,32 @@ class AmongUsApp {
     $("btn-close-cams").addEventListener("click", () => this._closeAllModals());
     $("btn-close-shift").addEventListener("click", () => this._closeAllModals());
 
-    // Meeting Chat & Voting
+    // Meeting Chat, Click-to-Reply & Voting
+    $("btn-cancel-reply")?.addEventListener("click", () => this._clearReplyTarget());
     $("chat-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const inp = $("chat-input");
       const txt = inp.value.trim();
       if (!txt) return;
-      this._send({ action: "chat", text: txt });
+      const payload = { action: "chat", text: txt };
+      if (this.replyTarget) {
+        if (this.replyTarget.msg_id) payload.reply_to_id = this.replyTarget.msg_id;
+        else if (this.replyTarget.sender_id) payload.reply_to_bot_id = this.replyTarget.sender_id;
+      }
+      this._send(payload);
       inp.value = "";
+      this._clearReplyTarget();
       sfx.chat();
     });
     $("quick-chat-bar").querySelectorAll(".qc-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        this._send({ action: "chat", text: btn.dataset.qc });
+        const payload = { action: "chat", text: btn.dataset.qc };
+        if (this.replyTarget) {
+          if (this.replyTarget.msg_id) payload.reply_to_id = this.replyTarget.msg_id;
+          else if (this.replyTarget.sender_id) payload.reply_to_bot_id = this.replyTarget.sender_id;
+        }
+        this._send(payload);
+        this._clearReplyTarget();
         sfx.chat();
       });
     });
@@ -1583,11 +1598,26 @@ class AmongUsApp {
             ${!p.alive ? `<div style="font-size:10px;color:#ef4444;font-weight:800;">${t("tagDead")}</div>` : ""}
           </div>
         </div>
-        <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
+        <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; align-items:center;">
           ${isPartner ? `<span class="vc-tag imp-partner">${t("tagPartner")}</span>` : (isImpMate ? `<span class="vc-tag imp-partner">${t("tagImp")}</span>` : "")}
           ${p.id === m.reporter_id ? '<span class="vc-tag reporter">📢</span>' : ""}
           ${votedSet.has(p.id) ? `<span class="vc-tag voted">${t("tagVoted")}</span>` : ""}
+          ${p.alive && p.id !== st.you_id ? `<button type="button" class="vc-reply-ico" data-reply-pid="${p.id}" title="Reply directly to ${p.name}">↩</button>` : ""}
         </div>`;
+      const repBtn = card.querySelector(".vc-reply-ico");
+      if (repBtn) {
+        repBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const lastFrom = [...(m.chat || [])].reverse().find((x) => x.sender_id === p.id);
+          this._setReplyTarget({
+            msg_id: lastFrom ? lastFrom.id : null,
+            sender_id: p.id,
+            sender_name: p.name,
+            color: p.color,
+            text: lastFrom ? (getLang() === "zh" ? (lastFrom.text_zh || lastFrom.text) : (lastFrom.text_en || lastFrom.text)) : "",
+          });
+        });
+      }
       if (p.alive && st.you_alive && m.voting_open && !m.my_vote) {
         card.addEventListener("click", () => {
           this.selectedVote = p.id;
@@ -1622,15 +1652,55 @@ class AmongUsApp {
       for (const c of chat) {
         const displayTxt = resolveMsgText(c);
         const div = document.createElement("div");
-        div.className = "chat-msg";
+        const canReply = c.alive && c.sender_id !== st.you_id;
+        div.className = `chat-msg${canReply ? " clickable-reply" : ""}`;
         div.style.borderLeftColor = COLOR_HEX[c.color] || "#64748b";
+
+        const headRow = document.createElement("div");
+        headRow.className = "cm-head-row";
         const nameDiv = document.createElement("div");
         nameDiv.className = "cm-name";
         nameDiv.style.color = COLOR_HEX[c.color] || "#f8fafc";
         nameDiv.textContent = `${c.sender_name}${!c.alive ? t("ghostTag") : ""}`;
+        headRow.appendChild(nameDiv);
+        if (canReply) {
+          const rBtn = document.createElement("button");
+          rBtn.type = "button";
+          rBtn.className = "cm-reply-btn";
+          rBtn.textContent = lang === "zh" ? "↩ 回复" : "↩ Reply";
+          rBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            this._setReplyTarget({ msg_id: c.id, sender_id: c.sender_id, sender_name: c.sender_name, color: c.color, text: displayTxt });
+          });
+          headRow.appendChild(rBtn);
+          div.addEventListener("click", () => {
+            this._setReplyTarget({ msg_id: c.id, sender_id: c.sender_id, sender_name: c.sender_name, color: c.color, text: displayTxt });
+          });
+        }
+        div.appendChild(headRow);
+
+        // Quoted Reply Box rendered right behind/above your message text!
+        if (c.reply_to && c.reply_to.sender_name) {
+          const qt = document.createElement("div");
+          qt.className = "cm-reply-quote";
+          qt.style.borderLeftColor = COLOR_HEX[c.reply_to.color] || "#38bdf8";
+          const qTxt = lang === "zh"
+            ? (c.reply_to.text_zh || c.reply_to.text || "")
+            : (c.reply_to.text_en || c.reply_to.text || "");
+          const strong = document.createElement("strong");
+          strong.style.color = COLOR_HEX[c.reply_to.color] || "#7dd3fc";
+          strong.textContent = `↩ ${c.reply_to.sender_name}`;
+          qt.appendChild(strong);
+          if (qTxt) {
+            const span = document.createElement("span");
+            span.textContent = `: "${qTxt}"`;
+            qt.appendChild(span);
+          }
+          div.appendChild(qt);
+        }
+
         const bodyDiv = document.createElement("div");
         bodyDiv.textContent = displayTxt;
-        div.appendChild(nameDiv);
         div.appendChild(bodyDiv);
         log.appendChild(div);
         // Speak newly arrived messages aloud when TTS is enabled!
@@ -1642,6 +1712,34 @@ class AmongUsApp {
       log.scrollTop = log.scrollHeight;
     }
     this._updateTypingIndicator();
+  }
+
+  _setReplyTarget(target) {
+    this.replyTarget = target;
+    const bar = $("chat-reply-bar");
+    if (!bar) return;
+    if (!target) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const lang = getLang();
+    bar.classList.remove("hidden");
+    bar.style.borderLeftColor = COLOR_HEX[target.color] || "#38bdf8";
+    const who = $("crb-who");
+    const prev = $("crb-preview");
+    if (who) {
+      who.style.color = COLOR_HEX[target.color] || "#7dd3fc";
+      who.textContent = lang === "zh" ? `↩ 回复 ${target.sender_name}` : `↩ Replying to ${target.sender_name}`;
+    }
+    if (prev) {
+      prev.textContent = target.text ? `"${target.text.slice(0, 70)}"` : (lang === "zh" ? "(直接对话)" : "(direct message)");
+    }
+    $("chat-input")?.focus();
+  }
+
+  _clearReplyTarget() {
+    this.replyTarget = null;
+    $("chat-reply-bar")?.classList.add("hidden");
   }
 
   _updateTypingIndicator() {

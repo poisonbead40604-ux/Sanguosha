@@ -1638,7 +1638,11 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
 
     ev_kill = any(w in low for w in ("killed", "kill", "murder", "stabbed", "knifed", "self report", "selfed", "刀", "杀", "自刀"))
     ev_vent = any(w in low for w in ("vent", "vented", "venting", "hopped in", "jumped in", "管道", "钻管道", "跳管"))
-    ev_shift = bool(
+    is_negated_shift = bool(
+        re.search(r"\b(not|wasnt|wasn't|isnt|isn't|no|never|cant|can't|couldn't|couldnt|doubt)\s+(a\s+|an\s+|the\s+|even\s+a\s+)?(ss|shapeshift\w*|shift\w*|morph\w*|disguis\w*)\b", low)
+        or any(w in low for w in ("不是变形", "没有变形", "不可能变形", "肯定不是变形", "no ss", "not ss", "wasnt ss", "wasn't ss", "isnt ss", "isn't ss"))
+    )
+    ev_shift = (not is_negated_shift) and bool(
         re.search(r"\bss\b", low)
         or any(w in low for w in ("shapeshift", "shifted", "morphed", "disguise", "trick everyone", "tricked", "framed", "pretend", "变形", "伪装", "假扮"))
     )
@@ -1649,17 +1653,27 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
     ev_5050 = any(w in low for w in ("vote me next", "if not ", "if its not", "if it's not", "50/50", "50 50", "trust me vote", "不是投我", "错了投我", "下轮投我"))
     ev_lying = any(w in low for w in ("lying", "liar", "wasnt in", "wasn't in", "not in ", "cap", "capping", "never saw", "trick", "tricking", "说谎", "撒谎", "没在", "骗人"))
 
+    # CRITICAL SUBJECT/OBJECT CHECK:
+    # Distinguish "<X> thinks im clear / <X> cleared me / do u trust me" from "I think <X> is clear"!
+    is_asking_self_clear = bool(
+        re.search(r"\b(thinks?|says?|knows?|said)\s+(im|i'm|i\s+am)\s+(clear|safe|good|innocent|crew)\b", low)
+        or re.search(r"\b(cleared|clears|vouched\s+for|vouches\s+for|trusts?)\s+me\b", low)
+        or re.search(r"\b(am\s+i|do\s+(?:u|you)\s+think\s+(?:im|i'm|i\s+am))\s+(clear|safe|good|innocent|crew)\b", low)
+        or re.search(r"\b(do\s+(?:u|you)|u|you)\s+(trust|clear|vouch\s+for)\s+me\b", low)
+        or any(w in low for w in ("觉得我是好人", "保我", "信我吗", "我安全吗", "说我清白", "能保我"))
+    )
+
     is_visual_clear = any(w in low for w in ("scanned", "medbay scan", "medscan", "asteroids", "did shields", "visual", "扫描", "打陨石", "开护盾", "可视化"))
-    is_vouch = is_visual_clear or any(w in low for w in (
+    is_vouch = (not is_asking_self_clear) and (is_visual_clear or any(w in low for w in (
         "safe", "clear", "vouch", "innocent", "hard clear", "with me", "w me", "was with", "good",
         "dont vote", "don't vote", "leave ", "trust ", "not ", "didnt do it", "didn't do it", "defend", "back up",
         "好人", "清白", "保", "和我一起", "别投", "信", "不是他",
-    ))
+    )))
     is_self_alibi = (
         any(w in low for w in ("i was", "i'm in", "im in", "been in", "doing ", "my task", "not me", "im crew", "i'm crew", "我在", "我刚在", "不是我", "我是好人", "我是船员"))
         or bool(room and not targets and "?" not in low and "？" not in low and len(low.split()) <= 5)
     )
-    is_accuse = (not is_self_confess) and (not (is_vouch and not any(w in low for w in ("killed", "vented", "shifted", "faked", "lying", "sus")))) and bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
+    is_accuse = (not is_self_confess) and (not is_asking_self_clear) and (not (is_vouch and not any(w in low for w in ("killed", "vented", "shifted", "faked", "lying", "sus")))) and bool(ev_kill or ev_vent or ev_shift or ev_fake or ev_fled or ev_chase or ev_5050 or ev_lying or any(
         w in low for w in ("sus", "vote ", "eject", "impostor", "imposter", "imp", "did it", "its ", "it's ", "可疑", "投", "内鬼", "狼")
     ))
     is_why = any(w in low for w in ("why", "proof", "evidence", "how do u know", "how do you know", "explain", "为什么", "证据", "实锤", "凭什么"))
@@ -1683,7 +1697,9 @@ def _parse_chat_intent(room_obj: Any, speaker: Any, text: str) -> dict[str, Any]
         "is_sarcastic": is_sarcastic, "is_self_confess": is_self_confess,
         "is_visual_offer": is_visual_offer, "vis_room": vis_room, "vis_kind": vis_kind,
         "vis_label_en": vis_label_en, "vis_label_zh": vis_label_zh,
-        "ev_type": ev_type, "ev_5050": ev_5050, "ev_cams": ev_cams, "ev_shift": ev_shift,
+        "ev_type": ev_type, "ev_5050": ev_5050, "ev_cams": ev_cams,
+        "ev_shift": ev_shift, "is_negated_shift": is_negated_shift,
+        "is_asking_self_clear": is_asking_self_clear,
         "is_visual_clear": is_visual_clear, "is_vouch": is_vouch, "is_self_alibi": is_self_alibi,
         "is_accuse": is_accuse, "is_why": is_why, "is_ask_room": is_ask_room,
         "is_ask_where": is_ask_where, "is_skip": is_skip,
@@ -1707,7 +1723,7 @@ def _queue_reply(bot: Any, now: float, text: str, delay_min: float = 2.1, delay_
         b.pending_replies.append((now, text, priority))
 
 
-def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
+def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float, reply_to: dict[str, Any] | None = None):
     """Deeply correlated, evidence-listening chat handler — EVERY reply directly addresses WHAT you said!"""
     m = room_obj.meeting
     if not m:
@@ -1722,6 +1738,13 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
     br = _zh_room(body_room) if zh else _short_room(body_room)
     rm_lbl = (_zh_room(room_m) if zh else _short_room(room_m)) if room_m else br
     sp_nm = speaker.name if zh else speaker.name.lower()
+
+    # If the user explicitly clicked Reply on a specific bot, lock THAT bot as the guaranteed primary responder!
+    replied_bot = None
+    if reply_to and reply_to.get("sender_id"):
+        cand = room_obj.get_player(reply_to["sender_id"])
+        if cand and cand.is_bot and cand.alive and cand.id != speaker.id:
+            replied_bot = cand
 
     m["last_speaker_id"] = speaker.id
     if info["is_accuse"] and targets:
@@ -1847,10 +1870,156 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             t.brain.next_speak_at = max(t.brain.next_speak_at, now + 26.0)
 
     random.shuffle(living_bots)
+    if replied_bot and replied_bot in living_bots:
+        living_bots.remove(replied_bot)
+        living_bots.insert(0, replied_bot)
     if not living_bots:
         return
     replies_sent = 0
     dead_targets = info["dead_targets"]
+
+    # --- 0. DIRECT SUBJECT/OBJECT CHECK: "<X> thinks im clear" / "am i clear?" / "do u trust me?" ---
+    # NEVER misread "<bot> thinks im clear" as "thanks for defending me"!
+    if info.get("is_asking_self_clear"):
+        chk_bot = replied_bot or next((t for t in targets if t.is_bot and t.alive), None) or living_bots[0]
+        cb: BotBrain = chk_bot.brain
+        rt = cb.round_together_sec.get(speaker.id)
+        last_s = next((s for s in reversed(cb.sightings) if s.perceived_id == speaker.id and (now - s.ts) < 70.0), None)
+        sus_on_sp = cb.suspicion.get(speaker.id, 0.0)
+        is_cleared_by_bot = (
+            speaker.id in cb.hard_cleared
+            or speaker.id in cb.vouched_for
+            or speaker.id in cb.meeting_vouched_pids
+            or cb.trust.get(speaker.id, 0.0) >= 16.0
+            or cb.marinate_sec.get(speaker.id, 0.0) >= 5.0
+            or (rt is not None and rt[0] >= 2.5 and sus_on_sp < 25.0)
+        )
+        if is_cleared_by_bot and sus_on_sp < 35.0:
+            cb.vouched_for.add(speaker.id)
+            cb.meeting_vouched_pids.add(speaker.id)
+            for ob in living_bots:
+                if ob.role == "crewmate" and speaker.id in ob.brain.suspicion:
+                    ob.brain.suspicion[speaker.id] -= 20.0
+            if last_s or rt:
+                rm_c = _zh_room(rt[1] if rt else last_s.room) if zh else _short_room(rt[1] if rt else last_s.room)
+                rep = (
+                    f"对，我刚才在{rm_c}见过你，感觉你没问题，我这边保你"
+                    if zh else
+                    _pick_fresh(m, [
+                        f"yeah true i saw u around {rm_c}, ur clear to me",
+                        f"yeah i can vouch for u, u seemed totally fine over in {rm_c}",
+                    ])
+                )
+            else:
+                rep = (
+                    f"嗯对，我这边确实觉得你是好人"
+                    if zh else
+                    _pick_fresh(m, ["yeah i trust u ngl, ur clear to me", "yeah facts im clearing u"])
+                )
+        elif sus_on_sp >= 25.0:
+            rsn = cb.sus_reasons.get(speaker.id, "")
+            rep = (
+                f"啊？我可没保你啊，{rsn or '我还有点怀疑你呢'}"
+                if zh else
+                (f"wait what no im not clearing u, {rsn}" if rsn else "wait nah i never cleared u, ur actually kinda sus to me")
+            )
+        else:
+            rep = (
+                f"啊？我刚才压根没看到你啊，怎么就保你了哈哈"
+                if zh else
+                _pick_fresh(m, [
+                    "wait what? i never said ur clear lol i didnt even see u",
+                    "huh? i didnt clear u, where were u even at?",
+                ])
+            )
+        _queue_reply(chk_bot, now, rep, 0.7, 1.35, priority=3 if replied_bot else 2)
+        return
+
+    # --- 0.1 NEGATED SHAPESHIFTER ("it wasnt a shapeshifter", "not ss", "cant be ss") ---
+    if info.get("is_negated_shift"):
+        for bot in living_bots:
+            if not bot.brain.saw_own_doppelganger:
+                bot.brain.ss_suspected = False
+        rbot = replied_bot or living_bots[0]
+        push = m.get("active_push")
+        if push and push["target_id"] != rbot.id:
+            ptn = push["target_name"]
+            rep = (
+                f"如果确定不是变形者的话，那{ptn}就跑不掉了，你为啥这么确定？"
+                if zh else
+                _pick_fresh(m, [
+                    f"wait if it wasnt a shapeshifter then {ptn} is cooked, how do u know it wasnt ss?",
+                    f"fr? if theres no ss involved here then {ptn} has to be it, why u say that?",
+                ])
+            )
+        else:
+            rep = (
+                "哦？你为啥确定不是变形者？刚才一直盯着人了？"
+                if zh else
+                _pick_fresh(m, [
+                    "wait why do u say it wasnt a shapeshifter? did u track everyone?",
+                    "oh word how do u know it wasnt ss? u see the actual kill?",
+                ])
+            )
+        _queue_reply(rbot, now, rep, 0.7, 1.35, priority=3 if replied_bot else 2)
+        return
+
+    # --- 0.2 DIRECT QUESTION TO A SPECIFIC BOT (especially when using Reply-To!) ---
+    if replied_bot is not None:
+        rb: BotBrain = replied_bot.brain
+        low_r = info["low"]
+        # "are u imp?" / "are u impostor?"
+        if re.search(r"\b(are\s+(?:u|you)|r\s+u|u\s+the)\s+(an?\s+)?(imp|impostor|imposter|killer|ss|shapeshifter)\b", low_r) or any(w in low_r for w in ("你是内鬼", "你是狼", "是你刀的吗")):
+            my_r = _zh_room(rb.fake_alibi_room if replied_bot.role == "impostor" else rb.claimed_alibi_room) if zh else _short_room(rb.fake_alibi_room if replied_bot.role == "impostor" else rb.claimed_alibi_room)
+            if replied_bot.role == "impostor":
+                rep = f"当然不是啊，我一直在{my_r}做任务呢" if zh else _pick_fresh(m, [f"lol no? i was literally in {my_r} doing tasks", f"bro no why u randomly accusing me, i was in {my_r}"])
+            else:
+                rep = f"真不是我啊，我是好人一直在{my_r}" if zh else _pick_fresh(m, [f"nah im crewmate fr, been over in {my_r}", f"no way im literally crew, i was in {my_r}"])
+            _queue_reply(replied_bot, now, rep, 0.7, 1.35, priority=3)
+            return
+        # "did u see <target>?" / "where was <target>?"
+        other_t = next((t for t in targets if t.id != replied_bot.id), None)
+        if other_t and any(w in low_r for w in ("did u see", "did you see", "u see", "see ", "saw ", "where was", "where is", "看到", "见过", "在哪")):
+            otn = other_t.name if zh else other_t.name.lower()
+            sight = next((s for s in reversed(rb.sightings) if s.perceived_id == other_t.id and (now - s.ts) < 65.0), None)
+            if sight and replied_bot.role == "crewmate":
+                sr = _zh_room(sight.room) if zh else _short_room(sight.room)
+                rep = f"看到了，大概刚在{sr}碰到{otn}" if zh else f"yeah i saw {otn} over in {sr} a bit ago"
+            else:
+                rep = f"没看到{otn}，这轮一直没碰上" if zh else f"nah didnt see {otn} at all this round"
+            _queue_reply(replied_bot, now, rep, 0.7, 1.35, priority=3)
+            return
+        # "who do u sus / vote / think?"
+        if any(w in low_r for w in ("who do u", "who do you", "who u", "who are u", "who r u", "what do u think", "what do you think", "who sus", "你觉得谁", "你投谁", "你怀疑谁")):
+            tid, tsc = _top_suspect(rb)
+            if tid and tsc >= 22.0:
+                tobj = room_obj.get_player(tid)
+                tn2 = tobj.name if zh else tobj.name.lower()
+                rsn = rb.sus_reasons.get(tid, "")
+                rep = (f"我现在最怀疑{tn2}，{rsn}" if rsn else f"我目前偏向{tn2}") if zh else (f"rn im leaning {tn2} cuz {rsn}" if rsn else f"honestly eyeing {tn2} rn, still waiting to see what they say")
+            else:
+                rep = "老实说现在还没头绪，先听听大家怎么说吧" if zh else "honestly still undecided, havent seen enough proof to vote anyone yet"
+            _queue_reply(replied_bot, now, rep, 0.7, 1.35, priority=3)
+            return
+        # Direct disagreement / skepticism ("no", "nah", "cap", "ur lying", "bs")
+        if re.fullmatch(r"(no|nah|cap|bs|lies|ur lying|youre lying|you're lying|wrong|false|不|不对|骗人|撒谎)[!?. ]*", low_r):
+            my_r = _zh_room(rb.fake_alibi_room if replied_bot.role == "impostor" else rb.claimed_alibi_room) if zh else _short_room(rb.fake_alibi_room if replied_bot.role == "impostor" else rb.claimed_alibi_room)
+            rep = f"我没瞎说啊，我刚真的在{my_r}" if zh else _pick_fresh(m, [f"im dead serious tho, i was literally in {my_r}", "why would i lie about that? explain ur side then"])
+            _queue_reply(replied_bot, now, rep, 0.7, 1.35, priority=3)
+            return
+        # Direct agreement ("yes", "yeah", "true", "ok", "bet", "agreed")
+        if re.fullmatch(r"(yes|yeah|yep|yup|true|facts|ok|okay|bet|agreed|fr|对|嗯|行|同意)[!?. ]*", low_r):
+            if rb.meeting_vote_pledge:
+                tobj = room_obj.get_player(rb.meeting_vote_pledge)
+                if tobj and tobj.alive:
+                    m["human_called_vote"] = True
+                    tn2 = tobj.name if zh else tobj.name.lower()
+                    rep = f"行那咱们就一起投{tn2}" if zh else f"aight bet lets vote {tn2} then"
+                    _queue_reply(replied_bot, now, rep, 0.65, 1.25, priority=3)
+                    return
+            rep = "嗯那咱再看看其他人怎么说" if zh else "aight cool so we're on the same page, anyone else got info?"
+            _queue_reply(replied_bot, now, rep, 0.65, 1.25, priority=3)
+            return
 
     # --- 0a. SELF-CONFESSION & SARCASM ("im the imposter", "yeah totally me lol", "vote me i killed him") ---
     if info["is_self_confess"]:
@@ -2470,20 +2639,22 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             _queue_reply(ack_bot, now, rep, 0.9, 1.7)
         return
 
-    # --- 3. HUMAN ASKED "WHY?" / "PROOF?" -> THE BOT WHO ACTUALLY MADE THE ACCUSATION ANSWERS! ---
+    # --- 3. HUMAN ASKED "WHY?" / "PROOF?" -> THE REPLIED BOT OR ACCUSER ANSWERS! ---
     if info["is_why"]:
-        accuser_bot = None
+        accuser_bot = replied_bot
         accuser_reason = ""
-        # Check if user asked "why <target>?" or "why me?"
         lookup_id = targets[0].id if targets else speaker.id
-        pair = m.get("last_accuser_by_target", {}).get(lookup_id)
-        if pair:
-            cand = room_obj.get_player(pair[0])
-            if cand and cand.is_bot and cand.alive:
-                accuser_bot = cand
-                accuser_reason = cand.brain.sus_reasons.get(lookup_id, pair[1])
+        if accuser_bot:
+            tid = lookup_id if accuser_bot.brain.suspicion.get(lookup_id, 0) > 15 else (_top_suspect(accuser_bot.brain)[0] or lookup_id)
+            accuser_reason = accuser_bot.brain.sus_reasons.get(tid, "")
         if not accuser_bot:
-            # Find bot with strongest suspicion on lookup_id or highest overall suspect
+            pair = m.get("last_accuser_by_target", {}).get(lookup_id)
+            if pair:
+                cand = room_obj.get_player(pair[0])
+                if cand and cand.is_bot and cand.alive:
+                    accuser_bot = cand
+                    accuser_reason = cand.brain.sus_reasons.get(lookup_id, pair[1])
+        if not accuser_bot:
             scored_bots = sorted(
                 living_bots,
                 key=lambda bt: bt.brain.suspicion.get(lookup_id, _top_suspect(bt.brain)[1]),
@@ -2497,8 +2668,9 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             if accuser_reason:
                 rep = f"因为我{accuser_reason}" if zh else f"cuz {accuser_reason}"
             else:
-                rep = "目前确实还没实锤，所以我也觉得可以先跳过" if zh else "honestly no hard proof yet, thats why im leaning skip unless someone saw something"
-            _queue_reply(accuser_bot, now, rep, 0.7, 1.4)
+                my_r = _zh_room(accuser_bot.brain.fake_alibi_room if accuser_bot.role == "impostor" else accuser_bot.brain.claimed_alibi_room) if zh else _short_room(accuser_bot.brain.fake_alibi_room if accuser_bot.role == "impostor" else accuser_bot.brain.claimed_alibi_room)
+                rep = f"目前其实还没实锤，我刚一直在{my_r}，只是觉得有点怪" if zh else f"honestly no hard proof yet, i was just in {my_r} and it felt sketchy"
+            _queue_reply(accuser_bot, now, rep, 0.7, 1.35, priority=3 if replied_bot else 2)
         return
 
     # --- 4. HUMAN ASKED "WHO WAS IN <ROOM>?" -> ONLY BOTS WITH REAL INFO ABOUT <ROOM> ANSWER! ---
@@ -2538,12 +2710,11 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
             _queue_reply(bot, now, rep, 0.8, 1.5)
         return
 
-    # --- 5. HUMAN QUESTIONED A SPECIFIC BOT ("red where were u?", "anyone see blue?") ---
-    if targets and info["is_ask_where"]:
-        t = targets[0]
+    # --- 5. HUMAN QUESTIONED A SPECIFIC BOT ("red where were u?", "anyone see blue?", OR clicked Reply + "where were u?") ---
+    if (targets or replied_bot) and info["is_ask_where"]:
+        t = targets[0] if targets else replied_bot
         tn = t.name if zh else t.name.lower()
-        # Did user ask ABOUT t ("anyone see blue") or directly TO t ("blue where were u")?
-        asking_others = any(w in info["low"] for w in ("anyone see", "anybody see", "did anyone", "who saw", "谁看到", "有人看到"))
+        asking_others = bool(targets) and any(w in info["low"] for w in ("anyone see", "anybody see", "did anyone", "who saw", "谁看到", "有人看到"))
         if t.is_bot and not asking_others:
             tb: BotBrain = t.brain
             rr = _zh_room(tb.fake_alibi_room if t.role == "impostor" else tb.claimed_alibi_room) if zh else _short_room(tb.fake_alibi_room if t.role == "impostor" else tb.claimed_alibi_room)
@@ -2554,7 +2725,7 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
                 rep = gen_where_answer(m, zh, rr, rt, bn, br2)
             else:
                 rep = gen_where_answer(m, zh, rr, rt)
-            _queue_reply(t, now, rep, 2.0, 3.4, priority=2)
+            _queue_reply(t, now, rep, 1.0, 2.0, priority=3 if replied_bot else 2)
             return
         # Asking others if anyone saw target!
         for bot in living_bots:
@@ -2724,8 +2895,8 @@ def on_chat_message(room_obj: Any, speaker: Any, text: str, now: float):
         _queue_reply(best_bot, now, rep, 0.7, 1.4)
         return
 
-    # --- 9. SMART CONTEXT-AWARE CONVERSATIONAL RESPONSE (1,000+ VARIATIONS, NEVER REPETITIVE!) ---
-    b1 = max(living_bots, key=lambda bt: _top_suspect(bt.brain)[1])
+    # --- 9. SMART CONTEXT-AWARE CONVERSATIONAL RESPONSE (ALWAYS USE REPLIED BOT IF SELECTED!) ---
+    b1 = replied_bot if (replied_bot and replied_bot.alive) else max(living_bots, key=lambda bt: _top_suspect(bt.brain)[1])
     tid, tsc = _top_suspect(b1.brain)
     top_obj = room_obj.get_player(tid) if (tid and tsc >= 22.0) else None
     cleared_names = [

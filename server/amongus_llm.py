@@ -519,6 +519,7 @@ async def generate_llm_meeting_replies(
     trigger_speaker: Any | None,
     trigger_text: str,
     target_bots: list[Any] | None = None,
+    reply_to: dict[str, Any] | None = None,
 ) -> list[tuple[Any, str]]:
     """Call the active real-time LLM to produce genuine, in-character Among Us replies + deduction updates."""
     cfg = resolve_llm_config(room_obj)
@@ -543,22 +544,24 @@ async def generate_llm_meeting_replies(
     dossiers = [_build_bot_dossier(room_obj, bot, now) for bot in responders]
 
     lang_rule = (
-        "只用自然随意的中文玩家口语聊天（简短、像真人在游戏里打字，每条6-28字，绝对不要用破折号、括号备注、播报腔或格式化模板）."
+        "只用自然随意的中文玩家口语直接回复（像真人在游戏里聊天，不要用破折号、括号备注、播报腔或格式化模板，直接回答对方的问题和观点）."
         if zh else
-        "Talk like a REAL casual human friend playing Among Us! Short natural lowercase messages (4-20 words), everyday slang ('wait', 'bro', 'idk', 'ngl', 'tbh', 'fr', 'huh'). STRICTLY FORBIDDEN: em-dashes (—), colons, bullet points, robotic summaries, repeating someone's name every sentence, or scripted templates."
+        "Talk like a real friend playing Among Us! Casual lowercase chat, natural length (short or detailed as needed to directly answer what the player asked). STRICTLY NO em-dashes (—), NO robotic summaries, NO generic template filler."
     )
 
     system_prompt = (
-        "You are playing Among Us (The Skeld) in real time with a human player. Have a genuine, natural conversation!\n"
+        "You are playing Among Us (The Skeld) in real time with a human player. Respond DIRECTLY and naturally to what they actually said!\n"
         f"{lang_rule}\n"
-        "SMART DEDUCTION & HUMAN RULES:\n"
+        "CORE RULES:\n"
         "1. NEVER cheat! Each bot ONLY knows its own private dossier + the public chat.\n"
-        "2. ACTUALLY TALK TO THE HUMAN: answer their exact question, react to jokes/banter/accusations/theories directly, ask natural follow-ups if their story is vague, and argue back if they accuse you.\n"
-        "3. SMART REASONING: cross-check room timelines, catch alibi lies, do process of elimination (e.g. if 3 of 4 were together, it's the 4th), spot shapeshifter frames (if a buddy was with the accused), and stay loyal to players who marinated/defended you unless caught red-handed.\n"
-        "4. IMPOSTOR PLAY: lie smoothly using your fake alibi_room, deflect calmly, back up your partner subtly, and blend in like a normal crewmate.\n"
-        "5. WAIT FOR CONCLUSION BEFORE VOTING: set ready_to_vote=false while people are still talking, asking questions, or figuring things out! Only set ready_to_vote=true when there is a real conclusion (hard proof, strong group consensus, or clear agreement to skip).\n"
+        "2. ANSWER DIRECTLY — ZERO MISREADING: Pay careful attention to WHO is talking about WHOM and negations! "
+        "For example, if player says '4 thinks im clear', player is asking 4 to confirm whether player is clear (NOT defending 4!). "
+        "If player says 'it wasnt a shapeshifter', engage with why it wasn't a shapeshifter instead of repeating 'watch out for shapeshifter'.\n"
+        "3. If `replying_to` is present, the player specifically replied to THAT bot's earlier message — respond directly to that thread!\n"
+        "4. Crewmates deduce honestly from memory (timelines, alibi lies, elimination, shapeshifter frames, marination trust). Impostors lie smoothly and blend in.\n"
+        "5. WAIT FOR CONCLUSION BEFORE VOTING: keep ready_to_vote=false while discussing; set ready_to_vote=true only when there is a real conclusion.\n"
         "6. Output STRICT JSON ONLY:\n"
-        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"natural casual chat line","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"why"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","ready_to_vote":false,"watch_visual":null}]}'
+        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"direct natural chat reply","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"why"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","ready_to_vote":false,"watch_visual":null}]}'
     )
 
     meeting_ctx = {
@@ -572,6 +575,10 @@ async def generate_llm_meeting_replies(
         "dead_players": dead,
         "chat_so_far": chat_lines,
         "latest_message": f"{trigger_speaker.name}: {trigger_text}" if trigger_speaker else "(Meeting just started — reporter should report first!)",
+        "replying_to": (
+            {"to_bot": reply_to["sender_name"], "their_previous_message": reply_to.get("text", "")}
+            if reply_to else None
+        ),
         "bots_to_respond_in_order": dossiers,
     }
     user_prompt = json.dumps(meeting_ctx, ensure_ascii=False)

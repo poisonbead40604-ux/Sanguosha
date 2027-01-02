@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/amongus.css?v=au9" />
+  <link rel="stylesheet" href="/static/amongus.css?v=au10" />
 </head>
 <body>
   <!-- Fullscreen 2.5D Skeld Canvas -->
@@ -460,6 +460,13 @@
           <div class="chat-pane">
             <div id="chat-log" class="chat-log"></div>
             <div id="chat-typing-bar" class="chat-typing-bar hidden"></div>
+            <div id="chat-reply-bar" class="chat-reply-bar hidden">
+              <div class="crb-text">
+                <span class="crb-who" id="crb-who">↩ Replying to Bot</span>
+                <span class="crb-preview" id="crb-preview"></span>
+              </div>
+              <button type="button" id="btn-cancel-reply" class="crb-cancel" title="Cancel Reply">✕</button>
+            </div>
             <div class="quick-chat-bar" id="quick-chat-bar">
               <button type="button" class="qc-btn" data-qc="where">where</button>
               <button type="button" class="qc-btn" data-qc="who sus">who sus</button>
@@ -487,6 +494,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/amongus/app.js?v=au10"></script>
+  <script type="module" src="/static/amongus/app.js?v=au11"></script>
 </body>
 </html>
