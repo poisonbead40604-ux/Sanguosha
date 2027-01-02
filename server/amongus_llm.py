@@ -150,28 +150,34 @@ def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], 
         return json.loads(raw)
 
 
-def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, max_tokens: int = 380, timeout: float = 7.5) -> str:
+def _call_llm_sync(cfg: dict[str, str], system_prompt: str, user_prompt: str, max_tokens: int = 800, timeout: float = 8.5) -> str:
     provider = cfg["provider"]
     model = cfg["model"]
     api_key = cfg.get("api_key", "")
 
     if provider == "gemini":
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        gen_cfg: dict[str, Any] = {
+            "temperature": 0.78,
+            "maxOutputTokens": max(700, max_tokens),
+            "responseMimeType": "application/json",
+        }
+        # CRITICAL: Gemini 2.5 Flash defaults to thinking mode ON which eats maxOutputTokens & adds 5s latency!
+        # Disable thinking budget so replies arrive in ~0.35s with 100% complete JSON!
+        if "2.5" in model:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {
-                "temperature": 0.72,
-                "maxOutputTokens": max_tokens,
-                "responseMimeType": "application/json",
-            },
+            "generationConfig": gen_cfg,
         }
         res = _http_post_json(url, payload, {}, timeout=timeout)
         cands = res.get("candidates") or []
         if not cands:
             raise ValueError("Empty Gemini response")
         parts = ((cands[0].get("content") or {}).get("parts")) or []
-        return "".join(str(p.get("text", "")) for p in parts).strip()
+        # Skip any thought parts if present
+        return "".join(str(p.get("text", "")) for p in parts if not p.get("thought")).strip()
 
     if provider in ("groq", "openai", "openrouter"):
         endpoints = {
@@ -482,16 +488,22 @@ def _apply_llm_updates(room_obj: Any, bot: Any, item: dict[str, Any], zh: bool, 
                 if b.meeting_vote_pledge == tp.id:
                     b.meeting_vote_pledge = None
 
-    # 3. Vote intent (honored cleanly by choose_bot_vote!)
+    # 3. Vote intent & conclusion readiness (bots WAIT until there's a real conclusion before voting!)
     vi = str(item.get("vote_intent") or "").strip().lower()
     if vi and vi not in ("undecided", "none", "skip"):
         tp = _find_player(vi)
         if tp and tp.id != bot.id and tp.alive:
             b.meeting_vote_pledge = tp.id
             b.meeting_vouched_pids.discard(tp.id)
-            b.suspicion[tp.id] = max(b.suspicion.get(tp.id, 0.0), 42.0)
+            b.suspicion[tp.id] = max(b.suspicion.get(tp.id, 0.0), 48.0)
     elif vi == "skip":
         b.meeting_vote_pledge = None
+
+    if item.get("ready_to_vote") is True:
+        b.ready_to_vote = True
+        m["conclusion_votes"] = m.get("conclusion_votes", 0) + 1
+    elif item.get("ready_to_vote") is False:
+        b.ready_to_vote = False
 
     # 4. Visual task watch offer ("come watch me medbay scan!")
     wv = item.get("watch_visual")
@@ -531,23 +543,22 @@ async def generate_llm_meeting_replies(
     dossiers = [_build_bot_dossier(room_obj, bot, now) for bot in responders]
 
     lang_rule = (
-        "Reply ONLY in natural casual Chinese Among Us gamer slang (口语化、简短、像真人玩家，不要长篇大论，每条10-32字)."
+        "只用自然随意的中文玩家口语聊天（简短、像真人在游戏里打字，每条6-28字，绝对不要用破折号、括号备注、播报腔或格式化模板）."
         if zh else
-        "Reply ONLY in natural casual lowercase Among Us gamer chat (short 6-22 words, contractions like 'im', 'u', 'tbh', 'ngl', NO essays, NO capitalizing every sentence)."
+        "Talk like a REAL casual human friend playing Among Us! Short natural lowercase messages (4-20 words), everyday slang ('wait', 'bro', 'idk', 'ngl', 'tbh', 'fr', 'huh'). STRICTLY FORBIDDEN: em-dashes (—), colons, bullet points, robotic summaries, repeating someone's name every sentence, or scripted templates."
     )
 
     system_prompt = (
-        "You are controlling real-time AI players in an Among Us (The Skeld) emergency meeting.\n"
+        "You are playing Among Us (The Skeld) in real time with a human player. Have a genuine, natural conversation!\n"
         f"{lang_rule}\n"
-        "CRITICAL RULES:\n"
-        "1. NEVER cheat! Each bot ONLY knows its own private dossier + the public chat transcript.\n"
-        "2. Crewmates genuinely deduce: catch alibi contradictions, use process of elimination (e.g. 4 left and 3 together -> 4th is imp!), "
-        "recognize shapeshifter frames (if someone saw a clone or a buddy was with the accused), understand sarcasm/jokes, and remember who marinated/defended them.\n"
-        "3. Impostors lie smoothly, use their fake alibi_room, deflect suspicion onto crewmates, defend their impostor partner subtly, and NEVER admit they are impostor unless sarcastically joking.\n"
-        "4. NEVER contradict yourself in the same meeting (don't say 'dont vote X' right after 'vote X'), NEVER accuse dead players or yourself.\n"
-        "5. Directly react to the latest message in chat! If 2 bots respond, the 2nd bot must react differently (agree with new detail, question, or push back — NEVER echo the 1st bot).\n"
-        "6. Output STRICT JSON ONLY with schema:\n"
-        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"short message","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"why"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","watch_visual":null}]}'
+        "SMART DEDUCTION & HUMAN RULES:\n"
+        "1. NEVER cheat! Each bot ONLY knows its own private dossier + the public chat.\n"
+        "2. ACTUALLY TALK TO THE HUMAN: answer their exact question, react to jokes/banter/accusations/theories directly, ask natural follow-ups if their story is vague, and argue back if they accuse you.\n"
+        "3. SMART REASONING: cross-check room timelines, catch alibi lies, do process of elimination (e.g. if 3 of 4 were together, it's the 4th), spot shapeshifter frames (if a buddy was with the accused), and stay loyal to players who marinated/defended you unless caught red-handed.\n"
+        "4. IMPOSTOR PLAY: lie smoothly using your fake alibi_room, deflect calmly, back up your partner subtly, and blend in like a normal crewmate.\n"
+        "5. WAIT FOR CONCLUSION BEFORE VOTING: set ready_to_vote=false while people are still talking, asking questions, or figuring things out! Only set ready_to_vote=true when there is a real conclusion (hard proof, strong group consensus, or clear agreement to skip).\n"
+        "6. Output STRICT JSON ONLY:\n"
+        '{"responses":[{"bot":"EXACT_BOT_NAME","reply":"natural casual chat line","sus_deltas":{"PlayerName":25},"reason":{"PlayerName":"why"},"vouch":["PlayerName"],"vote_intent":"PlayerName|skip|undecided","ready_to_vote":false,"watch_visual":null}]}'
     )
 
     meeting_ctx = {
@@ -566,7 +577,7 @@ async def generate_llm_meeting_replies(
     user_prompt = json.dumps(meeting_ctx, ensure_ascii=False)
 
     try:
-        raw = await asyncio.to_thread(_call_llm_sync, cfg, system_prompt, user_prompt, 420, 7.5)
+        raw = await asyncio.to_thread(_call_llm_sync, cfg, system_prompt, user_prompt, 800, 8.5)
         parsed = _extract_json_obj(raw)
         if not parsed:
             return []

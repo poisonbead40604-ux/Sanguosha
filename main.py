@@ -1521,8 +1521,14 @@ def _schedule_amongus_llm_reply(room: AmongUsRoom, speaker: Any | None, text: st
     now = room.now()
     # Pick target responders immediately so the right bot's live typing indicator appears right away!
     if speaker is None:
-        rep = room.get_player(m.get("reporter_id"))
-        responders = [rep] if (rep and rep.is_bot and rep.alive) else []
+        if isinstance(text, str) and text.startswith("spontaneous_turn:"):
+            sid = text.split(":", 1)[1]
+            sb = room.get_player(sid)
+            responders = [sb] if (sb and sb.is_bot and sb.alive) else []
+            text = "(Share your thoughts, alibi, or react naturally to the meeting so far.)"
+        else:
+            rep = room.get_player(m.get("reporter_id"))
+            responders = [rep] if (rep and rep.is_bot and rep.alive) else []
     else:
         responders = _select_responder_bots(room, speaker, text, max_bots=2)
 

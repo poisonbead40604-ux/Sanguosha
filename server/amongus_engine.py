@@ -965,6 +965,9 @@ class AmongUsRoom:
             "translated": False,
         }
         self.meeting["chat"].append(msg)
+        self.meeting["last_chat_at"] = self.now()
+        if not speaker.is_bot:
+            self.meeting["last_human_chat_at"] = self.now()
         if len(self.meeting["chat"]) > 60:
             self.meeting["chat"] = self.meeting["chat"][-60:]
         if self._on_chat_hook:
